@@ -170,6 +170,13 @@ async function create(body, userId, ip) {
       `SELECT x.id, x.quantity, COALESCE(s.sent, 0) AS sent, p.product_name, r.packing_size_label
          FROM sales_invoice_details x JOIN product_master p ON p.id = x.product_id JOIN product_packing_rates r ON r.id = x.packing_rate_id
          LEFT JOIN ${SENT_PER_LINE} s ON s.invoice_detail_id = x.id WHERE x.invoice_id = ? ORDER BY x.id`, [inv.id]);
+
+        // second guard: nothing from a batch that is not QC-approved can leave the godown
+    const [badQc] = await conn.query(
+      `SELECT b.batch_no, b.fp_qc_status FROM sales_invoice_picks k
+         JOIN sales_invoice_details x ON x.id = k.invoice_detail_id JOIN batch_master b ON b.id = k.batch_id
+        WHERE x.invoice_id = ? AND b.fp_qc_status NOT IN ('APPROVED','PARTIAL','LEGACY_APPROVED') LIMIT 1`, [inv.id]);
+    if (badQc.length) throw new AppError(`Batch ${badQc[0].batch_no} is not QC-approved (${String(badQc[0].fp_qc_status).replace(/_/g, ' ').toLowerCase()}). It cannot be dispatched`, 409);
     const byId = new Map(lines.map((l) => [l.id, l]));
     let want;
     if (d.lines === null) want = lines.map((l) => ({ id: l.id, qty: n(l.quantity) - n(l.sent) })).filter((x) => x.qty > 0);

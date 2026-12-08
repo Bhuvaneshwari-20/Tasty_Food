@@ -20,9 +20,10 @@ import { COLORS, FONT, fmt } from '../../theme';
 const STAGE_COLOR = {
   BATCHING: '#0F7B63', FILTERING: '#0E7490', ROASTING: '#B8261A', GRINDING: '#4A5568',
   BLENDING: '#6D4FA3', PACKING: '#2459C9', COMPLETED: COLORS.ok,
+    LAB_TESTING: '#C2410C',
 };
 const VIEW_CHIPS = [{ value: 'board', label: 'Board' }, { value: 'timeline', label: 'Timeline' }];
-const STAGE_ORDER = ['BATCHING', 'FILTERING', 'ROASTING', 'GRINDING', 'BLENDING', 'PACKING', 'COMPLETED'];
+const STAGE_ORDER = ['BATCHING', 'FILTERING', 'ROASTING', 'GRINDING', 'BLENDING', 'LAB_TESTING', 'PACKING', 'COMPLETED'];
 const dayLabel = (d) => {
   if (!d) return 'No date';
   const t = new Date(`${d}T00:00:00`);

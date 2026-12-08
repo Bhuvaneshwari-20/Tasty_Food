@@ -12,7 +12,7 @@ const P = require('../utils/purchaseCommon');
 const stock = require('./stockService');
 const orders = require('./purchaseOrderService');
 const purchaseAlerts = require('./purchaseNotifyService');
-
+const lab = require('./labTestService');
 // QC result of a GRN: everything accepted / part rejected / everything rejected
 const QC = ['ACCEPTED', 'PARTIAL', 'REJECTED'];
 const QTY = `(SELECT COALESCE(SUM(d.received_qty), 0) FROM grn_details d WHERE d.grn_id = g.id) AS received_qty,
@@ -26,7 +26,7 @@ const qcOf = (accepted, rejected) => (rejected <= P.EPS ? 'ACCEPTED' : accepted 
 const HEAD_SELECT = `
   SELECT g.*, p.po_number, p.po_date, p.purchase_type, i.indent_no, i.indent_type, vn.vendor_code, vn.vendor_name,
          u.full_name AS created_by_name, cu.full_name AS cancelled_by_name,
-         (SELECT COUNT(*) FROM grn_details d WHERE d.grn_id = g.id) AS item_count,
+         (SELECT COUNT(*) FROM grn_details d WHERE d.grn_id = g.id) AS item_count,(SELECT COUNT(*) FROM grn_details d WHERE d.grn_id = g.id AND d.raw_qc_status = 'PENDING') AS raw_qc_pending,
          ${QTY}, ${QC_SQL} AS qc_status
     FROM grn_master g
     JOIN purchase_order_master p ON p.id = g.po_id
@@ -46,9 +46,9 @@ async function getById(idRaw, db = pool) {
   const [rows] = await db.query(`${HEAD_SELECT} WHERE g.id = ?`, [id]);
   if (!rows.length) throw new AppError('GRN not found', 404);
   const [lines] = await db.query(
-    `SELECT d.*, pd.material_description, pd.unit, pd.ordered_qty, m.material_code
-       FROM grn_details d JOIN purchase_order_details pd ON pd.id = d.po_detail_id LEFT JOIN materials m ON m.id = d.material_id
-      WHERE d.grn_id = ? ORDER BY d.id`, [id]);
+    `SELECT d.*, pd.material_description, pd.unit, pd.ordered_qty, m.material_code, lt.test_no AS lab_test_no
+   FROM grn_details d JOIN purchase_order_details pd ON pd.id = d.po_detail_id LEFT JOIN materials m ON m.id = d.material_id
+   LEFT JOIN lab_tests lt ON lt.id = d.lab_test_id WHERE d.grn_id = ? ORDER BY d.id`, [id]);
   const num = ['received_qty', 'accepted_qty', 'rejected_qty', 'unit_cost', 'line_value', 'ordered_qty'];
   return { ...shapeHead(rows[0]), lines: lines.map((l) => { const o = { ...l, stocked: !!l.stock_txn_id }; num.forEach((k) => { o[k] = Number(l[k]); }); return o; }) };
 }
@@ -170,7 +170,7 @@ async function create(body, userId, ip) {
         throw new AppError(`${name}: received (${received}) must be accepted + rejected`);
       }
       if (accepted > pl.pending_qty + P.EPS) throw new AppError(`${name}: only ${pl.pending_qty} ${pl.unit || ''} is pending on this PO (accepted ${accepted})`);
-      return { pl, received, accepted, rejected, remarks: v.optStr(l.remarks, `${name}: remarks`, 255) };
+      return { pl, received, accepted, rejected, remarks: v.optStr(l.remarks, `${name}: remarks`, 255), lab_test_id: l.lab_test_id ? Number(l.lab_test_id) : null };
     }).filter((l) => l.received > 0);
     if (!lines.length) throw new AppError('Enter the received quantity of at least one item');
     // the same vendor invoice cannot bring the same material in twice, even on another PO
@@ -183,7 +183,26 @@ async function create(body, userId, ip) {
         if (dupItem) throw new AppError(`${l.pl.material_description}: invoice ${invoiceNo} of this vendor was already received in ${dupItem.grn_no} (PO ${dupItem.po_number})`, 409);
       }
     }
-
+    // Lab-test gate: only for materials configured (by Material Master id) as "test before GRN". Needs a PASS test with enough tested qty left.
+    for (const l of lines) {
+      l.lab = null;
+      if (po.indent_type !== 'RAW_MATERIAL' || !l.pl.material_id || l.accepted <= 0) continue;
+      if (!(await lab.requiresRawTest(conn, l.pl.material_id))) continue;
+      const [tests] = await conn.query(
+        `SELECT id, test_no, tested_qty, consumed_qty FROM lab_tests
+          WHERE po_detail_id = ? AND stage = 'RAW_MATERIAL' AND result = 'PASS' AND is_current = 1 AND tested_qty - consumed_qty > ?
+          ORDER BY id FOR UPDATE`, [l.pl.id, P.EPS]);
+      const free = (t) => P.r3(Number(t.tested_qty) - Number(t.consumed_qty));
+      const name = l.pl.material_description;
+      if (!tests.length) throw new AppError(`${name}: lab test PASS is required before GRN. Create a lab test for this PO item and mark it PASS (FAIL / HOLD / PENDING cannot be received)`, 409);
+      const pick = l.lab_test_id ? tests.find((t) => t.id === l.lab_test_id) : tests.find((t) => free(t) >= l.accepted - P.EPS);
+      if (!pick) {
+        const best = Math.max(...tests.map(free));
+        throw new AppError(`${name}: only ${best} ${l.pl.unit || ''} is covered by a PASSED lab test (accepted ${l.accepted}). Test the remaining quantity first`, 409);
+      }
+      if (l.accepted > free(pick) + P.EPS) throw new AppError(`${name}: lab test ${pick.test_no} covers only ${free(pick)} ${l.pl.unit || ''}`, 409);
+      l.lab = pick;
+    }
     const no = await nextNumber(conn, 'GRN');
     const value = P.r2(lines.reduce((s, l) => s + l.accepted * l.pl.unit_cost, 0));
     const [r] = await conn.query(
@@ -195,7 +214,7 @@ async function create(body, userId, ip) {
     const alerts = [];
     for (const l of lines) {
       let txnId = null;
-      if (toStock && l.pl.material_id && l.accepted > 0) {
+      if (toStock && l.pl.material_id && l.accepted > 0 && !l.lab) {
         // A material created without a unit takes the unit of its first receipt (same rule as Stock > Material Receipt)
         const [[m]] = await conn.query('SELECT id, material_name, unit FROM materials WHERE id = ? FOR UPDATE', [l.pl.material_id]);
         const unit = String(m.unit || '').trim();
@@ -221,16 +240,23 @@ async function create(body, userId, ip) {
         txnId = res.txn_id;
         if (res.low_stock_alert) alerts.push(res.low_stock_alert);
       }
-      await conn.query(
+      const [gd] = await conn.query(
         `INSERT INTO grn_details (grn_id, po_detail_id, material_id, received_qty, accepted_qty, rejected_qty, unit_cost, line_value, stock_txn_id, remarks)
          VALUES (?,?,?,?,?,?,?,?,?,?)`,
         [r.insertId, l.pl.id, l.pl.material_id, l.received, l.accepted, l.rejected, l.pl.unit_cost, P.r2(l.accepted * l.pl.unit_cost), txnId, l.remarks]);
+
+      if (l.lab) {
+        // Stock is posted later, at QC approval
+        await conn.query(
+          `UPDATE grn_details SET lab_test_id = ?, raw_qc_status = 'PENDING' WHERE id = ?`,
+          [l.lab.id, gd.insertId]);
+      }
     }
     const poStatus = await orders.refreshReceipt(conn, poId);
     await audit({ userId, action: 'CREATE', table: 'grn_master', recordId: r.insertId,
       newValues: { grn_no: no, po_id: poId, invoice_no: invoiceNo, value, lines: lines.map((l) => ({ po_detail_id: l.pl.id, received: l.received, accepted: l.accepted })) }, ip }, conn);
     const grn = await getById(r.insertId, conn);
-    return { ...grn, po_status: poStatus, stock_updated: toStock, low_stock_alerts: alerts, po_created_by: po.created_by };
+    return { ...grn, po_status: poStatus, stock_updated: toStock && !lines.every((l) => l.lab), qc_pending: lines.some((l) => l.lab), low_stock_alerts: alerts, po_created_by: po.created_by };
   });
   purchaseAlerts.grnPosted(out, out.po_created_by, userId);
   return out;
@@ -247,6 +273,7 @@ async function cancel(idRaw, body, userId, ip) {
     if (po.status === 'CLOSED') throw new AppError(`PO ${po.po_number} is closed. A GRN of a closed PO cannot be cancelled`);
     const [lines] = await conn.query('SELECT * FROM grn_details WHERE grn_id = ?', [id]);
     for (const l of lines) {
+      if (l.lab_test_id) await conn.query('UPDATE lab_tests SET consumed_qty = GREATEST(consumed_qty - ?, 0) WHERE id = ?', [Number(l.accepted_qty), l.lab_test_id]);
       if (!l.stock_txn_id) continue;
       const [[inTxn]] = await conn.query('SELECT unit_cost FROM material_stock_transactions WHERE id = ?', [l.stock_txn_id]);
       try {
@@ -267,5 +294,72 @@ async function cancel(idRaw, body, userId, ip) {
     return getById(id, conn);
   });
 }
+/* ---------- Final QC of raw material GRN lines (tested materials): stock is posted HERE, approved qty only ---------- */
+async function qcList(q = {}) {
+  const st = P.enumOf(q.status, ['PENDING', 'APPROVED', 'PARTIAL', 'REJECTED'], 'QC status', 'PENDING');
+  const [rows] = await pool.query(
+    `SELECT d.id, d.grn_id, g.grn_no, g.grn_date, p.po_number, vn.vendor_name, m.material_name, pd.unit, d.received_qty, d.accepted_qty,
+            d.qc_approved_qty, d.raw_qc_status, d.lab_test_id, t.test_no, d.qc_remarks
+       FROM grn_details d JOIN grn_master g ON g.id = d.grn_id JOIN purchase_order_master p ON p.id = g.po_id
+       JOIN vendors vn ON vn.id = g.vendor_id JOIN purchase_order_details pd ON pd.id = d.po_detail_id
+       LEFT JOIN materials m ON m.id = d.material_id LEFT JOIN lab_tests t ON t.id = d.lab_test_id
+      WHERE g.status = 'POSTED' AND d.raw_qc_status = ? ORDER BY d.id DESC LIMIT 200`, [st]);
+  return { items: rows.map((r) => ({ ...r, grn_date: String(r.grn_date).slice(0, 10), received_qty: Number(r.received_qty), accepted_qty: Number(r.accepted_qty),
+    qc_approved_qty: r.qc_approved_qty == null ? null : Number(r.qc_approved_qty) })) };
+}
 
-module.exports = { list, getById, create, cancel, report };
+async function qcDecide(lineIdRaw, body, userId, ip, approve) {
+  const lineId = v.toId(lineIdRaw, 'GRN item');
+  const remarks = v.optStr(body.remarks, 'Remarks', 255);
+  if (!approve && !remarks) throw new AppError('Give the reason for rejecting');
+  return withTransaction(async (conn) => {
+    const [[l]] = await conn.query(
+      `SELECT d.*, g.grn_no, g.status AS grn_status, g.po_id, g.vendor_id, g.invoice_no, g.challan_no
+         FROM grn_details d JOIN grn_master g ON g.id = d.grn_id WHERE d.id = ? FOR UPDATE`, [lineId]);
+    if (!l) throw new AppError('GRN item not found', 404);
+    if (l.grn_status !== 'POSTED') throw new AppError(`GRN ${l.grn_no} is cancelled`);
+    if (l.raw_qc_status !== 'PENDING') throw new AppError('This item is not waiting for QC approval', 409); // also stops a second stock posting
+    const [[po]] = await conn.query('SELECT id, po_number, status, indent_id FROM purchase_order_master WHERE id = ? FOR UPDATE', [l.po_id]);
+    if (po.status === 'CLOSED') throw new AppError(`PO ${po.po_number} is closed`);
+    const before = Number(l.accepted_qty);
+    const qty = approve ? P.r3(body.approved_qty === undefined || body.approved_qty === '' ? before : v.num(body.approved_qty, 'Approved quantity', { max: 99999999 })) : 0;
+    if (approve && !(qty > 0)) throw new AppError('Approved quantity must be more than zero. Use Reject to refuse the goods');
+    if (qty > before + P.EPS) throw new AppError(`Approved quantity cannot be more than the GRN accepted quantity (${before})`);
+
+    let txnId = null;
+    if (qty > 0) {
+      const [[m]] = await conn.query('SELECT id, material_name, unit FROM materials WHERE id = ? FOR UPDATE', [l.material_id]);
+      const [[pd]] = await conn.query('SELECT unit, ordered_qty, line_total, gst_amount FROM purchase_order_details WHERE id = ?', [l.po_detail_id]);
+      const [[vn]] = await conn.query('SELECT vendor_name FROM vendors WHERE id = ?', [l.vendor_id]);
+      const unit = String(m.unit || '').trim();
+      if (!unit) {
+        if (!pd.unit) throw new AppError(`${m.material_name} has no unit. Set its unit in Material Master first`);
+        await conn.query('UPDATE materials SET unit = ? WHERE id = ?', [pd.unit, m.id]);
+      } else if (pd.unit && unit.toUpperCase() !== String(pd.unit).toUpperCase()) {
+        throw new AppError(`${m.material_name} is stocked in ${unit} but the PO is in ${pd.unit}`);
+      }
+      const ordered = Number(pd.ordered_qty);
+      const taxableUnit = ordered > 0 ? (Number(pd.line_total) - Number(pd.gst_amount || 0)) / ordered : 0;
+      const res = await stock.postTxn(conn, {
+        material_id: m.id, direction: 'IN', txn_type: 'INWARD', qty, txn_date: v.date(null),
+        vendor_id: l.vendor_id, agency_supplier: vn.vendor_name, purpose: `GRN ${l.grn_no} QC approved (PO ${po.po_number})`,
+        reference_type: 'PO', reference_no: l.invoice_no || l.challan_no, po_id: l.po_id, indent_id: po.indent_id, grn_no: l.grn_no, entered_by: userId, remarks: remarks,
+        unit_cost: Math.max(taxableUnit, 0),
+      });
+      txnId = res.txn_id;
+    }
+    // what QC did not approve counts as rejected (goes back to the vendor), so PO pending stays correct
+    const status = qty <= 0 ? 'REJECTED' : qty >= before - P.EPS ? 'APPROVED' : 'PARTIAL';
+    await conn.query(
+      `UPDATE grn_details SET accepted_qty = ?, rejected_qty = ?, line_value = ?, stock_txn_id = ?, raw_qc_status = ?,
+              qc_approved_qty = ?, qc_by = ?, qc_at = NOW(), qc_remarks = ? WHERE id = ?`,
+      [qty, P.r3(Number(l.received_qty) - qty), P.r2(qty * Number(l.unit_cost)), txnId, status, qty, userId, remarks, lineId]);
+    await conn.query('UPDATE grn_master SET grn_value = (SELECT COALESCE(SUM(line_value), 0) FROM grn_details WHERE grn_id = ?) WHERE id = ?', [l.grn_id, l.grn_id]);
+    await orders.refreshReceipt(conn, l.po_id);
+    await audit({ userId, action: approve ? 'APPROVE' : 'REJECT', table: 'grn_details', recordId: lineId,
+      oldValues: { raw_qc_status: 'PENDING', accepted_qty: before }, newValues: { raw_qc_status: status, approved_qty: qty, stock_txn_id: txnId, remarks }, ip }, conn);
+    return getById(l.grn_id, conn);
+  });
+}
+
+module.exports = { list, getById, create, cancel, report, qcList, qcDecide };

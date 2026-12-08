@@ -23,6 +23,8 @@ export const MENU = [
   M('blending', 'Blending', 'BlendingList'),
   M('machine', 'Machines', 'MachineList'),
   M('packing', 'Packing', 'PackingList'),
+  M('lab_config', 'Lab Test Configuration', 'LabConfigList'),
+  M('lab_test','Lab Testing & QC','LabTestList'),
   M('tracking', 'Batch Tracking', 'TrackingList'),
   M('process_loss', 'Process Yield & Loss', 'ProcessLossList'),
   // Sales: Customer -> Sales Order -> (stock?) Invoice | (short) Product Preparation -> Purchase Indent -> Receipt
@@ -45,9 +47,9 @@ export const MENU = [
 
 // Order = the business flow: set up -> buy -> make -> sell -> watch -> manage people
 export const GROUPS = [
-  { title: 'Masters', icon: 'database-outline', color: '#A8670A', modules: ['material', 'recipe', 'product', 'vendor', 'machine'] },
+  { title: 'Masters', icon: 'database-outline', color: '#A8670A',modules: ['material', 'recipe', 'product', 'vendor', 'machine', 'lab_config'] },
   { title: 'Purchase', icon: 'cart-outline', color: '#2459C9', modules: ['indent', 'quotation', 'purchase_order', 'grn', 'vendor_payment', 'purchase_report'] },
-  { title: 'Production', icon: 'factory', color: '#B8261A', modules: ['batching', 'filtering', 'roasting', 'grinding', 'blending', 'packing'] },
+  { title: 'Production', icon: 'factory', color: '#B8261A', modules: ['batching', 'filtering', 'roasting', 'grinding', 'blending', 'lab_test', 'packing'] },
   { title: 'Sales', icon: 'storefront-outline', color: '#0F7B63', modules: ['sales_dashboard', 'customer', 'sales_order', 'production_request', 'sales_invoice', 'sales_dispatch', 'sales_return', 'customer_receipt', 'finished_goods'] },
   { title: 'Stock & Reports', icon: 'chart-box-outline', color: '#6D4FA3', modules: ['factory_dashboard', 'stock', 'tracking', 'process_loss', 'profit_report', 'stock_flow', 'wastage'] },
   { title: 'Admin', icon: 'shield-account-outline', color: '#4A433D', modules: ['users'] },

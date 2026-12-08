@@ -71,6 +71,8 @@ import StockFlowReportScreen from './src/screens/reports/StockFlowReportScreen';
 import FactoryDashboardScreen from './src/screens/reports/FactoryDashboardScreen';
 import WastageScreen from './src/screens/wastage/WastageScreen';
 import { linking } from './src/linking';    
+import LabTestListScreen from './src/screens/lab/LabTestListScreen';
+import LabConfigScreen from './src/screens/lab/LabConfigScreen';
 
 const Stack = createNativeStackNavigator();
 const navRef = createNavigationContainerRef();
@@ -138,6 +140,8 @@ function Root() {
         <Stack.Screen name="AccountList" component={AccountListScreen} options={{ title: 'Users' }} />
       <Stack.Screen name="BlendingList" component={BlendingListScreen} options={{ title: 'Blending' }} />
 <Stack.Screen name="PackingList" component={PackingListScreen} options={{ title: 'Packing' }} /> 
+        <Stack.Screen name="LabTestList" component={LabTestListScreen} options={{ title: 'Lab Testing & QC' }} />
+                <Stack.Screen name="LabConfigList" component={LabConfigScreen} options={{ title: 'Lab Test Configuration' }} />
   <Stack.Screen name="GrindingList" component={GrindingListScreen} options={{ title: 'Grinding' }} />
    <Stack.Screen name="TrackingList" component={TrackingBoardScreen} options={{ title: 'Batch Tracking' }} />
    <Stack.Screen name="TrackingDetail" component={TrackingDetailScreen} options={{ title: 'Batch Timeline' }} />

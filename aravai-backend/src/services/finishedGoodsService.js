@@ -6,14 +6,17 @@ const AppError = require('../utils/AppError');
 const v = require('../utils/validate');
 const S = require('../utils/salesCommon');
 const cost = require('./costService');
-
+// stock rows that may be sold: opening stock (no batch) or a batch whose finished-product QC is approved
+const QC_FG = `(fg.batch_id IS NULL OR EXISTS (SELECT 1 FROM batch_master qb WHERE qb.id = fg.batch_id
+                 AND qb.fp_qc_status IN ('APPROVED','PARTIAL','LEGACY_APPROVED')))`;
 // packets available per pack size: Map(packing_rate_id -> qty)
 async function availableByRate(db, rateIds) {
   const out = new Map();
   const ids = [...new Set(rateIds.filter(Boolean))];
   if (!ids.length) return out;
-  const [rows] = await db.query('SELECT packing_rate_id, SUM(available_qty) AS q FROM finished_goods_stock WHERE packing_rate_id IN (?) GROUP BY packing_rate_id', [ids]);
-  rows.forEach((r) => out.set(r.packing_rate_id, Number(r.q)));
+  const [rows] = await db.query(
+    `SELECT fg.packing_rate_id, SUM(fg.available_qty) AS q FROM finished_goods_stock fg
+      WHERE fg.packing_rate_id IN (?) AND ${QC_FG} GROUP BY fg.packing_rate_id`, [ids]);
   return out;
 }
 
@@ -42,13 +45,13 @@ async function list(q = {}) {
     `SELECT r.id AS packing_rate_id, r.sku_code, r.packing_size_label, r.weight_grams, r.mrp, p.id AS product_id, p.product_name, p.product_code,
             COALESCE(SUM(fg.available_qty), 0) AS available, COALESCE(SUM(fg.stock_inward), 0) AS produced, COALESCE(SUM(fg.stock_outward), 0) AS sold
        FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id
-       LEFT JOIN finished_goods_stock fg ON fg.packing_rate_id = r.id
+            LEFT JOIN finished_goods_stock fg ON fg.packing_rate_id = r.id AND ${QC_FG}
        ${w} GROUP BY r.id ORDER BY p.product_name, r.weight_grams`, args);
   const [rows] = await pool.query(
     `SELECT ${cost.FG_COST_SELECT}, fg.available_qty, fg.stock_inward, fg.remarks, b.batch_no, b.production_date, b.status AS batch_status,
             DATE_FORMAT(fg.updated_at, '%Y-%m-%d') AS updated_on
        FROM finished_goods_stock fg JOIN product_packing_rates pr ON pr.id = fg.packing_rate_id LEFT JOIN batch_master b ON b.id = fg.batch_id
-      WHERE fg.available_qty > 0 ORDER BY (fg.batch_id IS NOT NULL), b.production_date, fg.id`);
+       WHERE fg.available_qty > 0 AND ${QC_FG} ORDER BY (fg.batch_id IS NOT NULL), b.production_date, fg.id`);
   const unit = await cost.fgUnitCosts(pool, rows);
   const demand = await demandByRate(pool, skus.map((s) => s.packing_rate_id));
   const items = skus.map((s) => {
@@ -139,9 +142,9 @@ async function pick(conn, { rateId, qty, label, txnDate, reference, invoiceId, u
   const [rows] = await conn.query(
     `SELECT ${cost.FG_COST_SELECT}, fg.available_qty FROM finished_goods_stock fg
        JOIN product_packing_rates pr ON pr.id = fg.packing_rate_id LEFT JOIN batch_master b ON b.id = fg.batch_id
-      WHERE fg.packing_rate_id = ? AND fg.available_qty > 0 ORDER BY (fg.batch_id IS NOT NULL), b.production_date, fg.id FOR UPDATE`, [rateId]);
+       WHERE fg.packing_rate_id = ? AND fg.available_qty > 0 AND ${QC_FG} ORDER BY (fg.batch_id IS NOT NULL), b.production_date, fg.id FOR UPDATE`, [rateId]);
   const have = rows.reduce((a, r) => a + Number(r.available_qty), 0);
-  if (have < qty) throw new AppError(`Only ${have} packets of ${label} are in finished goods stock (${what} needs ${qty}). Make the rest through a production request first`);
+  if (have < qty) throw new AppError(`Only ${have} packets of ${label} are in QC-approved finished goods stock (${what} needs ${qty}). Batches that are pending, on hold or rejected in QC cannot be sold. Make the rest through a production request first`);
   const unit = await cost.fgUnitCosts(conn, rows);
   const picks = [];
   let left = qty;

@@ -270,7 +270,7 @@ export default function PackingListScreen() {
               <Container fill>
                 <CardList {...grid} key={`batches-${status}-${grid.cols}`} data={batchList} keyExtractor={(g) => `b${g.batch_id}`}
                   refreshControl={<RefreshControl refreshing={refreshing} onRefresh={async () => { setRefreshing(true); await load(true); setRefreshing(false); }} colors={[COLORS.primary]} />}
-                  ListEmptyComponent={<EmptyView icon="package-variant-closed" title="No batches" message={`No batches ${status === 'ALL' ? 'to pack' : 'with this status'}. Batches appear here after Blending.`} />}
+                  ListEmptyComponent={<EmptyView icon="package-variant-closed" title="No batches" message={`No batches ${status === 'ALL' ? 'to pack' : 'with this status'}. Batches appear here after Blending, Lab Test PASS and QC approval.`} />}
                   renderItem={(g) => (
                     <BatchCard g={g} canAdd={canAddTo(g)} canClose={canCloseBatch(g)} onOpen={() => openBatch(g)}
                       onAdd={() => setFormBatch(g.batch_id)} onClose={() => setCloseFor(g)} />

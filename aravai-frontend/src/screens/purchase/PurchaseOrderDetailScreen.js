@@ -17,6 +17,7 @@ import ReasonDialog from '../../components/purchase/ReasonDialog';
 import { Figure, SmallBtn } from '../../components/purchase/FormParts';
 import PurchaseOrderFormModal from '../../components/purchase/PurchaseOrderFormModal';
 import GrnFormModal from '../../components/purchase/GrnFormModal';
+import RawTestRequestModal from '../../components/lab/RawTestRequestModal';
 import PaymentFormModal from '../../components/purchase/PaymentFormModal';
 import { typeLabel, statusOf, qtyText, modeLabel, emailState, loadCompany, LONG } from '../../purchase';
 import { printPurchaseOrder } from '../../printDoc';
@@ -96,6 +97,19 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
     { key: 'accepted_qty', label: 'Accepted', flex: 1, width: 85, align: 'right', render: (l) => qtyText(l.accepted_qty), color: (l) => (l.accepted_qty > 0 ? COLORS.ok : COLORS.text) },
     { key: 'rejected_qty', label: 'Rejected', flex: 1, width: 85, align: 'right', render: (l) => qtyText(l.rejected_qty), color: (l) => (l.rejected_qty > 0 ? COLORS.danger : COLORS.text) },
     { key: 'pending_qty', label: 'Pending', flex: 1, width: 85, align: 'right', bold: true, render: (l) => qtyText(l.pending_qty), color: (l) => (l.pending_qty > 0 ? COLORS.warn : COLORS.ok) },
+    { key: 'lab', label: 'Lab test', flex: 1.4, width: 140, render: (l) => {
+      if (!l.lab_required) return '-';
+      const st = l.lab_passed_free > 0 ? { tone: 'ok', text: `Passed ${qtyText(l.lab_passed_free)}` } : l.lab_open_tests > 0 ? { tone: 'warn', text: 'In test' }
+        : l.lab_failed_tests > 0 ? { tone: 'danger', text: 'Failed' } : { tone: 'info', text: 'Test needed' };
+      return (
+        <View>
+          <Badge tone={st.tone} text={st.text} />
+          {RECEIVABLE.includes(p.status) && can('lab_test', 'create') && l.lab_open_tests === 0 && l.pending_qty - l.lab_passed_free > 0 && (
+            <SmallBtn inRow icon="flask-outline" label="Request test" color={COLORS.primary} onPress={() => setModal({ kind: 'lab', line: l })} />
+          )}
+        </View>
+      );
+    } },
     { key: 'rate', label: 'Rate', flex: 1, width: 90, align: 'right', render: (l) => money(l.rate) },
     { key: 'tax', label: 'Disc / GST', flex: 1, width: 90, align: 'right', render: (l) => `${l.discount_percent ? `${l.discount_percent}% / ` : ''}${l.gst_percent}%` },
     { key: 'line_total', label: 'Total', flex: 1.2, width: 110, align: 'right', bold: true, render: (l) => money(l.line_total) },
@@ -199,7 +213,9 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
 
       <PurchaseOrderFormModal visible={modal?.kind === 'edit'} id={id} onDismiss={close} onSaved={() => done('PO saved and sent for approval')} />
       <GrnFormModal visible={modal?.kind === 'grn'} poId={id} onDismiss={close}
-        onSaved={(g) => done(g.low_stock_alerts?.length ? g.low_stock_alerts[0] : `${g.grn_no} saved${g.stock_updated ? ', stock updated' : ''}`)} />
+        onSaved={(g) => done(g.low_stock_alerts?.length ? g.low_stock_alerts[0] : `${g.grn_no} saved${g.stock_updated ? ', stock updated' : ''}${g.qc_pending ? ', tested material waits for final QC' : ''}`)} />
+      <RawTestRequestModal visible={modal?.kind === 'lab'} poNumber={p.po_number} line={modal?.line} onDismiss={close}
+        onSaved={(t) => { done(`Lab test ${t.test_no} created`); navigation.navigate('LabTestList'); }} />
       <PaymentFormModal visible={modal?.kind === 'pay'} poId={id} onDismiss={close} onSaved={(x) => done(`${x.payment_no} saved · outstanding ${money(x.po_outstanding)}`)} />
       <ReasonDialog visible={modal?.kind === 'reason'} title={modal?.title} message={modal?.message} label={modal?.label} required={modal?.required}
         confirmText={modal?.confirmText} color={modal?.color} icon={modal?.icon} onDismiss={close}

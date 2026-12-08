@@ -304,7 +304,7 @@ function StopModal({ g, onDismiss, onDone }) {
       footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} label="Stop & Save" />}>
       <View>
         <View style={s.stopInfo}>
-          <Text style={s.stopInfoText}>The end time is taken automatically when you press Stop & Save. The batch then moves to Packing and this entry cannot be edited.</Text>
+         <Text style={s.stopInfoText}>The end time is taken automatically when you press Stop & Save. The batch then goes to Lab Testing and must pass QC approval before Packing. This entry cannot be edited.</Text>
         </View>
         <FormRow>
           <FormField label="Total ingredients (kg)" value={String(fmt(ip))} editable={false} />
@@ -431,7 +431,7 @@ export default function BlendingListScreen() {
 
   const onStopped = () => {
     const g = stopFor; setStopFor(null);
-    toast(`${g.batch_no} blending completed - batch moved to Packing`);
+      toast(`${g.batch_no} blending completed - sent to Lab Testing`);
     load(true);
   };
 

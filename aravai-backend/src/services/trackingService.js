@@ -17,6 +17,7 @@ const STEPS = [
   { key: 'ROASTING', label: 'Roasting' },
   { key: 'GRINDING', label: 'Grinding' },
   { key: 'BLENDING', label: 'Blending' },
+    { key: 'LAB_TESTING', label: 'Lab Testing' },
   { key: 'PACKING', label: 'Packing' },
 ];
 const ORDER = [...STEPS.map((s) => s.key), 'COMPLETED'];
@@ -44,7 +45,8 @@ async function board(q) {
                 WHEN 'ROASTING' THEN COALESCE((SELECT MAX(end_time) FROM filtering_details WHERE batch_id = b.id), b.batching_completed_at)
                 WHEN 'GRINDING' THEN COALESCE((SELECT MAX(end_time) FROM roasting_details WHERE batch_id = b.id AND status = 'COMPLETED'), b.batching_completed_at)
                 WHEN 'BLENDING' THEN COALESCE((SELECT MAX(output_time) FROM grinding_details WHERE batch_id = b.id AND status = 'COMPLETED'), b.batching_completed_at)
-                WHEN 'PACKING' THEN COALESCE((SELECT MAX(end_time) FROM blending_details WHERE batch_id = b.id), b.batching_completed_at)
+                WHEN 'LAB_TESTING' THEN COALESCE((SELECT MAX(end_time) FROM blending_details WHERE batch_id = b.id), b.batching_completed_at)
+                WHEN 'PACKING' THEN COALESCE(b.fp_qc_at, (SELECT MAX(end_time) FROM blending_details WHERE batch_id = b.id), b.batching_completed_at)
                 ELSE b.completed_at
               END AS stage_since
          FROM batch_master b
@@ -83,16 +85,17 @@ async function board(q) {
 function buildTimeline(b, d) {
   const completed = b.status === 'COMPLETED' || b.current_stage === 'COMPLETED';
   const cur = ORDER.indexOf(b.current_stage);
+  const lt = d.lab_testing || [];
   const weighed = r3(d.batching.reduce((s, r) => s + num(r.weighed_qty), 0));
   const has = {
     BATCHING: d.batching.length > 0, FILTERING: d.filtering.length > 0, ROASTING: d.roasting.length > 0,
-    GRINDING: d.grinding.length > 0, BLENDING: d.blending.length > 0, PACKING: d.packing.length > 0,
+    GRINDING: d.grinding.length > 0, BLENDING: d.blending.length > 0, PACKING: d.packing.length > 0, LAB_TESTING: lt.length > 0,
   };
   const min = (arr) => arr.filter(Boolean).sort()[0] || null;
   const max = (arr) => arr.filter(Boolean).sort().slice(-1)[0] || null;
   const doneRoast = d.roasting.filter((r) => r.status === 'COMPLETED');
   const doneGrind = d.grinding.filter((r) => r.status === 'COMPLETED');
-
+    const skipped = (k) => (k === 'FILTERING' && !has.FILTERING) || (k === 'LAB_TESTING' && !has.LAB_TESTING);
   // raw numbers of every step: input comes from the previous step's output
   const f = d.filtering[0];
   const raw = {
@@ -110,6 +113,7 @@ function buildTimeline(b, d) {
       out: d.blending.length ? r3(d.blending.reduce((s, r) => s + num(r.output_weight), 0)) : null,
       started: min(d.blending.map((r) => r.start_time)), ended: max(d.blending.map((r) => r.end_time)),
     },
+        LAB_TESTING: { out: null, started: min(lt.map((x) => x.started_at)), ended: max(lt.map((x) => x.approved_at)) },
     PACKING: {
       out: d.packing.length ? r3(d.packing.reduce((s, r) => s + num(r.accepted_weight), 0)) : null,
       started: min(d.packing.map((r) => r.packing_date)), ended: max(d.packing.map((r) => r.packing_date)),
@@ -121,14 +125,15 @@ function buildTimeline(b, d) {
     ROASTING: names(d.roasting.map((x) => x.operator_name)),
     GRINDING: names(d.grinding.map((x) => x.operator_name)),
     BLENDING: names(d.blending.map((x) => x.operator_name)),
+    LAB_TESTING: names(lt.map((x) => x.tested_by_name)),
     PACKING: names(d.packing.map((x) => x.operator_name)),
   };
 
   let last = weighed || null; // weight carried to the next step
   const steps = STEPS.map((s, i) => {
     let status;
-    if (completed) status = (s.key === 'FILTERING' && !has.FILTERING) ? 'SKIPPED' : 'DONE';
-    else if (i < cur) status = (s.key === 'FILTERING' && !has.FILTERING) ? 'SKIPPED' : 'DONE';
+       if (completed) status = skipped(s.key) ? 'SKIPPED' : 'DONE';
+    else if (i < cur) status = skipped(s.key) ? 'SKIPPED' : 'DONE';
     else if (i === cur) status = 'CURRENT';
     else status = 'PENDING';
 
@@ -155,6 +160,11 @@ function buildTimeline(b, d) {
     }));
     if (s.key === 'GRINDING') lines = d.grinding.map((x) => ({ label: `Mesh ${x.mesh_size} mm`, value: `${r3(num(x.input_weight))} → ${r3(num(x.output_weight))} kg · loss ${num(x.loss_percent)}%` }));
     if (s.key === 'BLENDING') lines = d.blending.map((x) => ({ label: 'Blended', value: `${r3(num(x.output_weight))} kg${x.mixing_duration_min ? ` · ${x.mixing_duration_min} min` : ''}` }));
+        if (s.key === 'LAB_TESTING') lines = lt.map((x) => ({
+      label: `${x.test_no} (attempt ${x.attempt_no})`,
+      value: `${x.result.replace(/_/g, ' ')}${x.qc_approved_qty == null ? '' : ` · QC approved ${r3(num(x.qc_approved_qty))} kg`}`,
+      alert: x.result === 'FAIL',
+    }));
     if (s.key === 'PACKING') lines = d.packing.map((x) => ({
       label: x.sku_code || `${x.bag_size_grams} g`,
       value: `${num(x.accepted_bag_count)} bags OK · ${num(x.rejected_bag_count)} rejected · ${r3(num(x.total_packing_weight))} kg`,
@@ -165,7 +175,7 @@ function buildTimeline(b, d) {
       started_at: r.started || null, ended_at: finished ? (r.ended || null) : null, operator: operators[s.key],
       in_kg: inKg, out_kg: outKg, loss_kg: lossKg, loss_pct: lossPct,
       loss_alert: s.key === 'ROASTING' && lossPct !== null && lossPct > ROAST_LOSS_ALERT,
-      entries: s.key === 'BATCHING' ? d.batching.length : (d[s.key.toLowerCase()] || []).length, lines,
+      entries: s.key === 'BATCHING' ? d.batching.length : s.key === 'LAB_TESTING' ? lt.length : (d[s.key.toLowerCase()] || []).length, lines,
     };
   });
 
@@ -219,8 +229,12 @@ async function detail(idRaw) {
             pk.total_packing_weight, pk.rejected_weight, pk.accepted_weight, pr.sku_code, u.full_name AS operator_name
        FROM packing_details pk LEFT JOIN product_packing_rates pr ON pr.id = pk.packing_rate_id LEFT JOIN users u ON u.id = pk.operator_id
       WHERE pk.batch_id = ? AND pk.status <> 'CANCELLED' ORDER BY pk.id`, [id]);
+  const [lab_testing] = await pool.query(
+    `SELECT t.id, t.test_no, t.attempt_no, t.result, t.started_at, t.approved_at, t.qc_approved_qty, tu.full_name AS tested_by_name
+       FROM lab_tests t LEFT JOIN users tu ON tu.id = t.tested_by
+      WHERE t.batch_id = ? AND t.stage = 'FINISHED_PRODUCT' ORDER BY t.id`, [id]);
 
-  return buildTimeline(b, { batching, filtering, roasting, grinding, blending, packing });
+    return buildTimeline(b, { batching, filtering, roasting, grinding, blending, packing, lab_testing });
 }
 
 
@@ -243,7 +257,7 @@ async function processWeights(q) {
   const details = await Promise.all(batches.map((b) => detail(b.id)));
   const items = [];
   details.forEach((d) => {
-    d.steps.filter((s) => s.status === 'DONE' || s.status === 'CURRENT').forEach((s) => {
+        d.steps.filter((s) => s.key !== 'LAB_TESTING' && (s.status === 'DONE' || s.status === 'CURRENT')).forEach((s) => {
       items.push({
         id: `${d.batch.id}-${s.key}`, batch_id: d.batch.id, batch_no: d.batch.batch_no, product_name: d.batch.product_name,
         process: s.key, process_label: s.label, status: s.status,

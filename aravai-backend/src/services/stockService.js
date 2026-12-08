@@ -58,7 +58,8 @@ async function receipt(body, userId, ip) {
   const date = v.date(body.txn_date, 'Receipt date');
   const remarks = v.optStr(body.remarks, 'Remarks', 255);
   const unitIn = String(body.unit || '').trim().toUpperCase(); // only used for a material that has no unit yet
-
+const [req] = await conn.query("SELECT 1 FROM lab_test_configs WHERE stage = 'RAW_MATERIAL' AND ref_id = ? AND is_required = 1 AND is_active = 1 LIMIT 1", [materialId]);
+if (req.length) throw new AppError('This material must pass a lab test before it is received. Use Purchase Order > Lab Test > GRN > QC', 409);
   return withTransaction(async (conn) => {
     const [ven] = await conn.query('SELECT id, vendor_name, status FROM vendors WHERE id = ?', [vendorId]);
     if (!ven.length) throw new AppError('Vendor not found', 404);

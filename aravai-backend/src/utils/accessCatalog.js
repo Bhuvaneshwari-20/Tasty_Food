@@ -17,6 +17,7 @@ const GROUPS = [
     { module: 'machine', label: 'Machines', actions: [V, C, E, D] },
     { module: 'gram', label: 'Grams (pack sizes)', actions: [V, C, D] },
     { module: 'mesh', label: 'Mesh Size', actions: [V, C, D] },
+    { module: 'lab_config', label: 'Lab Test Configuration', actions: [V, C, E], needs: ['material', 'product'] },
   ] },
   { key: 'purchase', title: 'Purchase', icon: 'cart', modules: [
     { module: 'indent', label: 'Indent', actions: [V, C, E, P], needs: ['material'], labels: { edit: 'Edit / cancel / close', approve: 'Approve / reject indent' } },
@@ -33,6 +34,9 @@ const GROUPS = [
     { module: 'grinding', label: 'Grinding', actions: [V, C], needs: ['machine'] },
     { module: 'blending', label: 'Blending', actions: [V, C], needs: ['machine', 'recipe'] },
     { module: 'packing', label: 'Packing', actions: [V, C], needs: ['product', 'gram', 'machine'] },
+    { module: 'lab_test', label: 'Lab Testing', actions: [V, C, E], needs: ['material', 'product'], also: 'Test history',
+      labels: { create: 'Create test request / record results', edit: 'Retest / hold' } },
+    { module: 'qc', label: 'QC Approval', actions: [V, P], needs: ['lab_test'], labels: { approve: 'Approve / reject tested quantity (QC)' } },
     { module: 'weighing_review', label: 'Weighing Review (all weighing photos)', actions: [V] },
   ] },
   { key: 'sales', title: 'Sales', icon: 'storefront-outline', modules: [

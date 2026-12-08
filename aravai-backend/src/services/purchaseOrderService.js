@@ -61,6 +61,13 @@ async function loadLines(db, poId) {
        LEFT JOIN (SELECT gd.po_detail_id, SUM(gd.received_qty) AS received, SUM(gd.accepted_qty) AS accepted, SUM(gd.rejected_qty) AS rejected
                     FROM grn_details gd JOIN grn_master gm ON gm.id = gd.grn_id AND gm.status = 'POSTED' GROUP BY gd.po_detail_id) g ON g.po_detail_id = d.id
       WHERE d.po_id = ? ORDER BY d.id`, [poId]);
+        const [cfg] = await db.query("SELECT ref_id FROM lab_test_configs WHERE stage = 'RAW_MATERIAL' AND is_required = 1 AND is_active = 1");
+  const needLab = new Set(cfg.map((c) => c.ref_id));
+  const [lt] = await db.query(
+    `SELECT po_detail_id, SUM(IF(result = 'PASS', tested_qty - consumed_qty, 0)) AS passed_free,
+            SUM(result IN ('PENDING','HOLD','RETEST_REQUIRED')) AS open_tests, SUM(result = 'FAIL') AS failed_tests
+       FROM lab_tests WHERE po_id = ? AND stage = 'RAW_MATERIAL' AND is_current = 1 GROUP BY po_detail_id`, [poId]);
+  const labBy = new Map(lt.map((x) => [x.po_detail_id, x]));
   const num = ['ordered_qty', 'rate', 'gross_amount', 'discount_percent', 'discount_amount', 'gst_percent', 'gst_amount', 'line_total',
     'indent_required_qty', 'received_qty', 'accepted_qty', 'rejected_qty'];
   return rows.map((r) => {
@@ -68,6 +75,11 @@ async function loadLines(db, poId) {
     num.forEach((k) => { o[k] = r[k] == null ? null : Number(r[k]); });
     o.pending_qty = P.r3(Math.max(o.ordered_qty - o.accepted_qty, 0));
     o.unit_cost = o.ordered_qty > 0 ? Math.round((o.line_total / o.ordered_qty) * 10000) / 10000 : 0;
+        const lx = labBy.get(r.id);
+    o.lab_required = !!(r.material_id && needLab.has(r.material_id));
+    o.lab_passed_free = lx ? P.r3(lx.passed_free) : 0;
+    o.lab_open_tests = lx ? Number(lx.open_tests) : 0;
+    o.lab_failed_tests = lx ? Number(lx.failed_tests) : 0;
     return o;
   });
 }

@@ -19,6 +19,9 @@ const ADMIN_ACCESS = {
   reports: '*',
   batching: ['view'],
   weighing_review: ['view'],
+    lab_config: '*',
+  lab_test: ['view'],
+  qc: ['view'],
 };
 
 const adminAllows = (module, action) => {

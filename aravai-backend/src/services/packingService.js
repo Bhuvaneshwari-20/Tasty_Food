@@ -3,11 +3,21 @@ const { audit } = require('../utils/audit');
 const AppError = require('../utils/AppError');
 const v = require('../utils/validate');
 const h = require('../utils/productionHelpers');
+const PACK_OK = ['APPROVED', 'PARTIAL', 'LEGACY_APPROVED'];
+const PACK_OK_SQL = "b.fp_qc_status IN ('APPROVED','PARTIAL','LEGACY_APPROVED')";
+// kg that may be packed: QC approved kg (blended kg for batches from before Lab Testing)
+const CAP_SQL = "(CASE WHEN b.fp_qc_status IN ('APPROVED','PARTIAL') THEN COALESCE(b.fp_qc_approved_kg, 0) ELSE b.current_output_kg END)";
+const packLimit = (b) => (['APPROVED', 'PARTIAL'].includes(b.fp_qc_status) ? Number(b.fp_qc_approved_kg || 0) : Number(b.current_output_kg));
+function assertQc(b) {
+  if (!PACK_OK.includes(b.fp_qc_status)) {
+    throw new AppError(`Batch ${b.batch_no} cannot be packed: finished-product QC is ${String(b.fp_qc_status).replace(/_/g, ' ').toLowerCase()}. Packing is allowed only after Lab Test PASS and QC approval`, 409);
+  }
+}
 
 /* ---------- dropdown data for the form ---------- */
 async function lookups() {
   const [batches] = await pool.query(
-    `SELECT b.id, b.batch_no, b.product_id, p.product_name, b.current_output_kg,
+        `SELECT b.id, b.batch_no, b.product_id, p.product_name, ${CAP_SQL} AS current_output_kg, b.fp_qc_status,
             wm.id AS weighing_machine_id, wm.machine_code AS weighing_machine_code, wm.machine_name AS weighing_machine_name,
             COALESCE((SELECT SUM(pd.total_packing_weight) FROM packing_details pd
                        WHERE pd.batch_id = b.id AND pd.status <> 'CANCELLED'), 0) AS packed_kg,
@@ -16,8 +26,8 @@ async function lookups() {
               WHERE g.batch_id = b.id AND g.status <> 'REJECTED') AS grinding_date
        FROM batch_master b JOIN product_master p ON p.id = b.product_id
        LEFT JOIN machine_master wm ON wm.id = b.weighing_machine_id
-      WHERE b.current_stage = 'PACKING' AND b.status IN ('OPEN','IN_PROGRESS')
-     HAVING b.current_output_kg - packed_kg > 0.001   -- nothing left to pack = not offered
+      WHERE b.current_stage = 'PACKING' AND b.status IN ('OPEN','IN_PROGRESS') AND ${PACK_OK_SQL}
+     HAVING ${CAP_SQL} - packed_kg > 0.001   -- nothing left to pack = not offered
       ORDER BY b.id DESC`);
         const [machines] = await pool.query(
     "SELECT id, machine_code, machine_name, print_code FROM machine_master WHERE machine_type = 'PACKING' AND status IN ('ACTIVE','IDLE') ORDER BY machine_name");
@@ -56,6 +66,10 @@ async function create(body, userId, ip) {
   const d = cleanInput(body);
   return withTransaction(async (conn) => {
     const batch = await h.lockBatch(conn, d.batch_id, 'PACKING');
+    assertQc(batch);
+        const limit = packLimit(batch);
+    const unapproved = h.r3(Math.max(Number(batch.current_output_kg) - limit, 0));
+    const left = Math.max(h.r3(limit - Number(packed)), 0);
     d.machine_id = await h.stageMachine(conn, batch.id, d.machine_id, 'PACKING');
 
     const [rr] = await conn.query('SELECT * FROM product_packing_rates WHERE id = ? AND is_active = 1', [d.packing_rate_id]);
@@ -82,7 +96,8 @@ async function create(body, userId, ip) {
     // cannot pack more than the blending output (skipped when the batch has no recorded output)
     const [[{ packed }]] = await conn.query(
       "SELECT COALESCE(SUM(total_packing_weight), 0) AS packed FROM packing_details WHERE batch_id = ? AND status <> 'CANCELLED'", [batch.id]);
-        const outKg = Number(batch.current_output_kg);
+           const outKg = packLimit(batch);
+    const unapprovedKg = h.r3(Math.max(Number(batch.current_output_kg) - outKg, 0)); // blended but not QC approved
     if (!(outKg > 0)) throw new AppError(`Batch ${batch.batch_no} has no blended output recorded, so nothing can be packed. Finish blending first`);
     const remaining = h.r3(outKg - Number(packed));
     if (remaining <= 0.001) throw new AppError(`Batch ${batch.batch_no} is fully packed. Nothing is left to pack`);
@@ -122,7 +137,7 @@ async function create(body, userId, ip) {
     if (closeNow) {
       await conn.query(
         `UPDATE batch_master SET total_wastage_kg = total_wastage_kg + ?, current_stage = 'COMPLETED', status = 'COMPLETED',
-           completed_at = NOW() WHERE id = ?`, [h.r3(rejectedKg + leftoverKg), batch.id]);
+                     completed_at = NOW() WHERE id = ?`, [h.r3(rejectedKg + leftoverKg + unapprovedKg), batch.id]);
     } else {
       await conn.query('UPDATE batch_master SET total_wastage_kg = total_wastage_kg + ?, status = ? WHERE id = ?',
         [rejectedKg, 'IN_PROGRESS', batch.id]);
@@ -205,7 +220,7 @@ async function queue(q) {
   }
   const [rows] = await pool.query(
     `SELECT b.id AS batch_id, b.batch_no, b.product_id, p.product_name, b.status AS batch_status, b.hold_reason,
-            b.current_output_kg AS output_kg,
+            ${CAP_SQL} AS output_kg, b.fp_qc_status, ,
             COALESCE(pk.packed_kg, 0) AS packed_kg, COALESCE(pk.runs, 0) AS runs,
             COALESCE(pk.accepted_bags, 0) AS accepted_bags, COALESCE(pk.rejected_bags, 0) AS rejected_bags,
             pk.sizes, DATE_FORMAT(pk.last_date, '%Y-%m-%d') AS last_date,
@@ -223,7 +238,7 @@ async function queue(q) {
           GROUP BY pd.batch_id
        ) pk ON pk.batch_id = b.id
       WHERE b.status <> 'CANCELLED'
-        AND ((b.current_stage = 'PACKING' AND b.status IN ('OPEN','IN_PROGRESS','ON_HOLD') AND b.current_output_kg > 0.001)
+                AND ((b.current_stage = 'PACKING' AND b.status IN ('OPEN','IN_PROGRESS','ON_HOLD') AND ${PACK_OK_SQL} AND ${CAP_SQL} > 0.001)
           OR (b.status = 'COMPLETED' AND COALESCE(pk.runs, 0) > 0 AND b.completed_at >= NOW() - INTERVAL 2 DAY))${like}
       ORDER BY b.id DESC`, args);
 
