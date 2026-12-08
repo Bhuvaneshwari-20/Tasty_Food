@@ -1,0 +1,87 @@
+﻿import { ICON } from './icons';
+
+// Every module the app knows. `screen` = where it opens (no screen = coming soon). Icons come from icons.js.
+const M = (module, label, screen) => ({ module, label, screen, icon: ICON[module] });
+export const MENU = [
+  M('material', 'Material Master', 'MaterialList'),
+  M('vendor', 'Vendor Master', 'VendorList'),
+  // Purchase: Indent -> Quotation (optional) -> Purchase Order -> GRN -> Vendor Payment
+  M('indent', 'Indent', 'IndentList'),
+  M('quotation', 'Quotation', 'QuotationList'),
+  M('purchase_order', 'Purchase Order', 'PurchaseOrderList'),
+  M('grn', 'Goods Receipt (GRN)', 'GrnList'),
+  M('vendor_payment', 'Vendor Payment', 'PaymentList'),
+  M('purchase_report', 'Purchase Reports', 'PurchaseReport'),   // follows the GRN right (AuthContext FOLLOWS)
+  M('stock', 'Material Stock', 'StockList'),
+  M('product', 'Product & MRP', 'ProductList'),
+  M('mesh', 'Mesh Size', 'MeshList'),
+  M('recipe', 'Recipe Management', 'RecipeList'),
+  M('filtering', 'Filtering', 'FilteringList'),
+  M('batching', 'Batching', 'BatchList'),
+  M('roasting', 'Roasting', 'RoastingList'),
+  M('grinding', 'Grinding', 'GrindingList'),
+  M('blending', 'Blending', 'BlendingList'),
+  M('machine', 'Machines', 'MachineList'),
+  M('packing', 'Packing', 'PackingList'),
+  M('tracking', 'Batch Tracking', 'TrackingList'),
+  M('process_loss', 'Process Yield & Loss', 'ProcessLossList'),
+  // Sales: Customer -> Sales Order -> (stock?) Invoice | (short) Product Preparation -> Purchase Indent -> Receipt
+  M('sales_dashboard', 'Sales Dashboard', 'SalesDashboard'),          // follows the Invoices view right
+  M('customer', 'Customers', 'CustomerList'),
+  M('sales_order', 'Sales Orders', 'SalesOrderList'),
+  M('production_request', 'Product Preparation', 'ProductionRequestList'),
+  M('sales_invoice', 'Invoices', 'InvoiceList'),
+  M('sales_dispatch', 'Dispatch', 'DispatchList'),
+  M('sales_return', 'Sales Returns', 'ReturnList'),
+  M('customer_receipt', 'Customer Receipts', 'ReceiptList'),
+  M('finished_goods', 'Finished Goods', 'FinishedGoods'),
+  M('stock_flow', 'Stock Flow', 'StockFlowReport'),                   // follows the Business Report right
+  M('profit_report', 'Business Report', 'BusinessReport'),
+  M('factory_dashboard', 'Factory Dashboard', 'FactoryDashboard'),   // follows the Business Report right
+  M('wastage', 'Wastage & Fill Report', 'WastageList'),
+  M('reports', 'Reports', undefined),
+  M('users', 'Users & Access', 'AccountList'),
+];
+
+// Order = the business flow: set up -> buy -> make -> sell -> watch -> manage people
+export const GROUPS = [
+  { title: 'Masters', icon: 'database-outline', color: '#A8670A', modules: ['material', 'recipe', 'product', 'vendor', 'machine'] },
+  { title: 'Purchase', icon: 'cart-outline', color: '#2459C9', modules: ['indent', 'quotation', 'purchase_order', 'grn', 'vendor_payment', 'purchase_report'] },
+  { title: 'Production', icon: 'factory', color: '#B8261A', modules: ['batching', 'filtering', 'roasting', 'grinding', 'blending', 'packing'] },
+  { title: 'Sales', icon: 'storefront-outline', color: '#0F7B63', modules: ['sales_dashboard', 'customer', 'sales_order', 'production_request', 'sales_invoice', 'sales_dispatch', 'sales_return', 'customer_receipt', 'finished_goods'] },
+  { title: 'Stock & Reports', icon: 'chart-box-outline', color: '#6D4FA3', modules: ['factory_dashboard', 'stock', 'tracking', 'process_loss', 'profit_report', 'stock_flow', 'wastage'] },
+  { title: 'Admin', icon: 'shield-account-outline', color: '#4A433D', modules: ['users'] },
+];
+
+// screen name -> { item, group }  (detail / edit screens map to their list's module: IndentDetail -> Indent)
+// longest matching prefix wins (ProductionRequestDetail is Product Preparation, not Product & MRP)
+export const whereIs = (screen = '') => {
+  let item = null;
+  let best = 0;
+  MENU.forEach((m) => {
+    if (!m.screen) return;
+    const base = m.screen.replace('List', '');
+    if ((screen === m.screen || screen.startsWith(base)) && base.length > best) { item = m; best = base.length; }
+  });
+  const group = item && GROUPS.find((g) => g.modules.includes(item.module));
+  return { item, group };
+};
+
+// ---- Role-based visibility (three levels) ----
+// Super Admin -> every group.   Admin -> Masters + Purchase + Sales + Stock & Reports.
+// Everyone else (User level) -> Production + Purchase + Sales.
+// Staff roles count as "User level"; their per-module permissions still decide which modules they actually see.
+// People with their own access (Super Admin > Users) are not limited by groups (see AuthContext.can).
+export const ROLE_GROUPS = {
+  'Super Admin': null,                              // null = all groups
+  Admin: ['Masters', 'Purchase', 'Sales', 'Stock & Reports'],
+};
+export const USER_GROUPS = ['Production', 'Purchase', 'Sales'];
+
+export const groupsForRole = (role) => {
+  const allowed = role in ROLE_GROUPS ? ROLE_GROUPS[role] : USER_GROUPS;
+  return allowed === null ? GROUPS : GROUPS.filter((g) => allowed.includes(g.title));
+};
+
+// Is this module inside a group the role may see?
+export const roleCanSee = (role, module) => groupsForRole(role).some((g) => g.modules.includes(module));

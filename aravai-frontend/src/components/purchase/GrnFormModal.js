@@ -1,0 +1,125 @@
+import React, { useEffect, useState } from 'react';
+import { View } from 'react-native';
+import { Text } from 'react-native-paper';
+import api, { errMsg } from '../../api';
+import ModalShell from '../ModalShell';
+import FormField from '../FormField';
+import FormRow from '../FormRow';
+import SelectField from '../SelectField';
+import DateField from '../DateField';
+import useOptions from '../../hooks/useOptions';
+import { ErrorBox, ModalFooter, Label, InfoBox, todayStr } from '../FormBits';
+import { LineCard, TotalsBox } from './FormParts';
+import { num, qtyText } from '../../purchase';
+import { COLORS } from '../../theme';
+
+// Goods Receipt Note against an approved PO. received = accepted + rejected. Part deliveries = several GRNs.
+// Raw material POs: the accepted quantity is added to Material Stock.
+export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
+  const orders = useOptions('/purchase/orders', { receivable: 'true' }, (p) => ({ value: p.id, label: `${p.po_number} · ${p.vendor_name} · ${p.indent_no}` }), visible && !poId);
+  const [f, setF] = useState({});
+  const [po, setPo] = useState(null);
+  const [lines, setLines] = useState([]);
+  const [errors, setErrors] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+  const set = (k) => (val) => setF((p) => ({ ...p, [k]: val }));
+  const setLine = (i, k) => (val) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: val } : l)));
+
+  const loadPo = async (id) => {
+    setPo(null); setLines([]);
+    if (!id) return;
+    try {
+      const p = (await api.get(`/purchase/orders/${id}`)).data.data;
+      setPo(p);
+      setLines(p.lines.map((l) => ({ po_detail_id: l.id, name: l.material_description, unit: l.unit, ordered: l.ordered_qty, accepted_before: l.accepted_qty,
+        pending: l.pending_qty, unit_cost: l.unit_cost, received_qty: '', accepted_qty: '', remarks: '' })));
+    } catch (x) { setErr(errMsg(x)); }
+  };
+
+  useEffect(() => {
+    if (!visible) return;
+    setErrors({}); setErr(''); setSaving(false);
+    setF({ po_id: poId || null, grn_date: todayStr(), invoice_no: '', invoice_date: '', challan_no: '', vehicle_no: '', remarks: '' });
+    if (poId) loadPo(poId); else { setPo(null); setLines([]); }
+  }, [visible, poId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const acc = (l) => (l.accepted_qty === '' ? num(l.received_qty) : num(l.accepted_qty));
+  const value = lines.reduce((s, l) => s + acc(l) * l.unit_cost, 0);
+  const raw = po?.indent_type === 'RAW_MATERIAL';
+
+  const save = async () => {
+    const e = {};
+    if (!f.po_id) e.po = 'Select the purchase order';
+    if (!f.invoice_no?.trim() && !f.challan_no?.trim()) e.invoice = 'Enter the invoice no or the challan no';
+    let any = false;
+    lines.forEach((l, i) => {
+      const r = num(l.received_qty);
+      const a = acc(l);
+      if (r > 0) any = true;
+      if (a > r + 0.0005) e[`a${i}`] = 'More than received';
+      else if (a > l.pending + 0.0005) e[`a${i}`] = `Only ${l.pending} pending`;
+    });
+    if (!any) e.lines = 'Enter the received quantity of at least one item';
+    setErrors(e);
+    if (Object.keys(e).length) return;
+    setSaving(true); setErr('');
+    const body = { ...f, lines: lines.filter((l) => num(l.received_qty) > 0).map((l) => ({ po_detail_id: l.po_detail_id, received_qty: l.received_qty, accepted_qty: l.accepted_qty === '' ? l.received_qty : l.accepted_qty, remarks: l.remarks })) };
+    try {
+      const r = await api.post('/purchase/grns', body);
+      setSaving(false);
+      onSaved && onSaved(r.data.data);
+    } catch (x) { setErr(errMsg(x)); setSaving(false); }
+  };
+
+  return (
+    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="truck-check-outline" maxWidth={760}
+      title="Receive Goods (GRN)" subtitle={po ? `${po.po_number} · ${po.vendor_name}` : 'Record what the vendor delivered'}
+      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} disabled={!po} label="Save GRN" />}>
+      <View>
+        {!poId && <SelectField label="Purchase order *" value={f.po_id} options={orders} onChange={(id) => { set('po_id')(id); loadPo(id); }} error={errors.po} />}
+        {!poId && !orders.length && <InfoBox text="No approved purchase order is waiting for delivery." />}
+        {!!po && (raw
+          ? <InfoBox tone="ok" text="Accepted quantity will be added to Material Stock automatically." />
+          : <InfoBox text="Machine / other purchase: recorded only, Material Stock is not changed." />)}
+        <FormRow>
+          <DateField label="Receipt date *" value={f.grn_date} onChangeText={set('grn_date')} min={po?.po_date} />
+          <FormField label="Vehicle no" value={f.vehicle_no || ''} onChangeText={set('vehicle_no')} maxLength={30} />
+        </FormRow>
+        <FormRow>
+          <FormField label="Invoice no" value={f.invoice_no || ''} onChangeText={set('invoice_no')} error={errors.invoice} maxLength={50} />
+          <DateField label="Invoice date" value={f.invoice_date} onChangeText={set('invoice_date')} />
+          <FormField label="Delivery challan no" value={f.challan_no || ''} onChangeText={set('challan_no')} maxLength={50} />
+        </FormRow>
+
+        {!!po && (
+          <>
+            <Label style={{ marginTop: 6 }}>ITEMS RECEIVED</Label>
+            {lines.map((l, i) => {
+              const rej = Math.max(num(l.received_qty) - acc(l), 0);
+              return (
+                <LineCard key={l.po_detail_id} index={i} title={l.name} dim={l.pending <= 0}
+                  subtitle={`Ordered ${qtyText(l.ordered, l.unit)} · accepted so far ${qtyText(l.accepted_before, l.unit)} · pending ${qtyText(l.pending, l.unit)}`}>
+                  {l.pending <= 0 ? <Text style={{ color: COLORS.ok, fontWeight: '700', marginBottom: 10 }}>Fully received</Text> : (
+                    <>
+                      <FormRow>
+                        <FormField label={`Received (${l.unit || ''})`} numeric value={l.received_qty} onChangeText={setLine(i, 'received_qty')} />
+                        <FormField label="Accepted" numeric value={l.accepted_qty} onChangeText={setLine(i, 'accepted_qty')} error={errors[`a${i}`]} hint="Same as received if empty" />
+                        <FormField label="Rejected / damaged" value={rej ? String(Math.round(rej * 1000) / 1000) : ''} editable={false} onChangeText={() => {}} hint="Received - accepted" />
+                      </FormRow>
+                      <FormField label="Remarks" value={l.remarks} onChangeText={setLine(i, 'remarks')} maxLength={255} />
+                    </>
+                  )}
+                </LineCard>
+              );
+            })}
+            <ErrorBox text={errors.lines} />
+            <TotalsBox rows={[{ label: 'Value of accepted goods (incl. GST)', value: Math.round(value * 100) / 100, grand: true }]} />
+          </>
+        )}
+        <FormField label="Remarks" value={f.remarks || ''} onChangeText={set('remarks')} maxLength={255} />
+        <ErrorBox text={err} />
+      </View>
+    </ModalShell>
+  );
+}

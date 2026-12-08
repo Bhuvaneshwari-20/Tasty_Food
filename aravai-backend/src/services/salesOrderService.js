@@ -1,0 +1,296 @@
+// Sales Order = the customer's order (packets of a pack size).
+//   PENDING -> (accept) ACCEPTED -> PARTIALLY_DELIVERED -> DELIVERED      (delivery = invoices)
+//           -> (reject) REJECTED (edit = sent again)
+//   CLOSED    = the rest will not be supplied (short close)
+//   CANCELLED = only while nothing is invoiced
+// After accepting: each line is checked against finished goods stock.
+//   enough stock -> Invoice (goods go out of stock)
+//   short        -> Production Request (product preparation) for the missing kg
+const { pool, withTransaction } = require('../config/db');
+const { nextNumber } = require('../utils/numbering');
+const { audit } = require('../utils/audit');
+const AppError = require('../utils/AppError');
+const v = require('../utils/validate');
+const S = require('../utils/salesCommon');
+const fg = require('./finishedGoodsService');
+
+const HEAD_SELECT = `
+  SELECT o.*, c.customer_code, c.customer_name, c.mobile AS customer_mobile, c.gstin AS customer_gstin, c.city AS customer_city,
+         c.tax_type, c.credit_days, c.address AS customer_address,
+         u.full_name AS created_by_name, dcd.full_name AS decided_by_name,
+         (SELECT COUNT(*) FROM sales_order_details d WHERE d.order_id = o.id) AS item_count,
+         (SELECT GROUP_CONCAT(CONCAT(p.product_name, ' ', r.packing_size_label) ORDER BY d.id SEPARATOR ', ')
+            FROM sales_order_details d JOIN product_master p ON p.id = d.product_id JOIN product_packing_rates r ON r.id = d.packing_rate_id
+           WHERE d.order_id = o.id) AS items_text,
+         COALESCE((SELECT SUM(i.total_amount) FROM sales_invoices i WHERE i.order_id = o.id AND i.status = 'POSTED'), 0) AS invoiced_amount,
+         COALESCE((SELECT SUM(rc.amount) FROM customer_receipts rc JOIN sales_invoices i ON i.id = rc.invoice_id
+                    WHERE i.order_id = o.id AND i.status = 'POSTED' AND rc.status = 'POSTED'), 0) AS received_amount,
+         COALESCE((SELECT SUM(cn.total_amount) FROM sales_credit_notes cn JOIN sales_invoices i ON i.id = cn.invoice_id
+                    WHERE i.order_id = o.id AND cn.status = 'POSTED' AND cn.resolution IN ${S.CN_MONEY_SQL}), 0) AS credited_amount
+    FROM sales_orders o
+    JOIN customers c ON c.id = o.customer_id
+    JOIN users u ON u.id = o.created_by
+    LEFT JOIN users dcd ON dcd.id = o.decided_by`;
+
+const day = (d) => (d ? String(d instanceof Date ? d.toISOString() : d).slice(0, 10) : null);
+const shapeHead = (r) => ({
+  ...r, order_date: day(r.order_date), delivery_date: day(r.delivery_date),
+  sub_total: Number(r.sub_total), gst_total: Number(r.gst_total), total_amount: Number(r.total_amount),
+  invoiced_amount: Number(r.invoiced_amount), received_amount: Number(r.received_amount), credited_amount: Number(r.credited_amount || 0), item_count: Number(r.item_count),
+});
+
+// delivered (invoiced) packets per order line
+async function deliveredByLine(db, lineIds) {
+  const out = new Map();
+  if (!lineIds.length) return out;
+  const [rows] = await db.query(
+    `SELECT d.order_detail_id AS id, SUM(d.quantity) AS q FROM sales_invoice_details d JOIN sales_invoices i ON i.id = d.invoice_id
+      WHERE d.order_detail_id IN (?) AND i.status = 'POSTED' GROUP BY d.order_detail_id`, [lineIds]);
+  rows.forEach((r) => out.set(r.id, Number(r.q)));
+  return out;
+}
+
+async function loadLines(db, orderId) {
+  const [rows] = await db.query(
+    `SELECT d.*, p.product_code, p.product_name, r.sku_code, r.packing_size_label, r.weight_grams, r.mrp
+       FROM sales_order_details d JOIN product_master p ON p.id = d.product_id JOIN product_packing_rates r ON r.id = d.packing_rate_id
+      WHERE d.order_id = ? ORDER BY d.id`, [orderId]);
+  const del = await deliveredByLine(db, rows.map((r) => r.id));
+  const stock = await fg.availableByRate(db, rows.map((r) => r.packing_rate_id));
+  const num = ['rate', 'disc_percent', 'gst_percent', 'gross_amount', 'discount_amount', 'taxable_amount', 'gst_amount', 'line_total', 'weight_grams', 'mrp'];
+  // the same pack size may appear on one order once only, so stock can be compared line by line
+  return rows.map((r) => {
+    const o = { ...r };
+    num.forEach((k) => { o[k] = Number(r[k]); });
+    o.delivered_qty = del.get(r.id) || 0;
+    o.pending_qty = Math.max(r.quantity - o.delivered_qty, 0);
+    o.in_stock = stock.get(r.packing_rate_id) || 0;
+    o.shortage = Math.max(o.pending_qty - o.in_stock, 0);
+    o.shortage_kg = S.r3(o.shortage * S.packKg(o.weight_grams));
+    o.can_supply = Math.min(o.pending_qty, o.in_stock);
+    return o;
+  });
+}
+
+async function getById(idRaw, db = pool) {
+  const id = v.toId(idRaw, 'order id');
+  const [rows] = await db.query(`${HEAD_SELECT} WHERE o.id = ?`, [id]);
+  if (!rows.length) throw new AppError('Sales order not found', 404);
+  const head = shapeHead(rows[0]);
+  const lines = await loadLines(db, id);
+  const [invoices] = await db.query(
+    `SELECT i.id, i.invoice_no, i.invoice_date, i.total_amount, i.status, u.full_name AS created_by_name, ${S.creditedSql('i')} AS credited,
+            COALESCE((SELECT SUM(r.amount) FROM customer_receipts r WHERE r.invoice_id = i.id AND r.status = 'POSTED'), 0) AS received
+       FROM sales_invoices i JOIN users u ON u.id = i.created_by WHERE i.order_id = ? ORDER BY i.id`, [id]);
+  const [requests] = await db.query(
+    `SELECT q.id, q.request_no, q.request_date, q.planned_kg, q.status, q.indent_id, q.batch_id, p.product_name, b.batch_no, b.status AS batch_status, im.indent_no, im.status AS indent_status
+       FROM production_requests q JOIN product_master p ON p.id = q.product_id
+       LEFT JOIN batch_master b ON b.id = q.batch_id LEFT JOIN indent_master im ON im.id = q.indent_id
+      WHERE q.order_id = ? ORDER BY q.id`, [id]);
+  const open = S.ORDER_OPEN.includes(head.status);
+  const pendingLines = lines.filter((l) => l.pending_qty > 0);
+  return {
+    ...head,
+    lines,
+    invoices: invoices.map((i) => ({ ...i, invoice_date: day(i.invoice_date), total_amount: Number(i.total_amount), received: Number(i.received), credited: Number(i.credited),
+      outstanding: i.status === 'POSTED' ? S.r2(Number(i.total_amount) - Number(i.received) - Number(i.credited)) : 0 })),
+    production_requests: requests.map((q) => ({ ...q, request_date: day(q.request_date), planned_kg: Number(q.planned_kg) })),
+    // what can happen next (only for an accepted order)
+    fulfilment: open ? {
+      pending_lines: pendingLines.length,
+      can_invoice: pendingLines.some((l) => l.can_supply > 0),
+      all_in_stock: pendingLines.length > 0 && pendingLines.every((l) => l.shortage === 0),
+      short_lines: pendingLines.filter((l) => l.shortage > 0).length,
+    } : null,
+    outstanding: S.r2(head.invoiced_amount - head.received_amount - head.credited_amount),
+  };
+}
+
+async function list(q) {
+  const { page, limit, offset } = v.paging(q);
+  const where = [];
+  const args = [];
+  const search = v.clean(q.search);
+  if (search) {
+    const like = `%${search}%`;
+    where.push('(o.order_no LIKE ? OR c.customer_name LIKE ? OR o.customer_ref LIKE ?)');
+    args.push(like, like, like);
+  }
+  if (q.status) { where.push('o.status IN (?)'); args.push(String(q.status).toUpperCase().split(',').map((s) => s.trim()).filter(Boolean)); }
+  if (q.customer_id) { where.push('o.customer_id = ?'); args.push(v.toId(q.customer_id, 'customer')); }
+  if (q.open === 'true') { where.push('o.status IN (?)'); args.push(S.ORDER_OPEN); }
+  const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const [[{ total }]] = await pool.query(`SELECT COUNT(*) AS total FROM sales_orders o JOIN customers c ON c.id = o.customer_id ${w}`, args);
+  const [rows] = await pool.query(`${HEAD_SELECT} ${w} ORDER BY o.id DESC LIMIT ? OFFSET ?`, [...args, limit, offset]);
+  const [counts] = await pool.query('SELECT status, COUNT(*) AS n FROM sales_orders GROUP BY status');
+  // stock check for the open orders on this page (one query per order is fine for a page of 20)
+  const items = [];
+  for (const r of rows) {
+    const h = shapeHead(r);
+    if (S.ORDER_OPEN.includes(h.status)) {
+      const lines = await loadLines(pool, h.id);
+      const pend = lines.filter((l) => l.pending_qty > 0);
+      h.stock_state = !pend.length ? 'NONE' : pend.every((l) => l.shortage === 0) ? 'IN_STOCK' : pend.some((l) => l.can_supply > 0) ? 'PART' : 'SHORT';
+    }
+    items.push(h);
+  }
+  return { items, page, limit, total, total_pages: Math.max(Math.ceil(total / limit), 1), summary: Object.fromEntries(counts.map((c) => [c.status, Number(c.n)])) };
+}
+
+/* ---------- write ---------- */
+async function cleanInput(db, body) {
+  const d = {
+    order_date: v.date(body.order_date, 'Order date'),
+    customer_id: v.toId(body.customer_id, 'customer'),
+    customer_ref: v.optStr(body.customer_ref, 'Customer PO / reference', 60),
+    delivery_date: v.clean(body.delivery_date) ? v.date(body.delivery_date, 'Delivery date', { allowFuture: true }) : null,
+    delivery_address: v.optStr(body.delivery_address, 'Delivery address', 255),
+    remarks: v.optStr(body.remarks, 'Remarks', 255),
+  };
+  if (d.delivery_date && d.delivery_date < d.order_date) throw new AppError('Delivery date cannot be before the order date');
+  const [[c]] = await db.query('SELECT id, customer_name, is_active FROM customers WHERE id = ?', [d.customer_id]);
+  if (!c) throw new AppError('Customer not found', 404);
+  if (!c.is_active) throw new AppError(`${c.customer_name} is inactive`);
+  const seen = new Set();
+  d.lines = [];
+  for (const [i, l] of S.cleanLines(body.lines, 'item').entries()) {
+    const label = `Item ${i + 1}`;
+    const rateId = v.toId(l && l.packing_rate_id, `${label}: product / pack size`);
+    if (seen.has(rateId)) throw new AppError(`${label}: the same pack size is added twice. Change the quantity of the first line instead`);
+    seen.add(rateId);
+    const [[r]] = await db.query(
+      `SELECT r.id, r.product_id, r.sku_code, r.is_active, p.product_name, p.is_active AS product_active
+         FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id WHERE r.id = ?`, [rateId]);
+    if (!r) throw new AppError(`${label}: pack size not found`, 404);
+    if (!r.is_active || !r.product_active) throw new AppError(`${label}: ${r.product_name} ${r.sku_code} is inactive`);
+    const qty = v.intRange(l.quantity, `${label}: packets`, 1, 10000000);
+    if (qty === undefined) throw new AppError(`${label}: enter the number of packets`);
+    const rate = v.num(l.rate, `${label}: rate`, { max: 99999999, decimals: 2 });
+    if (rate <= 0) throw new AppError(`${label}: rate must be greater than 0`);
+    const disc = v.num(l.disc_percent, `${label}: discount %`, { max: 100, decimals: 2 });
+    const gst = v.num(l.gst_percent, `${label}: GST %`, { max: 100, decimals: 2 });
+    const pr = S.priceLine(qty, rate, disc, gst);
+    d.lines.push({ product_id: r.product_id, packing_rate_id: r.id, quantity: qty, rate, disc, gst, pr, remarks: v.optStr(l.remarks, `${label}: remarks`, 255) });
+  }
+  d.sub_total = S.r2(d.lines.reduce((a, l) => a + l.pr.taxable, 0));
+  d.gst_total = S.r2(d.lines.reduce((a, l) => a + l.pr.gst, 0));
+  d.total_amount = S.r2(d.sub_total + d.gst_total);
+  return d;
+}
+
+async function insertLines(conn, orderId, lines) {
+  for (const l of lines) {
+    await conn.query(
+      `INSERT INTO sales_order_details (order_id, product_id, packing_rate_id, quantity, rate, disc_percent, gst_percent,
+         gross_amount, discount_amount, taxable_amount, gst_amount, line_total, remarks) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [orderId, l.product_id, l.packing_rate_id, l.quantity, l.rate, l.disc, l.gst, l.pr.gross, l.pr.discount, l.pr.taxable, l.pr.gst, l.pr.total, l.remarks]);
+  }
+}
+
+async function create(body, userId, ip) {
+  return withTransaction(async (conn) => {
+    const d = await cleanInput(conn, body);
+    const no = await nextNumber(conn, 'SALES_ORDER');
+    const [r] = await conn.query(
+      `INSERT INTO sales_orders (order_no, order_date, customer_id, customer_ref, delivery_date, delivery_address, status, sub_total, gst_total, total_amount, remarks, created_by)
+       VALUES (?,?,?,?,?,?,'PENDING',?,?,?,?,?)`,
+      [no, d.order_date, d.customer_id, d.customer_ref, d.delivery_date, d.delivery_address, d.sub_total, d.gst_total, d.total_amount, d.remarks, userId]);
+    await insertLines(conn, r.insertId, d.lines);
+    await audit({ userId, action: 'CREATE', table: 'sales_orders', recordId: r.insertId, newValues: { order_no: no, customer_id: d.customer_id, total: d.total_amount, lines: d.lines.length }, ip }, conn);
+    return getById(r.insertId, conn);
+  });
+}
+
+async function lockOrder(conn, id) {
+  const [[o]] = await conn.query('SELECT * FROM sales_orders WHERE id = ? FOR UPDATE', [id]);
+  if (!o) throw new AppError('Sales order not found', 404);
+  return o;
+}
+const said = (s) => s.toLowerCase().replace(/_/g, ' ');
+
+// Edit only before it is accepted (PENDING) or after a rejection (REJECTED -> sent again)
+async function update(idRaw, body, userId, ip) {
+  const id = v.toId(idRaw, 'order id');
+  return withTransaction(async (conn) => {
+    const o = await lockOrder(conn, id);
+    if (!['PENDING', 'REJECTED'].includes(o.status)) throw new AppError(`Order ${o.order_no} is ${said(o.status)} and cannot be edited`);
+    const d = await cleanInput(conn, body);
+    await conn.query(
+      `UPDATE sales_orders SET order_date=?, customer_id=?, customer_ref=?, delivery_date=?, delivery_address=?, sub_total=?, gst_total=?, total_amount=?, remarks=?,
+         status='PENDING', decided_by=NULL, decided_at=NULL, decision_remarks=NULL WHERE id=?`,
+      [d.order_date, d.customer_id, d.customer_ref, d.delivery_date, d.delivery_address, d.sub_total, d.gst_total, d.total_amount, d.remarks, id]);
+    await conn.query('DELETE FROM sales_order_details WHERE order_id = ?', [id]);
+    await insertLines(conn, id, d.lines);
+    await audit({ userId, action: 'UPDATE', table: 'sales_orders', recordId: id, oldValues: { status: o.status, total: Number(o.total_amount) }, newValues: { status: 'PENDING', total: d.total_amount }, ip }, conn);
+    return getById(id, conn);
+  });
+}
+
+// user = req.user (the credit limit override needs the user's rights); a plain id still works (no override possible)
+async function decide(idRaw, body, user, ip) {
+  const id = v.toId(idRaw, 'order id');
+  const userId = typeof user === 'object' && user ? user.id : user;
+  const approve = v.toBool(body.approve, 'Accept');
+  let remarks = v.optStr(body.remarks, 'Remarks', 255);
+  if (!approve && !remarks) throw new AppError('Give the reason for rejecting');
+  const override = body.override === true || body.override === 'true';
+  return withTransaction(async (conn) => {
+    const o = await lockOrder(conn, id);
+    if (o.status !== 'PENDING') throw new AppError(`Order ${o.order_no} is not waiting to be accepted`);
+    const status = approve ? 'ACCEPTED' : 'REJECTED';
+    let creditWarning = null;
+    if (approve) {
+      // credit limit: the accepted order will be billed, so it counts against the customer's limit
+      creditWarning = await require('./customerService').creditCheck(conn, o.customer_id, Number(o.total_amount),
+        { user: typeof user === 'object' ? user : null, override, what: `Order ${o.order_no}` });
+      if (creditWarning) remarks = [remarks, 'Credit limit overridden'].filter(Boolean).join(' · ').slice(0, 255);
+    }
+    await conn.query('UPDATE sales_orders SET status = ?, decided_by = ?, decided_at = NOW(), decision_remarks = ? WHERE id = ?', [status, userId, remarks, id]);
+    await audit({ userId, action: approve ? 'APPROVE' : 'REJECT', table: 'sales_orders', recordId: id, oldValues: { status: o.status }, newValues: { status, remarks, credit_warning: creditWarning }, ip }, conn);
+    return { ...(await getById(id, conn)), warnings: creditWarning ? [creditWarning] : [] };
+  });
+}
+
+// Delivery status from the invoices. Call inside the transaction that posted / cancelled an invoice.
+async function refreshDelivery(conn, orderId) {
+  const [[o]] = await conn.query('SELECT id, status FROM sales_orders WHERE id = ? FOR UPDATE', [orderId]);
+  if (!o || !['ACCEPTED', 'PARTIALLY_DELIVERED', 'DELIVERED'].includes(o.status)) return o && o.status;
+  const [lines] = await conn.query('SELECT id, quantity FROM sales_order_details WHERE order_id = ?', [orderId]);
+  const del = await deliveredByLine(conn, lines.map((l) => l.id));
+  const done = lines.every((l) => (del.get(l.id) || 0) >= l.quantity);
+  const any = lines.some((l) => (del.get(l.id) || 0) > 0);
+  const status = done && lines.length ? 'DELIVERED' : any ? 'PARTIALLY_DELIVERED' : 'ACCEPTED';
+  if (status !== o.status) await conn.query('UPDATE sales_orders SET status = ? WHERE id = ?', [status, orderId]);
+  return status;
+}
+
+async function cancel(idRaw, body, userId, ip) {
+  const id = v.toId(idRaw, 'order id');
+  const reason = v.reqStr(body.reason, 'Reason', 255);
+  return withTransaction(async (conn) => {
+    const o = await lockOrder(conn, id);
+    if (['CANCELLED', 'CLOSED', 'DELIVERED'].includes(o.status)) throw new AppError(`Order ${o.order_no} is ${said(o.status)}`);
+    const [[inv]] = await conn.query("SELECT COUNT(*) AS n FROM sales_invoices WHERE order_id = ? AND status = 'POSTED'", [id]);
+    if (Number(inv.n)) throw new AppError('This order has invoices. Cancel those invoices first, or use Close instead');
+    await conn.query("UPDATE production_requests SET status = 'CANCELLED', cancel_reason = ?, cancelled_by = ?, cancelled_at = NOW() WHERE order_id = ? AND status = 'ACTIVE' AND batch_id IS NULL",
+      [`Order ${o.order_no} cancelled`, userId, id]);
+    await conn.query("UPDATE sales_orders SET status = 'CANCELLED', cancel_reason = ?, cancelled_by = ?, cancelled_at = NOW() WHERE id = ?", [reason, userId, id]);
+    await audit({ userId, action: 'CANCEL', table: 'sales_orders', recordId: id, oldValues: { status: o.status }, newValues: { status: 'CANCELLED', reason }, ip }, conn);
+    return getById(id, conn);
+  });
+}
+
+// Short close: what is not delivered yet will not be supplied
+async function close(idRaw, body, userId, ip) {
+  const id = v.toId(idRaw, 'order id');
+  const reason = v.reqStr(body.reason, 'Reason', 255);
+  return withTransaction(async (conn) => {
+    const o = await lockOrder(conn, id);
+    if (!S.ORDER_OPEN.includes(o.status)) throw new AppError(`Order ${o.order_no} is ${said(o.status)} and cannot be closed`);
+    await conn.query("UPDATE sales_orders SET status = 'CLOSED', cancel_reason = ?, cancelled_by = ?, cancelled_at = NOW() WHERE id = ?", [reason, userId, id]);
+    await audit({ userId, action: 'CLOSE', table: 'sales_orders', recordId: id, oldValues: { status: o.status }, newValues: { status: 'CLOSED', reason }, ip }, conn);
+    return getById(id, conn);
+  });
+}
+
+module.exports = { list, getById, create, update, decide, cancel, close, refreshDelivery, loadLines, deliveredByLine };

@@ -1,0 +1,271 @@
+// Goods Receipt Note: what actually arrived against an APPROVED purchase order. A PO can have many GRNs (part deliveries).
+//   received = accepted + rejected.  pending (per PO line) = ordered - accepted so far.  Rejected goods go back to the vendor.
+// Raw Material POs: the ACCEPTED quantity is added to Material Stock (Material Card) through stockService.postTxn, with the GRN / PO reference.
+// Machine / Other POs: recorded only, no stock.
+// Cancel GRN: the stock is taken back out (refused when that stock was already used).
+const { pool, withTransaction } = require('../config/db');
+const { nextNumber } = require('../utils/numbering');
+const { audit } = require('../utils/audit');
+const AppError = require('../utils/AppError');
+const v = require('../utils/validate');
+const P = require('../utils/purchaseCommon');
+const stock = require('./stockService');
+const orders = require('./purchaseOrderService');
+const purchaseAlerts = require('./purchaseNotifyService');
+
+// QC result of a GRN: everything accepted / part rejected / everything rejected
+const QC = ['ACCEPTED', 'PARTIAL', 'REJECTED'];
+const QTY = `(SELECT COALESCE(SUM(d.received_qty), 0) FROM grn_details d WHERE d.grn_id = g.id) AS received_qty,
+         (SELECT COALESCE(SUM(d.accepted_qty), 0) FROM grn_details d WHERE d.grn_id = g.id) AS accepted_qty,
+         (SELECT COALESCE(SUM(d.rejected_qty), 0) FROM grn_details d WHERE d.grn_id = g.id) AS rejected_qty`;
+const QC_SQL = `(CASE WHEN NOT EXISTS (SELECT 1 FROM grn_details d WHERE d.grn_id = g.id AND d.rejected_qty > 0) THEN 'ACCEPTED'
+                      WHEN NOT EXISTS (SELECT 1 FROM grn_details d WHERE d.grn_id = g.id AND d.accepted_qty > 0) THEN 'REJECTED'
+                      ELSE 'PARTIAL' END)`;
+const qcOf = (accepted, rejected) => (rejected <= P.EPS ? 'ACCEPTED' : accepted <= P.EPS ? 'REJECTED' : 'PARTIAL');
+
+const HEAD_SELECT = `
+  SELECT g.*, p.po_number, p.po_date, p.purchase_type, i.indent_no, i.indent_type, vn.vendor_code, vn.vendor_name,
+         u.full_name AS created_by_name, cu.full_name AS cancelled_by_name,
+         (SELECT COUNT(*) FROM grn_details d WHERE d.grn_id = g.id) AS item_count,
+         ${QTY}, ${QC_SQL} AS qc_status
+    FROM grn_master g
+    JOIN purchase_order_master p ON p.id = g.po_id
+    JOIN indent_master i ON i.id = p.indent_id
+    JOIN vendors vn ON vn.id = g.vendor_id
+    JOIN users u ON u.id = g.created_by
+    LEFT JOIN users cu ON cu.id = g.cancelled_by`;
+
+const shapeHead = (r) => ({
+  ...r, grn_date: String(r.grn_date).slice(0, 10), po_date: String(r.po_date).slice(0, 10),
+  invoice_date: r.invoice_date ? String(r.invoice_date).slice(0, 10) : null, grn_value: Number(r.grn_value), item_count: Number(r.item_count),
+  received_qty: P.r3(r.received_qty), accepted_qty: P.r3(r.accepted_qty), rejected_qty: P.r3(r.rejected_qty),
+});
+
+async function getById(idRaw, db = pool) {
+  const id = v.toId(idRaw, 'GRN id');
+  const [rows] = await db.query(`${HEAD_SELECT} WHERE g.id = ?`, [id]);
+  if (!rows.length) throw new AppError('GRN not found', 404);
+  const [lines] = await db.query(
+    `SELECT d.*, pd.material_description, pd.unit, pd.ordered_qty, m.material_code
+       FROM grn_details d JOIN purchase_order_details pd ON pd.id = d.po_detail_id LEFT JOIN materials m ON m.id = d.material_id
+      WHERE d.grn_id = ? ORDER BY d.id`, [id]);
+  const num = ['received_qty', 'accepted_qty', 'rejected_qty', 'unit_cost', 'line_value', 'ordered_qty'];
+  return { ...shapeHead(rows[0]), lines: lines.map((l) => { const o = { ...l, stocked: !!l.stock_txn_id }; num.forEach((k) => { o[k] = Number(l[k]); }); return o; }) };
+}
+
+async function list(q) {
+  const { page, limit, offset } = v.paging(q);
+  const where = [];
+  const args = [];
+  const search = v.clean(q.search);
+  if (search) {
+    const like = `%${search}%`;
+    where.push('(g.grn_no LIKE ? OR p.po_number LIKE ? OR g.invoice_no LIKE ? OR g.challan_no LIKE ? OR vn.vendor_name LIKE ?)');
+    args.push(like, like, like, like, like);
+  }
+  if (q.po_id) { where.push('g.po_id = ?'); args.push(v.toId(q.po_id, 'PO id')); }
+  if (q.vendor_id) { where.push('g.vendor_id = ?'); args.push(v.toId(q.vendor_id, 'vendor id')); }
+  if (q.status) { where.push('g.status = ?'); args.push(P.enumOf(q.status, ['POSTED', 'CANCELLED'], 'Status')); }
+  if (q.qc) { where.push(`${QC_SQL} = ?`); args.push(P.enumOf(q.qc, QC, 'QC status')); }
+  const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const [[{ total }]] = await pool.query(
+    `SELECT COUNT(*) AS total FROM grn_master g JOIN purchase_order_master p ON p.id = g.po_id JOIN vendors vn ON vn.id = g.vendor_id ${w}`, args);
+  const [rows] = await pool.query(`${HEAD_SELECT} ${w} ORDER BY g.id DESC LIMIT ? OFFSET ?`, [...args, limit, offset]);
+  const [counts] = await pool.query('SELECT status, COUNT(*) AS n FROM grn_master GROUP BY status');
+  // QC counts (posted GRNs) and the quantities of the listed filter
+  const [qcRows] = await pool.query(`SELECT ${QC_SQL} AS qc, COUNT(*) AS n FROM grn_master g WHERE g.status = 'POSTED' GROUP BY qc`);
+  const [[tot]] = await pool.query(
+    `SELECT COALESCE(SUM(d.received_qty), 0) AS received, COALESCE(SUM(d.accepted_qty), 0) AS accepted, COALESCE(SUM(d.rejected_qty), 0) AS rejected,
+            COALESCE(SUM(d.line_value), 0) AS value
+       FROM grn_details d JOIN grn_master g ON g.id = d.grn_id JOIN purchase_order_master p ON p.id = g.po_id JOIN vendors vn ON vn.id = g.vendor_id
+      ${w ? `${w} AND` : 'WHERE'} g.status = 'POSTED'`, args);
+  const qc = Object.fromEntries(QC.map((k) => [k, Number((qcRows.find((r) => r.qc === k) || {}).n || 0)]));
+  return {
+    items: rows.map(shapeHead), page, limit, total, total_pages: Math.max(Math.ceil(total / limit), 1),
+    // QC_* keys sit next to the status counts (the list screen excludes them from "All")
+    summary: { ...Object.fromEntries(counts.map((c) => [c.status, Number(c.n)])), QC_ACCEPTED: qc.ACCEPTED, QC_PARTIAL: qc.PARTIAL, QC_REJECTED: qc.REJECTED },
+    qc_summary: qc,
+    totals: { received_qty: P.r3(tot.received), accepted_qty: P.r3(tot.accepted), rejected_qty: P.r3(tot.rejected), accepted_value: P.r2(tot.value) },
+  };
+}
+
+/* ---------- GRN register: one row per received item of every GRN (read only) ---------- */
+async function report(q = {}) {
+  const where = [];
+  const args = [];
+  const s = v.clean(q.search);
+  if (s) {
+    const like = `%${s}%`;
+    where.push('(g.grn_no LIKE ? OR g.invoice_no LIKE ? OR g.challan_no LIKE ? OR p.po_number LIKE ? OR vn.vendor_name LIKE ? OR i.indent_no LIKE ? OR pd.material_description LIKE ?)');
+    args.push(like, like, like, like, like, like, like);
+  }
+  if (v.clean(q.from)) { where.push('g.grn_date >= ?'); args.push(v.date(q.from, 'From date', { allowFuture: true })); }
+  if (v.clean(q.to)) { where.push('g.grn_date <= ?'); args.push(v.date(q.to, 'To date', { allowFuture: true })); }
+  if (q.vendor_id) { where.push('g.vendor_id = ?'); args.push(v.toId(q.vendor_id, 'vendor id')); }
+  where.push('g.status = ?'); args.push(P.enumOf(q.status, ['POSTED', 'CANCELLED'], 'Status', 'POSTED'));
+  const [rows] = await pool.query(
+    `SELECT d.id, g.id AS grn_id, g.grn_no, g.grn_date, g.invoice_no, g.invoice_date, g.challan_no, g.vehicle_no, g.status,
+            p.id AS po_id, p.po_number, i.indent_no, vn.vendor_name, pd.material_description, pd.unit, pd.ordered_qty,
+            d.received_qty, d.accepted_qty, d.rejected_qty, d.unit_cost, d.line_value, d.stock_txn_id, d.remarks
+       FROM grn_details d
+       JOIN grn_master g ON g.id = d.grn_id
+       JOIN purchase_order_details pd ON pd.id = d.po_detail_id
+       JOIN purchase_order_master p ON p.id = g.po_id
+       JOIN indent_master i ON i.id = p.indent_id
+       JOIN vendors vn ON vn.id = g.vendor_id
+      WHERE ${where.join(' AND ')}
+      ORDER BY g.grn_date DESC, g.id DESC, d.id LIMIT 1000`, args);
+  const items = rows.map((r) => {
+    const o = { ...r, grn_date: String(r.grn_date).slice(0, 10), invoice_date: r.invoice_date ? String(r.invoice_date).slice(0, 10) : null, stocked: !!r.stock_txn_id };
+    ['ordered_qty', 'received_qty', 'accepted_qty', 'rejected_qty', 'unit_cost', 'line_value'].forEach((k) => { o[k] = Number(r[k]); });
+    o.qc_status = qcOf(o.accepted_qty, o.rejected_qty);
+    return o;
+  });
+  const sum = (k, f = P.r3) => f(items.reduce((a, x) => a + x[k], 0));
+  return {
+    items,
+    summary: { rows: items.length, grns: new Set(items.map((x) => x.grn_id)).size, received_qty: sum('received_qty'), accepted_qty: sum('accepted_qty'),
+      rejected_qty: sum('rejected_qty'), value: sum('line_value', P.r2), rejected_rows: items.filter((x) => x.rejected_qty > P.EPS).length },
+  };
+}
+
+async function create(body, userId, ip) {
+  const poId = v.toId(body.po_id, 'purchase order');
+  const grnDate = v.date(body.grn_date, 'Receipt date');
+  const invoiceNo = v.optStr(body.invoice_no, 'Invoice number', 50);
+  const challanNo = v.optStr(body.challan_no, 'Challan number', 50);
+  if (!invoiceNo && !challanNo) throw new AppError('Enter the invoice number or the delivery challan number');
+  const invoiceDate = v.clean(body.invoice_date) ? v.date(body.invoice_date, 'Invoice date') : null;
+  const vehicleNo = v.optStr(body.vehicle_no, 'Vehicle number', 30);
+  const remarks = v.optStr(body.remarks, 'Remarks', 255);
+
+  const out = await withTransaction(async (conn) => {
+    const [[po]] = await conn.query(
+      `SELECT p.*, i.indent_type, vn.vendor_name FROM purchase_order_master p JOIN indent_master i ON i.id = p.indent_id JOIN vendors vn ON vn.id = p.vendor_id
+        WHERE p.id = ? FOR UPDATE`, [poId]);
+    if (!po) throw new AppError('Purchase order not found', 404);
+    if (!P.PO_RECEIVABLE.includes(po.status)) {
+      throw new AppError(`PO ${po.po_number} is ${po.status.toLowerCase().replace(/_/g, ' ')}. Goods can be received only against an approved PO that is not completed`);
+    }
+    if (grnDate < String(po.po_date).slice(0, 10)) throw new AppError('Receipt date cannot be before the PO date');
+    if (invoiceNo) {
+      const [[dup]] = await conn.query("SELECT grn_no FROM grn_master WHERE po_id = ? AND invoice_no = ? AND status = 'POSTED' LIMIT 1", [poId, invoiceNo]);
+      if (dup) throw new AppError(`Invoice ${invoiceNo} is already received in ${dup.grn_no}`, 409);
+    }
+
+    const poLines = await orders.loadLines(conn, poId);
+    const byId = new Map(poLines.map((l) => [l.id, l]));
+    const seen = new Set();
+    const lines = P.cleanLines(body.lines, 'item').map((l, i) => {
+      const pl = byId.get(v.toId(l.po_detail_id, `Item ${i + 1}: PO item`));
+      if (!pl) throw new AppError(`Item ${i + 1} is not an item of PO ${po.po_number}`);
+      if (seen.has(pl.id)) throw new AppError(`${pl.material_description} is added twice`);
+      seen.add(pl.id);
+      const name = pl.material_description;
+      const received = v.num(l.received_qty, `${name}: received quantity`);
+      const accepted = v.num(l.accepted_qty === undefined || l.accepted_qty === '' ? received : l.accepted_qty, `${name}: accepted quantity`);
+      if (accepted > received + P.EPS) throw new AppError(`${name}: accepted quantity cannot be more than the received quantity`);
+      const rejected = P.r3(received - accepted);
+      if (l.rejected_qty !== undefined && l.rejected_qty !== '' && Math.abs(v.num(l.rejected_qty, `${name}: rejected quantity`) - rejected) > P.EPS) {
+        throw new AppError(`${name}: received (${received}) must be accepted + rejected`);
+      }
+      if (accepted > pl.pending_qty + P.EPS) throw new AppError(`${name}: only ${pl.pending_qty} ${pl.unit || ''} is pending on this PO (accepted ${accepted})`);
+      return { pl, received, accepted, rejected, remarks: v.optStr(l.remarks, `${name}: remarks`, 255) };
+    }).filter((l) => l.received > 0);
+    if (!lines.length) throw new AppError('Enter the received quantity of at least one item');
+    // the same vendor invoice cannot bring the same material in twice, even on another PO
+    if (invoiceNo) {
+      for (const l of lines) {
+        if (!l.pl.material_id) continue;
+        const [[dupItem]] = await conn.query(
+          `SELECT g.grn_no, p.po_number FROM grn_master g JOIN grn_details d ON d.grn_id = g.id JOIN purchase_order_master p ON p.id = g.po_id
+            WHERE g.vendor_id = ? AND g.invoice_no = ? AND g.status = 'POSTED' AND d.material_id = ? LIMIT 1`, [po.vendor_id, invoiceNo, l.pl.material_id]);
+        if (dupItem) throw new AppError(`${l.pl.material_description}: invoice ${invoiceNo} of this vendor was already received in ${dupItem.grn_no} (PO ${dupItem.po_number})`, 409);
+      }
+    }
+
+    const no = await nextNumber(conn, 'GRN');
+    const value = P.r2(lines.reduce((s, l) => s + l.accepted * l.pl.unit_cost, 0));
+    const [r] = await conn.query(
+      `INSERT INTO grn_master (grn_no, grn_date, po_id, vendor_id, invoice_no, invoice_date, challan_no, vehicle_no, grn_value, status, remarks, created_by)
+       VALUES (?,?,?,?,?,?,?,?,?, 'POSTED', ?, ?)`,
+      [no, grnDate, poId, po.vendor_id, invoiceNo, invoiceDate, challanNo, vehicleNo, value, remarks, userId]);
+
+    const toStock = po.indent_type === 'RAW_MATERIAL';
+    const alerts = [];
+    for (const l of lines) {
+      let txnId = null;
+      if (toStock && l.pl.material_id && l.accepted > 0) {
+        // A material created without a unit takes the unit of its first receipt (same rule as Stock > Material Receipt)
+        const [[m]] = await conn.query('SELECT id, material_name, unit FROM materials WHERE id = ? FOR UPDATE', [l.pl.material_id]);
+        const unit = String(m.unit || '').trim();
+        if (!unit) {
+          if (!l.pl.unit) throw new AppError(`${m.material_name} has no unit. Set its unit in Material Master first`);
+          await conn.query('UPDATE materials SET unit = ? WHERE id = ?', [l.pl.unit, m.id]);
+        } else if (l.pl.unit && unit.toUpperCase() !== String(l.pl.unit).toUpperCase()) {
+          throw new AppError(`${m.material_name} is stocked in ${unit} but the PO is in ${l.pl.unit}`);
+        }
+        const ref = invoiceNo || challanNo;
+        const [dupStock] = await conn.query(
+          `SELECT id FROM material_stock_transactions WHERE txn_type = 'INWARD' AND reference_type = 'MANUAL' AND vendor_id = ? AND reference_no = ? AND material_id = ? LIMIT 1`,
+          [po.vendor_id, ref, m.id]);
+        if (dupStock.length) throw new AppError(`${m.material_name}: invoice / challan ${ref} was already entered by hand in Material Stock. Remove or correct that receipt first`, 409);
+        // stock cost = PO taxable value per unit (GST is input credit, so it is not part of the material cost)
+        const taxableUnit = l.pl.ordered_qty > 0 ? (Number(l.pl.line_total) - Number(l.pl.gst_amount || 0)) / l.pl.ordered_qty : 0;
+        const res = await stock.postTxn(conn, {
+          material_id: m.id, direction: 'IN', txn_type: 'INWARD', qty: l.accepted, txn_date: grnDate,
+          vendor_id: po.vendor_id, agency_supplier: po.vendor_name, purpose: `GRN ${no} (PO ${po.po_number})`,
+          reference_type: 'PO', reference_no: ref, po_id: poId, indent_id: po.indent_id, grn_no: no, entered_by: userId, remarks: l.remarks,
+          unit_cost: Math.max(taxableUnit, 0),
+        });
+        txnId = res.txn_id;
+        if (res.low_stock_alert) alerts.push(res.low_stock_alert);
+      }
+      await conn.query(
+        `INSERT INTO grn_details (grn_id, po_detail_id, material_id, received_qty, accepted_qty, rejected_qty, unit_cost, line_value, stock_txn_id, remarks)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        [r.insertId, l.pl.id, l.pl.material_id, l.received, l.accepted, l.rejected, l.pl.unit_cost, P.r2(l.accepted * l.pl.unit_cost), txnId, l.remarks]);
+    }
+    const poStatus = await orders.refreshReceipt(conn, poId);
+    await audit({ userId, action: 'CREATE', table: 'grn_master', recordId: r.insertId,
+      newValues: { grn_no: no, po_id: poId, invoice_no: invoiceNo, value, lines: lines.map((l) => ({ po_detail_id: l.pl.id, received: l.received, accepted: l.accepted })) }, ip }, conn);
+    const grn = await getById(r.insertId, conn);
+    return { ...grn, po_status: poStatus, stock_updated: toStock, low_stock_alerts: alerts, po_created_by: po.created_by };
+  });
+  purchaseAlerts.grnPosted(out, out.po_created_by, userId);
+  return out;
+}
+
+async function cancel(idRaw, body, userId, ip) {
+  const id = v.toId(idRaw, 'GRN id');
+  const reason = v.reqStr(body.reason, 'Reason', 255);
+  return withTransaction(async (conn) => {
+    const [[g]] = await conn.query('SELECT * FROM grn_master WHERE id = ? FOR UPDATE', [id]);
+    if (!g) throw new AppError('GRN not found', 404);
+    if (g.status !== 'POSTED') throw new AppError(`GRN ${g.grn_no} is already cancelled`);
+    const [[po]] = await conn.query('SELECT id, po_number, status, indent_id FROM purchase_order_master WHERE id = ? FOR UPDATE', [g.po_id]);
+    if (po.status === 'CLOSED') throw new AppError(`PO ${po.po_number} is closed. A GRN of a closed PO cannot be cancelled`);
+    const [lines] = await conn.query('SELECT * FROM grn_details WHERE grn_id = ?', [id]);
+    for (const l of lines) {
+      if (!l.stock_txn_id) continue;
+      const [[inTxn]] = await conn.query('SELECT unit_cost FROM material_stock_transactions WHERE id = ?', [l.stock_txn_id]);
+      try {
+        await stock.postTxn(conn, {
+          material_id: l.material_id, direction: 'OUT', txn_type: 'ADJUSTMENT_OUT', qty: Number(l.accepted_qty), txn_date: v.date(null),
+          vendor_id: g.vendor_id, purpose: `GRN ${g.grn_no} cancelled: ${reason}`, reference_type: 'PO', reference_no: g.invoice_no || g.challan_no,
+          po_id: g.po_id, indent_id: po.indent_id, grn_no: g.grn_no, entered_by: userId, remarks: reason,
+          unit_cost: inTxn && inTxn.unit_cost != null ? Number(inTxn.unit_cost) : undefined, // takes the same value back out of the average
+        });
+      } catch (e) {
+        if (e.status === 400) throw new AppError(`Cannot cancel ${g.grn_no}: ${e.message}. That stock was already used`);
+        throw e;
+      }
+    }
+    await conn.query("UPDATE grn_master SET status = 'CANCELLED', cancel_reason = ?, cancelled_by = ?, cancelled_at = NOW() WHERE id = ?", [reason, userId, id]);
+    await orders.refreshReceipt(conn, g.po_id);
+    await audit({ userId, action: 'CANCEL', table: 'grn_master', recordId: id, oldValues: { status: 'POSTED' }, newValues: { status: 'CANCELLED', reason }, ip }, conn);
+    return getById(id, conn);
+  });
+}
+
+module.exports = { list, getById, create, cancel, report };

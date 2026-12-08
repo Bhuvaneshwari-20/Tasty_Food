@@ -1,0 +1,17 @@
+
+# Ignore node_modules everywhere
+node_modules/
+
+# Ignore environment files
+.env
+.env.*
+!.env.example
+
+# Ignore build folders
+dist/
+build/
+
+# Ignore log files
+*.log
+
+*-firebase-adminsdk-*.json

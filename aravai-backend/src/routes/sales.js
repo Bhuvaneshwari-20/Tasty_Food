@@ -1,0 +1,77 @@
+// /api/v1/sales  -  Customer -> Sales Order -> (stock?) Invoice | (short) Production Request -> (ingredients short) Indent
+//                    -> Customer Receipt, Finished Goods, Business Report
+// Permission modules: customer, sales_order ('approve' = accept / reject, credit limit override), production_request, sales_invoice, customer_receipt,
+//                     finished_goods, profit_report, sales_return (credit notes), sales_dispatch (delivery challans)
+const router = require('express').Router();
+const c = require('../controllers/salesController');
+const { authenticate, authorize, authorizeAny } = require('../middleware/auth');
+
+const ANY = ['customer', 'sales_order', 'production_request', 'sales_invoice', 'customer_receipt', 'sales_return', 'sales_dispatch'];
+
+router.use(authenticate);
+router.get('/lookups', authorizeAny(ANY, 'view'), c.lookups);
+router.get('/summary', authorizeAny(ANY, 'view'), c.summary);
+router.get('/dashboard', authorizeAny(['sales_invoice', 'sales_order', 'profit_report'], 'view'), c.dashboard);
+router.get('/report', authorize('profit_report', 'view'), c.report);
+router.get('/report/stock-flow', authorize('profit_report', 'view'), c.stockFlow);
+
+// Customer
+router.get('/customers', authorizeAny(['customer', 'customer_receipt'], 'view'), c.customer.list);
+router.post('/customers', authorize('customer', 'create'), c.customer.create);
+router.get('/customers/:id', authorize('customer', 'view'), c.customer.get);
+router.get('/customers/:id/dues', authorizeAny(['customer', 'customer_receipt'], 'view'), c.customer.dues);
+router.put('/customers/:id', authorize('customer', 'edit'), c.customer.update);
+
+// Sales order
+router.get('/orders', authorize('sales_order', 'view'), c.order.list);
+router.post('/orders', authorize('sales_order', 'create'), c.order.create);
+router.get('/orders/:id', authorize('sales_order', 'view'), c.order.get);
+router.put('/orders/:id', authorize('sales_order', 'edit'), c.order.update);
+router.patch('/orders/:id/decision', authorize('sales_order', 'approve'), c.order.decide);
+router.patch('/orders/:id/cancel', authorize('sales_order', 'edit'), c.order.cancel);
+router.patch('/orders/:id/close', authorize('sales_order', 'edit'), c.order.close);
+
+// Production request (product preparation)
+router.get('/production', authorize('production_request', 'view'), c.production.list);
+router.get('/production/open', authorizeAny(['production_request', 'batching'], 'view'), c.production.openForProduct);
+router.post('/production', authorize('production_request', 'create'), c.production.create);
+router.get('/production/:id', authorize('production_request', 'view'), c.production.get);
+router.put('/production/:id', authorize('production_request', 'edit'), c.production.update);
+router.patch('/production/:id/cancel', authorize('production_request', 'edit'), c.production.cancel);
+router.post('/production/:id/indent', authorize('production_request', 'create'), c.production.raiseIndent);
+router.get('/production/:id/readiness', authorizeAny(['production_request', 'batching'], 'view'), c.production.readiness);
+
+// Invoice
+router.get('/invoices', authorize('sales_invoice', 'view'), c.invoice.list);
+router.get('/invoices/next-no', authorize('sales_invoice', 'create'), c.invoice.nextNo);
+router.post('/invoices', authorize('sales_invoice', 'create'), c.invoice.create);
+router.get('/invoices/:id', authorize('sales_invoice', 'view'), c.invoice.get);
+router.patch('/invoices/:id/cancel', authorize('sales_invoice', 'edit'), c.invoice.cancel);
+
+// Customer receipt
+router.get('/receipts', authorize('customer_receipt', 'view'), c.receipt.list);
+router.post('/receipts', authorize('customer_receipt', 'create'), c.receipt.create);
+router.get('/receipts/:id', authorize('customer_receipt', 'view'), c.receipt.get);
+router.patch('/receipts/:id/cancel', authorize('customer_receipt', 'edit'), c.receipt.cancel);
+
+// Finished goods
+router.get('/finished-goods', authorizeAny(['finished_goods', 'sales_order', 'production_request'], 'view'), c.fg.list);
+router.get('/finished-goods/:rateId/ledger', authorizeAny(['finished_goods', 'sales_order'], 'view'), c.fg.ledger);
+router.post('/finished-goods/opening', authorize('finished_goods', 'create'), c.fg.opening);
+
+// Sales return (GST credit note)
+router.get('/returns/invoices', authorize('sales_return', 'view'), c.returns.invoices);
+router.get('/returns', authorize('sales_return', 'view'), c.returns.list);
+router.post('/returns', authorize('sales_return', 'create'), c.returns.create);
+router.get('/returns/:id', authorize('sales_return', 'view'), c.returns.get);
+router.patch('/returns/:id/settle', authorize('sales_return', 'edit'), c.returns.settle);
+router.patch('/returns/:id/cancel', authorize('sales_return', 'edit'), c.returns.cancel);
+
+// Dispatch / delivery challan
+router.get('/dispatches/pending-invoices', authorize('sales_dispatch', 'view'), c.dispatch.pending);
+router.get('/dispatches', authorize('sales_dispatch', 'view'), c.dispatch.list);
+router.post('/dispatches', authorize('sales_dispatch', 'create'), c.dispatch.create);
+router.get('/dispatches/:id', authorize('sales_dispatch', 'view'), c.dispatch.get);
+router.patch('/dispatches/:id/status', authorize('sales_dispatch', 'edit'), c.dispatch.status);
+
+module.exports = router;

@@ -1,0 +1,259 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { View, Pressable } from 'react-native';
+import { Text } from 'react-native-paper';
+import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
+import api, { errMsg } from '../../api';
+import ModalShell from '../ModalShell';
+import FormField from '../FormField';
+import FormRow from '../FormRow';
+import SelectField from '../SelectField';
+import DateField from '../DateField';
+import useOptions from '../../hooks/useOptions';
+import { ErrorBox, ModalFooter, Label, InfoBox, todayStr } from '../FormBits';
+import { LineCard, TotalsBox, Segmented } from './FormParts';
+import { usePurchaseLookups, priceLine, totals, num, qtyText, addDays, PO_TERMS } from '../../purchase';
+import { COLORS, money } from '../../theme';
+
+const SOURCES = [{ value: 'QUOTATION', label: 'From quotation', icon: 'file-document-multiple-outline' }, { value: 'DIRECT', label: 'Direct from indent', icon: 'flash-outline' }];
+
+// Purchase Order: from an approved (selected) quotation, or directly from an approved indent without a quotation.
+// The order quantity of an item cannot be more than what is still pending on the indent.
+export default function PurchaseOrderFormModal({ visible, indentId, quotationId, id, onDismiss, onSaved }) {
+  const { data: lk } = usePurchaseLookups(visible);
+  const indents = useOptions('/purchase/indents', { open: 'true' }, (i) => ({ value: i.id, label: `${i.indent_no} · ${i.department} · ${i.items_text || ''}`.slice(0, 90) }), visible && !indentId && !id);
+  const [f, setF] = useState({});
+  const [indent, setIndent] = useState(null);
+  const [quotes, setQuotes] = useState([]); // approved quotations of the indent
+  const [lines, setLines] = useState([]);
+  const [quote, setQuote] = useState(null); // the selected quotation (delivery days, award)
+  const [terms, setTerms] = useState([]); // ticked preset terms (PO_TERMS)
+  const [errors, setErrors] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+  const set = (k) => (val) => setF((p) => ({ ...p, [k]: val }));
+  const setLine = (i, k) => (val) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: val } : l)));
+
+  // builds the item list from the indent (+ quotation rates, + the PO being edited)
+  // A quotation whose items were awarded to several vendors gives only its awarded (is_chosen) items.
+  const build = (ind, quotation, po) => {
+    const ql = quotation?.lines || [];
+    const anyChosen = ql.some((l) => l.is_chosen);
+    const qMap = new Map(ql.filter((l) => !anyChosen || l.is_chosen).map((l) => [l.indent_detail_id, l]));
+    const pMap = new Map((po?.lines || []).map((l) => [l.indent_detail_id, l]));
+    return ind.lines
+      .filter((l) => !quotation || qMap.has(l.id))
+      .map((l) => {
+        const ql = qMap.get(l.id);
+        const pl = pMap.get(l.id);
+        const pending = Math.round((l.pending_qty + (pl ? pl.ordered_qty : 0)) * 1000) / 1000; // editing: this PO's own quantity is free again
+        const def = pl ? pl.ordered_qty : Math.min(pending, ql ? ql.quantity : pending);
+        return { indent_detail_id: l.id, name: l.material_description, unit: l.material_units, spec: l.specification, pending,
+          on: po ? !!pl : pending > 0, ordered_qty: def > 0 ? String(def) : '',
+          rate: pl ? String(pl.rate) : ql ? String(ql.rate) : '', disc_percent: pl ? String(pl.discount_percent || '') : ql ? String(ql.disc_percent || '') : '',
+          gst_percent: pl ? String(pl.gst_percent || '') : ql ? String(ql.gst_percent || '') : '' };
+      })
+      .filter((l) => po || l.pending > 0);
+  };
+
+  const loadIndent = async (iid, source) => {
+    setIndent(null); setQuotes([]); setLines([]);
+    if (!iid) return null;
+    const ind = (await api.get(`/purchase/indents/${iid}`)).data.data;
+    setIndent(ind);
+    const qs = (await api.get('/purchase/quotations', { params: { indent_id: iid, status: 'APPROVED', limit: 50 } })).data.data.items;
+    setQuotes(qs);
+    if (source === 'DIRECT') setLines(build(ind));
+    return { ind, qs };
+  };
+
+  const pickQuotation = async (qid, ind = indent) => {
+    set('quotation_id')(qid);
+    setLines([]);
+    if (!qid || !ind) return;
+    try {
+      const q = (await api.get(`/purchase/quotations/${qid}`)).data.data;
+      setQuote(q);
+      setF((p) => ({ ...p, quotation_id: qid, vendor_id: q.vendor_id, payment_terms: p.payment_terms || q.payment_terms || '',
+        delivery_date: p.delivery_date || (q.delivery_days != null ? addDays(p.po_date, q.delivery_days) : '') })); // PO date + quoted delivery days
+      setLines(build(ind, q));
+    } catch (x) { setErr(errMsg(x)); }
+  };
+  const toggleTerm = (t) => setTerms((cur) => (cur.includes(t) ? cur.filter((x) => x !== t) : [...cur, t]));
+
+  useEffect(() => {
+    if (!visible) return;
+    setErrors({}); setErr(''); setSaving(false); setIndent(null); setQuotes([]); setLines([]); setQuote(null);
+    setTerms(id ? [] : [PO_TERMS[2]]); // new PO: "quote the PO number" is ticked by default
+    (async () => {
+      try {
+        if (id) {
+          const po = (await api.get(`/purchase/orders/${id}`)).data.data;
+          // preset terms come back ticked; any other saved standard line is kept in the free text
+          const std = String(po.standard_terms || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+          const other = std.filter((x) => !PO_TERMS.includes(x));
+          setTerms(std.filter((x) => PO_TERMS.includes(x)));
+          setF({ source: po.quotation_id ? 'QUOTATION' : 'DIRECT', indent_id: po.indent_id, quotation_id: po.quotation_id, vendor_id: po.vendor_id, po_date: po.po_date,
+            delivery_date: po.delivery_date || '', delivery_address: po.delivery_address || '', payment_terms: po.payment_terms || '', payment_days: po.payment_days != null ? String(po.payment_days) : '',
+            advance_amount: po.advance_amount ? String(po.advance_amount) : '', freight_amount: po.freight_amount ? String(po.freight_amount) : '',
+            additional_charges: po.additional_charges ? String(po.additional_charges) : '', subject: po.subject || '',
+            additional_terms: [...other, po.additional_terms].filter(Boolean).join('\n'), notes: po.notes || '' });
+          const ind = (await api.get(`/purchase/indents/${po.indent_id}`)).data.data;
+          setIndent(ind);
+          const q = po.quotation_id ? (await api.get(`/purchase/quotations/${po.quotation_id}`)).data.data : null;
+          setQuote(q);
+          setLines(build(ind, q, po));
+          return;
+        }
+        const source = quotationId ? 'QUOTATION' : 'DIRECT';
+        setF({ source, indent_id: indentId || null, quotation_id: null, vendor_id: null, po_date: todayStr(), delivery_date: '', delivery_address: 'Aravai Masala factory',
+          payment_terms: '', payment_days: '', advance_amount: '', freight_amount: '', additional_charges: '', subject: '', additional_terms: '', notes: '' });
+        if (indentId) {
+          const r = await loadIndent(indentId, source);
+          if (quotationId && r) await pickQuotation(quotationId, r.ind);
+          else if (r && r.qs.length) { setF((p) => ({ ...p, source: 'QUOTATION' })); setLines([]); } // a selected quotation exists: start from it
+        }
+      } catch (x) { setErr(errMsg(x)); }
+    })();
+  }, [visible, id, indentId, quotationId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const changeSource = (s) => {
+    setF((p) => ({ ...p, source: s, quotation_id: null, vendor_id: s === 'DIRECT' ? p.vendor_id : null }));
+    setLines(s === 'DIRECT' && indent ? build(indent) : []);
+  };
+  const pickIndent = async (iid) => {
+    setF((p) => ({ ...p, indent_id: iid, quotation_id: null }));
+    try {
+      const r = await loadIndent(iid, f.source);
+      if (r && f.source === 'QUOTATION' && !r.qs.length) changeSource('DIRECT');
+    } catch (x) { setErr(errMsg(x)); }
+  };
+
+  const vendorOpts = useMemo(() => (lk?.vendors || []).map((v) => ({ value: v.id, label: `${v.vendor_name}${v.city ? ` · ${v.city}` : ''}` })), [lk]);
+  const quoteOpts = quotes.map((q) => ({ value: q.id, label: `${q.quotation_no} · ${q.vendor_name} · ${money(q.total_amount)}` }));
+  const fromQuote = f.source === 'QUOTATION';
+  const vendorName = fromQuote ? (quotes.find((q) => q.id === f.quotation_id)?.vendor_name || (lk?.vendors || []).find((v) => v.id === f.vendor_id)?.vendor_name) : null;
+
+  const priced = lines.map((l) => (l.on ? priceLine(num(l.ordered_qty), num(l.rate), num(l.disc_percent), num(l.gst_percent)) : null));
+  const t = totals(priced.filter(Boolean), num(f.freight_amount), num(f.additional_charges));
+
+  const save = async () => {
+    const e = {};
+    if (!f.indent_id) e.indent = 'Select the indent';
+    if (fromQuote && !f.quotation_id) e.quotation = 'Select the quotation';
+    if (!fromQuote && !f.vendor_id) e.vendor = 'Select the vendor';
+    const on = lines.filter((l) => l.on);
+    if (!on.length) e.lines = 'Tick at least one item to order';
+    lines.forEach((l, i) => {
+      if (!l.on) return;
+      const q = num(l.ordered_qty);
+      if (!(q > 0)) e[`q${i}`] = 'Enter the quantity';
+      else if (q > l.pending + 0.0005) e[`q${i}`] = `Only ${l.pending} pending`;
+      if (!(num(l.rate) > 0)) e[`r${i}`] = 'Enter the rate';
+    });
+    if (f.delivery_date && f.po_date && f.delivery_date < f.po_date) e.delivery_date = 'Before the PO date';
+    if (num(f.advance_amount) > t.total) e.advance = 'More than the PO total';
+    setErrors(e);
+    if (Object.keys(e).length) return;
+    setSaving(true); setErr('');
+    const body = {
+      indent_id: f.indent_id, quotation_id: fromQuote ? f.quotation_id : undefined, vendor_id: fromQuote ? undefined : f.vendor_id,
+      po_date: f.po_date, delivery_date: f.delivery_date || undefined, delivery_address: f.delivery_address, payment_terms: f.payment_terms,
+      payment_days: f.payment_days || undefined, advance_amount: f.advance_amount || 0, freight_amount: f.freight_amount || 0, additional_charges: f.additional_charges || 0,
+      subject: f.subject, standard_terms: PO_TERMS.filter((x) => terms.includes(x)).join('\n'), additional_terms: f.additional_terms, notes: f.notes,
+      lines: on.map((l) => ({ indent_detail_id: l.indent_detail_id, ordered_qty: l.ordered_qty, rate: l.rate, discount_percent: l.disc_percent || 0, gst_percent: l.gst_percent || 0 })),
+    };
+    try {
+      const r = id ? await api.put(`/purchase/orders/${id}`, body) : await api.post('/purchase/orders', body);
+      setSaving(false);
+      onSaved && onSaved(r.data.data);
+    } catch (x) { setErr(errMsg(x)); setSaving(false); }
+  };
+
+  return (
+    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="cart-outline" maxWidth={800}
+      title={id ? 'Edit Purchase Order' : 'New Purchase Order'} subtitle={indent ? `${indent.indent_no} · ${indent.department}` : 'Order items from a vendor'}
+      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} disabled={!indent} label={id ? 'Save & Send for Approval' : 'Create PO'} />}>
+      <View>
+        <Label>PO SOURCE</Label>
+        <Segmented options={SOURCES} value={f.source} onChange={changeSource} disabled={!!id || !!quotationId} />
+        {!indentId && !id && <SelectField label="Indent *" value={f.indent_id} options={indents} onChange={pickIndent} error={errors.indent} />}
+        {!indentId && !id && !indents.length && <InfoBox text="No approved indent is waiting for purchase. Approve an indent first." />}
+        {fromQuote && !!indent && (
+          quotes.length || id
+            ? <SelectField label="Selected quotation *" value={f.quotation_id} options={quoteOpts} onChange={(q) => pickQuotation(q)} error={errors.quotation} disabled={!!id || !!quotationId} />
+            : <InfoBox text="This indent has no selected (approved) quotation. Approve a quotation first, or choose Direct from indent." />
+        )}
+        {fromQuote
+          ? (!!vendorName && <InfoBox tone="ok" text={`Vendor: ${vendorName} (from the quotation)${quote && quote.chosen_count > 0 && quote.chosen_count < quote.lines.length ? `. Only the ${quote.chosen_count} item${quote.chosen_count > 1 ? 's' : ''} awarded to this vendor are listed` : ''}`} />)
+          : <SelectField label="Vendor *" value={f.vendor_id} options={vendorOpts} onChange={set('vendor_id')} error={errors.vendor} />}
+
+        {!!indent && (
+          <>
+            <Label style={{ marginTop: 6 }}>ITEMS TO ORDER</Label>
+            {!lines.length && <InfoBox text={fromQuote && !f.quotation_id ? 'Select the quotation to see its items.' : 'Nothing is pending to order on this indent.'} />}
+            {lines.map((l, i) => (
+              <LineCard key={l.indent_detail_id} index={i} title={l.name} dim={!l.on}
+                subtitle={`Pending on indent ${qtyText(l.pending, l.unit)}${l.spec ? ` · ${l.spec}` : ''}`}>
+                <Pressable onPress={() => setLine(i, 'on')(!l.on)} style={{ flexDirection: 'row', alignItems: 'center', marginTop: -4, marginBottom: 8 }} accessibilityRole="checkbox" accessibilityState={{ checked: l.on }}>
+                  <MCI name={l.on ? 'checkbox-marked' : 'checkbox-blank-outline'} size={21} color={l.on ? COLORS.primary : COLORS.grey} />
+                  <Text style={{ marginLeft: 8, fontWeight: '700', color: COLORS.textSoft }}>Order this item</Text>
+                </Pressable>
+                {l.on && (
+                  <>
+                    <FormRow>
+                      <FormField label={`Order qty (${l.unit || ''}) *`} numeric value={l.ordered_qty} onChangeText={setLine(i, 'ordered_qty')} error={errors[`q${i}`]} />
+                      <FormField label="Rate (₹) *" numeric value={l.rate} onChangeText={setLine(i, 'rate')} error={errors[`r${i}`]} />
+                      <FormField label="Discount %" numeric value={l.disc_percent} onChangeText={setLine(i, 'disc_percent')} />
+                      <FormField label="GST %" numeric value={l.gst_percent} onChangeText={setLine(i, 'gst_percent')} />
+                    </FormRow>
+                    <Text style={{ textAlign: 'right', fontWeight: '800', color: COLORS.text, marginTop: -4, marginBottom: 8 }}>Line total {money(priced[i]?.total)}</Text>
+                  </>
+                )}
+              </LineCard>
+            ))}
+            <ErrorBox text={errors.lines} />
+          </>
+        )}
+
+        <Label style={{ marginTop: 6 }}>DELIVERY & PAYMENT</Label>
+        <FormRow>
+          <DateField label="PO date *" value={f.po_date} onChangeText={set('po_date')} />
+          <DateField label="Expected delivery" value={f.delivery_date} onChangeText={set('delivery_date')} error={errors.delivery_date} min={f.po_date}
+            hint={fromQuote && quote?.delivery_days != null ? `Quotation: ${quote.delivery_days} days from PO date` : undefined} />
+        </FormRow>
+        <FormField label="Delivery location" value={f.delivery_address || ''} onChangeText={set('delivery_address')} maxLength={500} />
+        <FormRow>
+          <FormField label="Payment terms" value={f.payment_terms || ''} onChangeText={set('payment_terms')} maxLength={100} />
+          <FormField label="Credit days" digits value={f.payment_days || ''} onChangeText={set('payment_days')} maxLength={3} />
+          <FormField label="Advance to pay (₹)" numeric value={f.advance_amount || ''} onChangeText={set('advance_amount')} error={errors.advance} />
+        </FormRow>
+        <FormRow>
+          <FormField label="Freight (₹)" numeric value={f.freight_amount || ''} onChangeText={set('freight_amount')} />
+          <FormField label="Other charges (₹)" numeric value={f.additional_charges || ''} onChangeText={set('additional_charges')} />
+        </FormRow>
+        <TotalsBox rows={[
+          { label: 'Taxable value', value: t.sub },
+          { label: 'GST', value: t.gst },
+          num(f.freight_amount) > 0 && { label: 'Freight', value: num(f.freight_amount) },
+          num(f.additional_charges) > 0 && { label: 'Other charges', value: num(f.additional_charges) },
+          { label: 'PO total', value: t.total, grand: true },
+        ]} />
+        <FormField label="Subject" value={f.subject || ''} onChangeText={set('subject')} maxLength={255} />
+        <Label style={{ marginTop: 6 }}>TERMS & CONDITIONS</Label>
+        {PO_TERMS.map((t) => {
+          const on = terms.includes(t);
+          return (
+            <Pressable key={t} onPress={() => toggleTerm(t)} accessibilityRole="checkbox" accessibilityState={{ checked: on }}
+              style={{ flexDirection: 'row', alignItems: 'flex-start', paddingVertical: 5 }}>
+              <MCI name={on ? 'checkbox-marked' : 'checkbox-blank-outline'} size={20} color={on ? COLORS.primary : COLORS.grey} />
+              <Text style={{ flex: 1, marginLeft: 8, color: on ? COLORS.text : COLORS.textSoft, fontSize: 13.5, lineHeight: 19 }}>{t}</Text>
+            </Pressable>
+          );
+        })}
+        <FormField label="Other terms (one per line)" value={f.additional_terms || ''} onChangeText={set('additional_terms')} multiline maxLength={5000} />
+        <FormField label="Notes" value={f.notes || ''} onChangeText={set('notes')} maxLength={255} />
+        <ErrorBox text={err} />
+      </View>
+    </ModalShell>
+  );
+}

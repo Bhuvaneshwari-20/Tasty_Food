@@ -1,0 +1,141 @@
+import React, { useEffect, useState } from 'react';
+import { View } from 'react-native';
+import { Text, Button, ActivityIndicator } from 'react-native-paper';
+import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
+import api, { errMsg } from '../api';
+import ModalShell from './ModalShell';
+import FormField from './FormField';
+import { splitSeconds, fmtDuration } from './DurationField';
+import { COLORS } from '../theme';
+
+const NEW_UNIT = ''; // a new material has NO unit. The unit is chosen when its first stock is received (Material Stock > Material Receipt)
+const EMPTY = { material_name: '', short_code: '', unit: NEW_UNIT, purchase_rate: '', low: '', roast: '', filt: '', grind: '', blend: '' };
+const Label = ({ children, style }) => <Text style={[{ fontSize: 11, fontWeight: '900', letterSpacing: 1.4, color: COLORS.grey, marginBottom: 8 }, style]}>{children}</Text>;
+
+// A process time typed in ONE field:  "01:30:00" = 1h 30m 0s,  "1:30" = 1h 30m,  "45" = 45 minutes.  -> { total (seconds), error }
+const parseClock = (txt) => {
+  const t = String(txt || '').trim();
+  if (!t) return { total: 0 };
+  const nums = t.split(':').map((p) => (p === '' ? 0 : Number(p)));
+  if (nums.length > 3 || nums.some((n) => Number.isNaN(n))) return { total: 0, error: 'Type like 01:30:00 (hours:minutes:seconds)' };
+  let h = 0; let m = 0; let s = 0;
+  if (nums.length === 1) [m] = nums; else if (nums.length === 2) [h, m] = nums; else [h, m, s] = nums;
+  if (nums.length >= 2 && m > 59) return { total: 0, error: 'Minutes cannot be more than 59' };
+  if (nums.length === 3 && s > 59) return { total: 0, error: 'Seconds cannot be more than 59' };
+  const total = h * 3600 + m * 60 + s;
+  if (total > 86400) return { total: 0, error: 'Time cannot be more than 24 hours' };
+  return { total };
+};
+const pad2 = (n) => String(n).padStart(2, '0');
+const toClock = (sec) => { if (!(Number(sec) > 0)) return ''; const t = splitSeconds(sec); return `${pad2(t.h)}:${pad2(t.m)}:${pad2(t.s)}`; };
+
+// the four configured process times (Material Master). They come automatically on the Filtering / Roasting / Grinding / Blending cards.
+const TIMES = [
+  { k: 'filt', col: 'filter_seconds', label: 'Filtering time (HH:MM:SS)', where: 'the Filtering card', eg: '00:15:00' },
+  { k: 'roast', col: 'roast_seconds', label: 'Roasting time (HH:MM:SS)', where: 'the Roasting card', eg: '01:30:00' },
+  { k: 'grind', col: 'grind_seconds', label: 'Grinding time (HH:MM:SS)', where: 'the Grinding card', eg: '00:20:00' },
+  { k: 'blend', col: 'blending_seconds', label: 'Blending time (HH:MM:SS)', where: 'the Blending card', eg: '00:10:00' },
+];
+
+// Add (no id) or Edit (id) material, as a popup on the same page.
+// New units are added from the Material Receipt popup (Material Stock), not here.
+export default function MaterialFormModal({ visible, id, onDismiss, onSaved }) {
+  const isEdit = !!id;
+  const [loading, setLoading] = useState(false);
+  const [f, setF] = useState(EMPTY);
+  const [stock, setStock] = useState(null);
+  const [errors, setErrors] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+  const set = (k) => (v) => setF((p) => ({ ...p, [k]: v }));
+  const parsed = Object.fromEntries(TIMES.map((t) => [t.k, parseClock(f[t.k])]));
+
+  useEffect(() => {
+    if (!visible) return;
+    setF(EMPTY); setStock(null); setErrors({}); setErr(''); setSaving(false); setLoading(true);
+    (async () => {
+      try {
+        if (isEdit) {
+          const r = (await api.get(`/materials/${id}`)).data.data;
+          setF({
+            ...EMPTY, material_name: r.material_name, short_code: r.sku || '', unit: r.unit || '',
+            purchase_rate: Number(r.purchase_rate) ? String(Number(r.purchase_rate)) : '',
+            low: Number(r.minimum_stock) > 0 ? String(Number(r.minimum_stock)) : '',
+            ...Object.fromEntries(TIMES.map((t) => [t.k, toClock(r[t.col])])),
+          });
+          setStock(r);
+        }
+      } catch (e) { setErr(errMsg(e)); }
+      setLoading(false);
+    })();
+  }, [visible, id]); // eslint-disable-line
+
+  const validate = () => {
+    const e = {};
+    if (!f.material_name.trim()) e.material_name = 'Material name is required';
+    TIMES.forEach((t) => { if (parsed[t.k].error) e[t.k] = parsed[t.k].error; });
+    setErrors(e);
+    return Object.keys(e).length === 0;
+  };
+
+  const save = async () => {
+    if (!validate()) return;
+    setSaving(true); setErr('');
+    try {
+      // specifications are no longer sent, so any specs already saved on a material stay as they are
+      const body = { material_name: f.material_name.trim(), sku: f.short_code.trim().toUpperCase(), unit: f.unit, minimum_stock: f.low === '' ? 0 : f.low };
+      if (f.purchase_rate !== '') body.purchase_rate = f.purchase_rate; // costing of stock that has no GRN price (profit report)
+      TIMES.forEach((t) => { body[t.col] = parsed[t.k].total || ''; });     // '' = cleared (not configured)
+      if (isEdit) await api.put(`/materials/${id}`, body);
+      else await api.post('/materials', body);
+      setSaving(false);
+      onSaved && onSaved(isEdit);
+    } catch (e) { setErr(errMsg(e)); setSaving(false); }
+  };
+
+  const unit = f.unit || stock?.unit || '';
+  return (
+    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon={isEdit ? 'pencil' : 'package-variant'} maxWidth={640}
+      title={isEdit ? 'Edit Material' : 'Add Material'} subtitle={isEdit ? stock?.material_code : 'Name and code. Unit is chosen when stock is added'}
+      footer={(
+        <View style={{ flexDirection: 'row' }}>
+          <Button mode="outlined" onPress={onDismiss} disabled={saving} textColor={COLORS.text} style={{ borderRadius: 10, borderColor: COLORS.border, marginRight: 10 }}>Cancel</Button>
+          <Button mode="contained" onPress={save} loading={saving} disabled={saving || loading} buttonColor={COLORS.green} style={{ borderRadius: 10 }} icon="check">
+            {isEdit ? 'Update Material' : 'Save Material'}
+          </Button>
+        </View>
+      )}>
+      {loading ? <View style={{ padding: 60 }}><ActivityIndicator color={COLORS.primary} /></View> : (
+        <View>
+          <Label>BASIC DETAILS</Label>
+          <FormField label="Material name *" value={f.material_name} onChangeText={set('material_name')} error={errors.material_name} />
+          <FormField label="Material code (e.g. AST, CUM)" value={f.short_code} onChangeText={(t) => set('short_code')(t.toUpperCase().replace(/[^A-Z0-9-]/g, ''))} maxLength={10} autoCapitalize="characters" />
+
+          <Label style={{ marginTop: 10 }}>STOCK & COSTING</Label>
+          <FormField label={`Low stock level${unit ? ` (${unit})` : ''}`} value={f.low} onChangeText={set('low')} numeric maxLength={10}
+            hint="e.g. 5. At or below this stock the material shows as Low stock. Empty = the common rule (10 kg)" />
+          <FormField label={`Purchase rate (₹ per ${unit || 'unit'}, without GST)`} numeric value={f.purchase_rate} onChangeText={set('purchase_rate')}
+            hint="Used to value stock that came without a GRN price (opening / manual receipt) in the profit report. GRNs update the cost automatically." />
+
+          <Label style={{ marginTop: 10 }}>PROCESS TIMES</Label>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -6 }}>
+            {TIMES.map((t) => (
+              <View key={t.k} style={{ flexGrow: 1, flexBasis: 240, paddingHorizontal: 6 }}>
+                <FormField label={t.label} value={f[t.k]} onChangeText={(x) => set(t.k)(x.replace(/[^0-9:]/g, ''))} maxLength={8}
+                  keyboardType="numbers-and-punctuation" error={errors[t.k]}
+                  hint={parsed[t.k].total > 0 ? `= ${fmtDuration(parsed[t.k].total)}. Comes automatically on ${t.where}` : `Optional, e.g. ${t.eg}`} />
+              </View>
+            ))}
+          </View>
+
+          {!!err && (
+            <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.dangerBg, borderRadius: 10, padding: 10, marginTop: 12 }}>
+              <MCI name="alert-circle" size={16} color={COLORS.danger} />
+              <Text style={{ color: COLORS.danger, marginLeft: 8, flex: 1, fontWeight: '600' }}>{err}</Text>
+            </View>
+          )}
+        </View>
+      )}
+    </ModalShell>
+  );
+}
