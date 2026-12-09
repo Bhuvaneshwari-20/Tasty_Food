@@ -35,6 +35,51 @@ async function demandByRate(db, rateIds, excludeOrderId = 0) {
   return out;
 }
 
+/* ---------- remaining masala (kg) with its canteen sales ---------- */
+async function looseStock(search) {
+  const args = [];
+  let w = '';
+  if (search) { w = 'WHERE (p.product_name LIKE ? OR b.batch_no LIKE ?)'; args.push(`%${search}%`, `%${search}%`); }
+  const [rows] = await pool.query(
+    `SELECT lm.id, lm.batch_id, b.batch_no, lm.product_id, p.product_name, lm.quantity_kg,
+            DATE_FORMAT(lm.created_at, '%Y-%m-%d') AS received_on,
+            COALESCE(s.sold_kg, 0) AS sold_kg, COALESCE(s.amount, 0) AS sold_amount, COALESCE(s.pending, 0) AS pending_amount
+       FROM loose_masala lm
+       JOIN batch_master b ON b.id = lm.batch_id
+       JOIN product_master p ON p.id = lm.product_id
+       LEFT JOIN (SELECT loose_masala_id, SUM(quantity_kg) AS sold_kg, SUM(amount) AS amount,
+                         SUM(CASE WHEN payment_status = 'PENDING' THEN amount ELSE 0 END) AS pending
+                    FROM loose_masala_sales GROUP BY loose_masala_id) s ON s.loose_masala_id = lm.id
+       ${w} ORDER BY lm.id DESC`, args);
+  let sales = [];
+  if (rows.length) {
+    [sales] = await pool.query(
+      `SELECT id, loose_masala_id, DATE_FORMAT(sale_date, '%Y-%m-%d') AS sale_date, quantity_kg, rate_per_kg, amount, payment_status,
+              DATE_FORMAT(paid_on, '%Y-%m-%d') AS paid_on, remarks
+         FROM loose_masala_sales WHERE loose_masala_id IN (?) ORDER BY id DESC`, [rows.map((r) => r.id)]);
+  }
+  const items = rows.map((r) => {
+    const qty = Number(r.quantity_kg);
+    const sold = Number(r.sold_kg);
+    return {
+      id: r.id, batch_id: r.batch_id, batch_no: r.batch_no, product_id: r.product_id, product_name: r.product_name, received_on: r.received_on,
+      quantity_kg: qty, sold_kg: sold, balance_kg: Math.max(S.r3(qty - sold), 0),
+      sold_amount: Number(r.sold_amount), pending_amount: Number(r.pending_amount),
+      sales: sales.filter((x) => x.loose_masala_id === r.id).map((x) => ({
+        ...x, quantity_kg: Number(x.quantity_kg), rate_per_kg: Number(x.rate_per_kg), amount: Number(x.amount),
+      })),
+    };
+  });
+  return {
+    items,
+    totals: {
+      balance_kg: S.r3(items.reduce((a, i) => a + i.balance_kg, 0)),
+      sold_amount: S.r2(items.reduce((a, i) => a + i.sold_amount, 0)),
+      pending_amount: S.r2(items.reduce((a, i) => a + i.pending_amount, 0)),
+    },
+  };
+}
+
 /* ---------- stock screen ---------- */
 async function list(q = {}) {
   const search = v.clean(q.search);
@@ -65,14 +110,80 @@ async function list(q = {}) {
     return { ...s, weight_grams: Number(s.weight_grams), mrp: Number(s.mrp), available, produced: Number(s.produced), sold: Number(s.sold),
       available_kg: S.r3(available * S.packKg(s.weight_grams)), stock_value: value, order_demand: need, shortage: Math.max(need - available, 0), lots };
   });
+    const loose = await looseStock(search);
   return {
     items,
     totals: {
       packets: items.reduce((a, i) => a + i.available, 0), value: S.r2(items.reduce((a, i) => a + i.stock_value, 0)),
       short_skus: items.filter((i) => i.shortage > 0).length,
+       loose_kg: loose.totals.balance_kg,
+
     },
+    loose,
   };
 }
+// stock card of one remaining-masala batch: received, then every canteen handover, with running balance (kg)
+async function looseLedger(idRaw) {
+  const id = v.toId(idRaw, 'remaining masala');
+  const [[lm]] = await pool.query(
+    `SELECT lm.id, lm.quantity_kg, DATE_FORMAT(lm.created_at, '%Y-%m-%d') AS received_on, b.batch_no, p.product_name
+       FROM loose_masala lm JOIN batch_master b ON b.id = lm.batch_id JOIN product_master p ON p.id = lm.product_id WHERE lm.id = ?`, [id]);
+  if (!lm) throw new AppError('Remaining masala not found', 404);
+  const [sales] = await pool.query(
+    `SELECT s.id, DATE_FORMAT(s.sale_date, '%Y-%m-%d') AS txn_date, s.quantity_kg, s.rate_per_kg, s.amount, s.payment_status, s.remarks, u.full_name AS entered_by_name
+       FROM loose_masala_sales s LEFT JOIN users u ON u.id = s.created_by
+      WHERE s.loose_masala_id = ? ORDER BY s.sale_date, s.id`, [id]);
+  let bal = 0;
+  const items = [{ key: 'in', type: 'IN', purpose: 'Received after packing', txn_date: lm.received_on, issue_qty: 0, received_qty: Number(lm.quantity_kg) }]
+    .concat(sales.map((x) => ({
+      key: `s${x.id}`, type: 'OUT', purpose: 'Given to canteen', txn_date: x.txn_date, issue_qty: Number(x.quantity_kg), received_qty: 0,
+      rate_per_kg: Number(x.rate_per_kg), amount: Number(x.amount), payment_status: x.payment_status, remarks: x.remarks, entered_by_name: x.entered_by_name,
+    })))
+    .map((x, i) => { bal = S.r3(bal + x.received_qty - x.issue_qty); return { ...x, sl: i + 1, balance: bal }; });
+  const received = S.r3(items.reduce((a, x) => a + x.received_qty, 0));
+  const issued = S.r3(items.reduce((a, x) => a + x.issue_qty, 0));
+  return { batch_no: lm.batch_no, product_name: lm.product_name, opening: 0, received, issued, closing: S.r3(received - issued), items };
+}
+/* ---------- give remaining masala to the canteen for an amount ---------- */
+async function sellLoose(idRaw, body, userId, ip) {
+  const id = v.toId(idRaw, 'remaining masala');
+  const qty = v.num(body.quantity_kg, 'Quantity (kg)', { max: 1000000, decimals: 3 });
+  if (!(qty > 0)) throw new AppError('Enter the kg given');
+  const rate = v.num(body.rate_per_kg, 'Rate per kg', { max: 1000000, decimals: 2 });
+  if (!(rate > 0)) throw new AppError('Enter the rate per kg');
+  const date = v.date(body.sale_date, 'Date');
+  const paid = body.payment_status === 'PAID';
+  const remarks = v.optStr(body.remarks, 'Remarks', 255);
+  return withTransaction(async (conn) => {
+    const [[lm]] = await conn.query(
+      `SELECT lm.id, lm.quantity_kg, b.batch_no,
+              COALESCE((SELECT SUM(x.quantity_kg) FROM loose_masala_sales x WHERE x.loose_masala_id = lm.id), 0) AS sold
+         FROM loose_masala lm JOIN batch_master b ON b.id = lm.batch_id WHERE lm.id = ? FOR UPDATE`, [id]);
+    if (!lm) throw new AppError('Remaining masala not found', 404);
+    const balance = S.r3(Number(lm.quantity_kg) - Number(lm.sold));
+    if (qty > balance + 0.0005) throw new AppError(`Only ${balance} kg is left of batch ${lm.batch_no}`);
+    const amount = S.r2(qty * rate);
+    const [r] = await conn.query(
+      `INSERT INTO loose_masala_sales (loose_masala_id, sale_date, quantity_kg, rate_per_kg, amount, payment_status, paid_on, remarks, created_by)
+       VALUES (?,?,?,?,?,?,?,?,?)`, [id, date, qty, rate, amount, paid ? 'PAID' : 'PENDING', paid ? date : null, remarks, userId]);
+    const result = { id: r.insertId, batch_no: lm.batch_no, quantity_kg: qty, rate_per_kg: rate, amount, payment_status: paid ? 'PAID' : 'PENDING' };
+    await audit({ userId, action: 'CREATE', table: 'loose_masala_sales', recordId: r.insertId, newValues: result, ip }, conn);
+    return result;
+  });
+}
+
+// canteen paid a "pay later" sale
+async function markLoosePaid(idRaw, userId, ip) {
+  const id = v.toId(idRaw, 'sale');
+  return withTransaction(async (conn) => {
+    const [r] = await conn.query(
+      "UPDATE loose_masala_sales SET payment_status = 'PAID', paid_on = CURDATE() WHERE id = ? AND payment_status = 'PENDING'", [id]);
+    if (!r.affectedRows) throw new AppError('This sale is already paid or does not exist', 409);
+    await audit({ userId, action: 'UPDATE', table: 'loose_masala_sales', recordId: id, newValues: { payment_status: 'PAID' }, ip }, conn);
+    return { id, payment_status: 'PAID' };
+  });
+}
+
 
 // what a stock movement was for (stock card "Purpose" column)
 function purposeOf(t) {
@@ -226,4 +337,4 @@ async function addOpening(body, userId, ip) {
   });
 }
 
-module.exports = { list, ledger, availableByRate, demandByRate, pick, giveBack, restock, unRestock, addOpening };
+module.exports = { list, ledger, availableByRate, demandByRate, pick, giveBack, restock, unRestock, addOpening, sellLoose, markLoosePaid, looseLedger  };

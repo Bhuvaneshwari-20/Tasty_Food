@@ -206,7 +206,7 @@ const ORDER = ['machine_name', 'machine_type', 'status', 'manufacturer', 'operat
 
 const blank = { machine_name: '', machine_type: null, manufacturer: '', capacity: '', capacity_unit: 'KG/HR', status: 'ACTIVE',
   installation_date: '', last_maintenance_date: '', next_maintenance_date: '', operator_id: null,
-  location: '', model_no: '', serial_no: '', calibration_due_date: '', maintenance_interval_days: '', remarks: '',print_code: ''  , print_codes: ''};
+  location: '', model_no: '', serial_no: '', calibration_due_date: '', maintenance_interval_days: '', remarks: '',print_code: '', print_codes: {}};
 
 const toForm = (m) => ({
   machine_name: m.machine_name, machine_type: m.machine_type, manufacturer: m.manufacturer || '',
@@ -216,8 +216,15 @@ const toForm = (m) => ({
   location: m.location || '', model_no: m.model_no || '', serial_no: m.serial_no || '',
   calibration_due_date: m.calibration_due_date || '',
   maintenance_interval_days: m.maintenance_interval_days != null ? String(m.maintenance_interval_days) : '',
-  remarks: m.remarks || '', print_code: m.print_code || '',  print_codes: m.print_codes && typeof m.print_codes === 'object' ? { ...m.print_codes } : {},
+  remarks: m.remarks || '', print_code: m.print_code || '',
+  print_codes: (() => {
+    const c = m.print_codes;
+    if (c && typeof c === 'object') return { ...c };
+    if (typeof c === 'string' && c) { try { return JSON.parse(c) || {}; } catch (e) { return {}; } }
+    return {};
+  })(),
 });
+
 // Wraps one field. When `active`, it gets a soft pulse + a clear border so the user sees what they clicked.
 function Box({ name, active, register, grow, children }) {
   const ref = useRef(null);
@@ -290,14 +297,16 @@ export default function MachineFormModal({ visible, machine, focusField, onDismi
   const set = (k) => (v) => { setF((p) => ({ ...p, [k]: v })); setErrors((p) => (p[k] ? { ...p, [k]: undefined } : p)); };
 
 
-    const [packSizes, setPackSizes] = useState([]);
-  useEffect(() => {
-    if (!visible) return;
-    api.get('/machines/pack-sizes').then((r) => setPackSizes((r.data.data.items || []).map(String))).catch(() => setPackSizes([]));
-  }, [visible]);
-  // active pack sizes + any size that already has a code (so a saved code never disappears)
-  const sizeList = [...new Set([...packSizes, ...Object.keys(f.print_codes || {})])].sort((a, b) => Number(a) - Number(b));
-const setCode = (size, t) => {
+const [packSizes, setPackSizes] = useState([]);
+useEffect(() => {
+  if (!visible) return;
+  api.get('/packing/pack-sizes')
+    .then((r) => setPackSizes((r.data.data.items || []).map((x) => String(Number(x)))))
+    .catch(() => setPackSizes([]));
+}, [visible]);   // <-- this line was missing
+
+// active pack sizes + any size that already has a code (so a saved code never disappears)
+const sizeList = [...new Set([...packSizes, ...Object.keys(f.print_codes || {})])].sort((a, b) => Number(a) - Number(b));const setCode = (size, t) => {
   setF((p) => ({ ...p, print_codes: { ...p.print_codes, [size]: t.toUpperCase().replace(/[^A-Z0-9]/g, '') } }));
   setErrors((p) => ({ ...p, [`code_${size}`]: undefined, print_codes: undefined }));
 };

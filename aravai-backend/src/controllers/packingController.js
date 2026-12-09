@@ -1,6 +1,6 @@
 const svc = require('../services/packingService');
 const wrap = require('../utils/asyncWrap');
-
+exports.packSizes = wrap(() => svc.packSizes());
 exports.lookups = wrap(() => svc.lookups());
 exports.queue = wrap((req) => svc.queue(req.query));
 exports.list = wrap((req) => svc.list(req.query));

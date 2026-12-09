@@ -24,10 +24,15 @@ async function ensure(label, file) {
   await ensure('roasting pairs', './utils/ensureRoastPartner');
   await ensure('roasting groups', './utils/ensureRoastGroups');
   await ensure('packing codes', './utils/ensurePackingCodes');
+
+  await ensure('bundling', './utils/ensureBundling');
   await ensure('Purchase module', './utils/ensurePurchase'); // Indent -> Quotation -> PO -> GRN -> Vendor payment
   await ensure('Sales module', './utils/ensureSales'); // must run after Purchase (production requests raise indents)
   await ensure('Lab testing', './utils/ensureLabTesting'); // lab_test_* tables + batch_master.fp_qc_status
   await ensure('user access tables', './utils/ensureAccess'); // users.custom_access + user_permissions
+require('./migrations/bundlingMigration')(require('./config/db').pool)
+  .then(() => console.log('Bundling migration OK'))
+  .catch((e) => console.error('Bundling migration failed:', e.message));
 
   try { console.log(`Machine QR links will open: ${require('./utils/qrToken').qrUrl('<token>')}`); } // catches a missing / localhost APP_URL at start-up
   catch (e) { console.warn(`WARNING: ${e.message}`); }

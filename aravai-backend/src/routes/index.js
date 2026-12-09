@@ -19,6 +19,7 @@ router.use('/batches', require('./batches'));
 router.use('/machines', require('./machines'));
 router.use('/blending', require('./blending'));
 router.use('/packing', require('./packing'));
+router.use('/bundling', require('./bundling'));
 router.use('/grinding', require('./grinding'));
 router.use('/mesh', require('./mesh'));
 router.use('/notifications', require('./notifications'));
@@ -27,4 +28,5 @@ router.use('/lab-tests', require('./labTests'));
 router.use('/sales', require('./sales'));
 router.use('/wastage', require('./wastage'));
 router.use('/dashboard', require('./dashboard'));
+
 module.exports = router;

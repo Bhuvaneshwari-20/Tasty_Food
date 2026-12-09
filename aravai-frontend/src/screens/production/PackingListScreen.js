@@ -21,10 +21,12 @@ import EmptyView from '../../components/EmptyView';
 import ConfirmDialog from '../../components/ConfirmDialog';
 import { COLORS, FONT, SHADOW, fmt } from '../../theme';
 
-// Packing board: one card per batch (ready to pack / being packed / packed in the last 2 days) + status chips + History tab.
+// Packing board: one card per batch (QC approved and ready to pack / being packed / packed in the last 2 days) + status chips + History tab.
 //   open a batch      -> its packing entries + "New packing entry" (form opens with that batch fixed) + "Complete batch"
-//   Complete batch    -> the powder that is left (less than one packet) is counted as wastage and the batch is completed
+//   Complete batch    -> allowed once less than one packet of powder is left; that powder is recorded as loose masala (kg) to give to others
+// Only Lab Test PASS + QC approved powder can be packed; powder blended but not QC approved is shown on the card and counted as wastage.
 // One packing entry = one pack size from one batch. Accepted packets go into finished goods stock.
+// Empty cover wastage (covers wasted in a roll run) is entered on every packing entry. Weights of the bags are checked in Bundling.
 const STATUS = {
   PENDING: { label: 'Ready to pack', color: COLORS.grey, bg: COLORS.greyBg, icon: 'timer-sand-empty' },
   IN_PROGRESS: { label: 'Packing', color: COLORS.primary, bg: COLORS.primarySoft, icon: 'package-variant' },
@@ -71,7 +73,7 @@ function BatchCard({ g, canAdd, canClose, onOpen, onAdd, onClose }) {
   const st = STATUS[g.status] || STATUS.PENDING;
   const accent = accentOf(g.status);
   const tint = accent === COLORS.border ? COLORS.primary : accent;
-  const leftover = g.status === 'COMPLETED' && g.left_kg > 0.001;
+  const loose = g.status === 'COMPLETED' && g.loose_kg > 0.001;
   return (
     <Pressable onPress={onOpen} accessibilityRole="button" accessibilityLabel={`Open batch ${g.batch_no}`}
       style={({ hovered }) => [s.bcard, { borderTopColor: accent }, hovered && s.bcardHover]}>
@@ -93,10 +95,12 @@ function BatchCard({ g, canAdd, canClose, onOpen, onAdd, onClose }) {
         <Text style={s.pbText}>{g.status === 'WAITING' ? g.reason : `${fmt(g.packed_kg)} of ${fmt(g.output_kg)} kg packed (${pctOf(g)} %)`}</Text>
       </View>
       <Row icon="weight-kilogram" label="Blended" value={`${fmt(g.output_kg)} kg`} />
+      {g.unapproved_kg > 0.001 && <Row icon="shield-alert-outline" label="Not QC approved" value={`${fmt(g.unapproved_kg)} kg`} color={COLORS.warn} />}
       {g.status === 'COMPLETED'
-        ? <Row icon="check-all" label={leftover ? 'Left as wastage' : 'Packing'} value={leftover ? `${fmt(g.left_kg)} kg` : 'Done'} color={leftover ? COLORS.warn : COLORS.ok} />
+        ? <Row icon="check-all" label={loose ? 'Remaining masala' : 'Packing'} value={loose ? `${fmt(g.loose_kg)} kg` : 'Done'} color={loose ? COLORS.info : COLORS.ok} />
         : <Row icon="package-down" label="Left to pack" value={`${fmt(g.left_kg)} kg`} color={COLORS.text} />}
       {g.runs > 0 && <Row icon="package-variant" label="Packets" value={`${fmt(g.accepted_bags)} accepted · ${fmt(g.rejected_bags)} rejected`} color={g.rejected_bags ? COLORS.danger : undefined} />}
+      {g.runs > 0 && g.cover_wastage > 0 && <Row icon="close-box-outline" label="Empty covers" value={`${fmt(g.cover_wastage)} wasted`} color={COLORS.warn} />}
       {(canAdd || canClose) && (
         <View style={s.cardActions}>
           {canAdd && <CardBtn icon="plus" label="Packing entry" color={COLORS.green} solid onPress={onAdd} />}
@@ -125,12 +129,16 @@ function BatchHeader({ g, onBack, canAdd, canClose, onAdd, onClose }) {
           <Text style={s.bhNo} numberOfLines={1}>{g.batch_no}</Text>
           <Chip st={st} />
         </View>
-        <Text style={s.sub} numberOfLines={2}>{g.product_name}  •  {fmt(g.output_kg)} kg blended  •  {fmt(g.packed_kg)} kg packed  •  {fmt(g.left_kg)} kg left</Text>
+        <Text style={s.sub} numberOfLines={3}>
+          {g.product_name}  •  {fmt(g.output_kg)} kg blended  •  {fmt(g.packed_kg)} kg packed  •  {fmt(g.left_kg)} kg left
+          {g.unapproved_kg > 0.001 ? `  •  ${fmt(g.unapproved_kg)} kg not QC approved` : ''}
+          {g.loose_kg > 0.001 ? `  •  ${fmt(g.loose_kg)} kg remaining masala` : ''}
+        </Text>
         <View style={{ marginTop: 8 }}><ProgressBar pct={pctOf(g)} color={tint} /></View>
         {(canAdd || canClose) && (
           <View style={s.cardActions}>
             {canAdd && <CardBtn icon="plus" label="New packing entry" color={COLORS.green} solid onPress={onAdd} />}
-            {canClose && <CardBtn icon="check-circle-outline" label={g.can_complete ? `Complete batch (${fmt(g.left_kg)} kg wastage)` : 'Complete batch'} color={COLORS.warn} onPress={onClose} disabled={!g.can_complete} />}
+            {canClose && <CardBtn icon="check-circle-outline" label={g.can_complete ? `Complete batch (${fmt(g.left_kg)} kg remaining masala)` : 'Complete batch'} color={COLORS.warn} onPress={onClose} disabled={!g.can_complete} />}
           </View>
         )}
       </View>
@@ -150,6 +158,7 @@ function EntriesTable({ batchId, search, onOpen, emptyMessage }) {
     { key: 'total_bag_count', title: 'Packets', flex: 0.8, align: 'right', sort: (it) => Number(it.total_bag_count) || 0, render: (it) => num(it.total_bag_count) },
     { key: 'accepted_bag_count', title: 'Accepted', flex: 0.8, align: 'right', sort: (it) => Number(it.accepted_bag_count) || 0, render: (it) => num(it.accepted_bag_count, COLORS.ok) },
     { key: 'rejected_bag_count', title: 'Rejected', flex: 0.8, align: 'right', optional: true, sort: (it) => Number(it.rejected_bag_count) || 0, render: (it) => num(it.rejected_bag_count, it.rejected_bag_count ? COLORS.danger : undefined) },
+    { key: 'cover_wastage_count', title: 'Empty covers', flex: 0.8, align: 'right', optional: true, sort: (it) => Number(it.cover_wastage_count) || 0, render: (it) => num(it.cover_wastage_count, Number(it.cover_wastage_count) ? COLORS.warn : undefined) },
     { key: 'total_packing_weight', title: 'Packed', flex: 0.9, align: 'right', mono: true, sort: (it) => Number(it.total_packing_weight) || 0, render: (it) => `${fmt(it.total_packing_weight)} kg` },
     { key: 'machine_name', title: 'Machine / operator', flex: 1.3, optional: true, render: (it) => <CellSub text={it.machine_name} sub={it.operator_name} /> },
   ];
@@ -165,6 +174,7 @@ function EntriesTable({ batchId, search, onOpen, emptyMessage }) {
         right: `${fmt(it.total_packing_weight)} kg`, rightSub: `${fmt(it.total_bag_count)} packets`,
         meta: [
           { icon: 'check-circle-outline', text: `${fmt(it.accepted_bag_count)} accepted  ·  ${fmt(it.rejected_bag_count)} rejected`, color: it.rejected_bag_count ? COLORS.danger : undefined },
+          Number(it.cover_wastage_count) > 0 ? { icon: 'close-box-outline', text: `${fmt(it.cover_wastage_count)} empty covers wasted`, color: COLORS.warn } : null,
           ...(batchId ? [] : [{ icon: 'calendar-blank-outline', text: dmy(it.packing_date) }]),
           it.packing_code ? { icon: 'barcode', text: `Code ${it.packing_code}${it.use_by_date ? `  ·  use by ${dmy(it.use_by_date)}` : ''}` } : null,
           { icon: 'cog-outline', text: [it.machine_name, it.operator_name].filter(Boolean).join('  ·  ') },
@@ -190,7 +200,7 @@ export default function PackingListScreen() {
   const [selBatch, setSelBatch] = useState(null);        // batch opened (null = list of batches)
   const [formBatch, setFormBatch] = useState(undefined); // undefined = form closed, null = open with no batch, number = open with that batch fixed
   const [detailId, setDetailId] = useState(null);        // packing entry shown in the details popup
-  const [closeFor, setCloseFor] = useState(null);        // batch to complete (leftover = wastage)
+  const [closeFor, setCloseFor] = useState(null);        // batch to complete (leftover = remaining masala)
   const [closing, setClosing] = useState(false);
   const [bump, setBump] = useState(0);                   // re-loads the entry tables after a save
 
@@ -219,7 +229,7 @@ export default function PackingListScreen() {
     try {
       const r = await api.post(`/packing/batches/${closeFor.batch_id}/close`);
       setCloseFor(null); setBump((n) => n + 1); load(true);
-      toast(`${r.data.data.batch_no} completed. ${fmt(r.data.data.wastage_kg)} kg counted as wastage`);
+      toast(`${r.data.data.batch_no} completed. ${fmt(r.data.data.loose_kg)} kg remaining masala recorded`);
     } catch (e) { setCloseFor(null); toast(errMsg(e)); }
     setClosing(false);
   };
@@ -234,7 +244,7 @@ export default function PackingListScreen() {
   const openBatch = (g) => { setSelBatch(g.batch_id); setStatus('ALL'); };
   const desc = tab === 'history' ? 'Every packing entry, newest first'
     : detail ? 'Packing entries of this batch'
-      : `${batchList.length} ${batchList.length === 1 ? 'batch' : 'batches'} · pack them after Blending, then complete the batch`;
+      : `${batchList.length} ${batchList.length === 1 ? 'batch' : 'batches'} · pack them after Blending, Lab Test and QC approval, then complete the batch`;
 
   return (
     <View style={s.wrap}>
@@ -254,7 +264,8 @@ export default function PackingListScreen() {
           })}
         </View>
         {tab === 'queue' && detail && (
-          <BatchHeader g={detail} onBack={() => { setSelBatch(null); setStatus('ALL'); }} canAdd={canAddTo(detail)} canClose={canCloseBatch(detail)}
+          <BatchHeader g={detail} onBack={() => { setSelBatch(null); setStatus('ALL'); }}
+            canAdd={canAddTo(detail)} canClose={canCloseBatch(detail)}
             onAdd={() => setFormBatch(detail.batch_id)} onClose={() => setCloseFor(detail)} />
         )}
         {tab === 'queue' && !detail && <FilterChips options={chips} value={status} onChange={setStatus} />}
@@ -281,7 +292,7 @@ export default function PackingListScreen() {
       <PackingDetailModal visible={detailId !== null} id={detailId} onDismiss={() => setDetailId(null)} />
       <PackingFormModal visible={formBatch !== undefined} initialBatchId={formBatch || null} onDismiss={() => setFormBatch(undefined)} onSaved={saved} />
       <ConfirmDialog visible={!!closeFor} busy={closing} title="Complete this batch?" confirmText="Yes, complete"
-        message={closeFor ? `${closeFor.batch_no}: ${fmt(closeFor.left_kg)} kg powder is left (less than one packet). It will be counted as wastage (leftover = wastage) and the batch will be marked as packed.` : ''}
+        message={closeFor ? `${closeFor.batch_no}: less than one packet of powder (${fmt(closeFor.left_kg)} kg) is left. It will be recorded as remaining masala${closeFor.unapproved_kg > 0.001 ? `, and ${fmt(closeFor.unapproved_kg)} kg that was not QC approved is counted as wastage` : ''}. The batch will be marked as packed.` : ''}
         onConfirm={closeNow} onCancel={() => setCloseFor(null)} />
     </View>
   );

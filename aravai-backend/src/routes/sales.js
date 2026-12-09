@@ -7,7 +7,7 @@ const c = require('../controllers/salesController');
 const { authenticate, authorize, authorizeAny } = require('../middleware/auth');
 
 const ANY = ['customer', 'sales_order', 'production_request', 'sales_invoice', 'customer_receipt', 'sales_return', 'sales_dispatch'];
-
+const finishedGoods = require('../services/finishedGoodsService');
 router.use(authenticate);
 router.get('/lookups', authorizeAny(ANY, 'view'), c.lookups);
 router.get('/summary', authorizeAny(ANY, 'view'), c.summary);
@@ -59,6 +59,23 @@ router.patch('/receipts/:id/cancel', authorize('customer_receipt', 'edit'), c.re
 router.get('/finished-goods', authorizeAny(['finished_goods', 'sales_order', 'production_request'], 'view'), c.fg.list);
 router.get('/finished-goods/:rateId/ledger', authorizeAny(['finished_goods', 'sales_order'], 'view'), c.fg.ledger);
 router.post('/finished-goods/opening', authorize('finished_goods', 'create'), c.fg.opening);
+router.post('/finished-goods/loose/:id/sell', authorize('finished_goods', 'create'), async (req, res, next) => {
+  try {
+    const data = await finishedGoods.sellLoose(req.params.id, req.body, req.user.id, req.ip);
+    res.status(201).json({ success: true, data });
+  } catch (e) { next(e); }
+});
+
+router.post('/finished-goods/loose-sales/:id/paid', authorize('finished_goods', 'create'), async (req, res, next) => {
+  try {
+    const data = await finishedGoods.markLoosePaid(req.params.id, req.user.id, req.ip);
+    res.json({ success: true, data });
+  } catch (e) { next(e); }
+});
+router.get('/finished-goods/loose/:id/ledger', authorizeAny(['finished_goods', 'sales_order'], 'view'), async (req, res, next) => {
+  try { res.json({ success: true, data: await finishedGoods.looseLedger(req.params.id) }); }
+  catch (e) { next(e); }
+});
 
 // Sales return (GST credit note)
 router.get('/returns/invoices', authorize('sales_return', 'view'), c.returns.invoices);

@@ -8,5 +8,11 @@
   },
   "devDependencies": {
     "concurrently": "^8.2.2"
+  },
+  "dependencies": {
+    "expo": "^58.1.1",
+    "expo-camera": "~58.0.14",
+    "jimp": "^0.22.12",
+    "tesseract.js": "^5.1.1"
   }
 }

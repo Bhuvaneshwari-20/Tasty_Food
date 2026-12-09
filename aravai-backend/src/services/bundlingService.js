@@ -1,0 +1,279 @@
+const { pool, withTransaction } = require('../config/db');
+const { audit } = require('../utils/audit');
+const AppError = require('../utils/AppError');
+const v = require('../utils/validate');
+const h = require('../utils/productionHelpers');
+const { checkPhoto } = require('../utils/scaleOcr');
+// Bundling = packed packets go into bags. Every pack size (SKU) has a fixed piece count (pcs_per_bundle)
+// and a fixed bag in kg (bag_kg), e.g. 50 g = 400 pcs, 20 kg.
+
+/* A "lot" = one batch + one pack size: what Packing accepted, minus what is already bundled. */
+const LOT_SELECT = `
+  SELECT pd.batch_id, b.batch_no, pd.product_id, p.product_name, pd.packing_rate_id,
+         r.sku_code, r.packing_size_label, r.weight_grams, r.pcs_per_bundle, r.bag_kg, r.hsn_code,
+         SUM(pd.accepted_bag_count) AS packed_pcs,
+         COALESCE(bd.bundled_pcs, 0) AS bundled_pcs
+    FROM packing_details pd
+    JOIN batch_master b ON b.id = pd.batch_id
+    JOIN product_master p ON p.id = pd.product_id
+    JOIN product_packing_rates r ON r.id = pd.packing_rate_id
+    LEFT JOIN (SELECT batch_id, packing_rate_id, SUM(total_pcs) AS bundled_pcs
+                 FROM bundling_details WHERE status <> 'CANCELLED'
+                GROUP BY batch_id, packing_rate_id) bd
+           ON bd.batch_id = pd.batch_id AND bd.packing_rate_id = pd.packing_rate_id
+`;
+const LOT_GROUP = `
+   GROUP BY pd.batch_id, pd.packing_rate_id, b.batch_no, pd.product_id, p.product_name,
+            r.sku_code, r.packing_size_label, r.weight_grams, r.pcs_per_bundle, r.bag_kg, r.hsn_code, bd.bundled_pcs
+`;
+const numOrNull = (x) => (x == null ? null : Number(x));
+const lotShape = (l) => {
+  const packed = Number(l.packed_pcs);
+  const bundled = Number(l.bundled_pcs);
+  const per = numOrNull(l.pcs_per_bundle);
+  const available = Math.max(packed - bundled, 0);
+  return {
+    ...l,
+    weight_grams: Number(l.weight_grams),
+    pcs_per_bundle: per,
+    bag_kg: numOrNull(l.bag_kg),
+    packed_pcs: packed,
+    bundled_pcs: bundled,
+    available_pcs: available,
+    max_bundles: per ? Math.floor(available / per) : 0
+  };
+};
+
+/* ---------- dropdown data for the form ---------- */
+async function lookups() {
+  const [rows] = await pool.query(
+    `${LOT_SELECT}
+     WHERE pd.status <> 'CANCELLED' AND b.status <> 'CANCELLED'
+     ${LOT_GROUP}
+     HAVING SUM(pd.accepted_bag_count) - COALESCE(bd.bundled_pcs, 0) > 0
+     ORDER BY pd.batch_id DESC, r.weight_grams`);
+  return { lots: rows.map(lotShape) };
+}
+
+/* ---------- fixed pieces and bag kg, per pack size ---------- */
+async function bundleSizes() {
+  const [rows] = await pool.query(
+    `SELECT r.id, r.sku_code, r.packing_size_label, r.weight_grams, r.pcs_per_bundle, r.bag_kg, r.hsn_code, p.product_name
+       FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id
+      WHERE r.is_active = 1 ORDER BY p.product_name, r.weight_grams`);
+  return {
+    items: rows.map((r) => ({
+      ...r,
+      weight_grams: Number(r.weight_grams),
+      pcs_per_bundle: numOrNull(r.pcs_per_bundle),
+      bag_kg: numOrNull(r.bag_kg),
+      bundle_kg: r.pcs_per_bundle ? h.r3((Number(r.pcs_per_bundle) * Number(r.weight_grams)) / 1000) : null
+    }))
+  };
+}
+
+// PUT /bundling/bundle-sizes/:rateId  { pcs_per_bundle?, bag_kg? }  (blank = clear, not sent = unchanged)
+async function setBundleSize(rateIdRaw, body = {}, userId, ip) {
+  const rateId = v.toId(rateIdRaw, 'pack size');
+  const changes = {};
+  if (body.pcs_per_bundle !== undefined) {
+    changes.pcs_per_bundle = v.clean(body.pcs_per_bundle)
+      ? v.intRange(body.pcs_per_bundle, 'Pieces per bundle', 1, 1000000) : null;
+  }
+  if (body.bag_kg !== undefined) {
+    changes.bag_kg = v.clean(body.bag_kg)
+      ? v.num(body.bag_kg, 'Bag in kg', { max: 1000, decimals: 3 }) : null;
+    if (changes.bag_kg !== null && changes.bag_kg <= 0) throw new AppError('Bag in kg must be more than 0');
+  }
+
+
+  if (body.hsn_code !== undefined) {
+    const t = String(body.hsn_code || '').trim();
+    if (t && !/^\d{7}$/.test(t)) throw new AppError('HNS code must be exactly 7 digits');
+    changes.hsn_code = t || null;
+  }
+  if (!Object.keys(changes).length) throw new AppError('Nothing to update');
+  return withTransaction(async (conn) => {
+const [rows] = await conn.query('SELECT id, sku_code, pcs_per_bundle, bag_kg, hsn_code FROM product_packing_rates WHERE id = ? FOR UPDATE', [rateId]);
+
+if (!rows.length) throw new AppError('Pack size not found', 404);
+    const old = rows[0];
+
+    await conn.query('UPDATE product_packing_rates SET ? WHERE id = ?', [changes, rateId]);
+    await audit({
+      userId, action: 'UPDATE', table: 'product_packing_rates', recordId: rateId,
+oldValues: { pcs_per_bundle: old.pcs_per_bundle, bag_kg: old.bag_kg, hsn_code: old.hsn_code }, newValues: changes, ip    }, conn);
+
+return { id: rateId, sku_code: old.sku_code, pcs_per_bundle: old.pcs_per_bundle, bag_kg: old.bag_kg, hsn_code: old.hsn_code, ...changes };  });
+}
+
+/* ---------- validation ---------- */
+function cleanInput(body) {
+  const d = {
+    batch_id: v.toId(body.batch_id, 'batch'),
+    packing_rate_id: v.toId(body.packing_rate_id, 'pack size'),
+    bundle_date: h.reqDate(body.bundle_date, 'Bundle date'),
+    bundle_count: h.wholeNum(body.bundle_count, 'Number of bundles', { max: 1000000 }),
+    bags: Array.isArray(body.bags) ? body.bags : [],
+    remarks: v.optStr(body.remarks, 'Remarks', 255)
+  };
+  if (d.bundle_count <= 0) throw new AppError('Number of bundles must be more than 0');
+  if (d.bundle_count > 20) throw new AppError('Maximum 20 bags in one entry');
+  if (d.bags.length !== d.bundle_count) throw new AppError('Enter the weight for every bag');
+  d.bags = d.bags.map((b, i) => {
+    const weight_kg = v.num(b.weight_kg, `Bag ${i + 1} weight`, { max: 1000, decimals: 3 });
+    const photo = String(b.photo || '');
+    if (weight_kg <= 0) throw new AppError(`Enter the weight of bag ${i + 1}`);
+    if (!photo.startsWith('data:image/')) throw new AppError(`Take the photo of bag ${i + 1}`);
+    if (photo.length > 900000) throw new AppError(`Photo of bag ${i + 1} is too large`);
+    // result of the browser-side photo check: 1 = photo matched the typed weight, 0 = it did not, null = not checked (informational only)
+    const photo_match = b.photo_match === 1 || b.photo_match === true ? 1 : (b.photo_match === 0 || b.photo_match === false ? 0 : null);
+    const photo_read = String(b.photo_read || '').trim().slice(0, 40) || null;
+    return { weight_kg, photo, photo_match, photo_read };
+  });
+  return d;
+}
+
+/* ---------- submit ---------- */
+async function create(body, userId, ip) {
+  const d = cleanInput(body);
+  // the server reads each scale photo itself and compares it with the typed weight (before the DB transaction starts)
+  for (const b of d.bags) {
+    const c = await checkPhoto(b.photo, b.weight_kg);
+    b.photo_match = c.match;
+    b.photo_read = c.read || null;
+  }
+  return withTransaction(async (conn) => {
+    // serialise bundling of the same batch so two people cannot bundle the same packets
+    const [bl] = await conn.query('SELECT id, batch_no FROM batch_master WHERE id = ? FOR UPDATE', [d.batch_id]);
+    if (!bl.length) throw new AppError('Batch not found', 404);
+
+    const [lots] = await conn.query(
+      `${LOT_SELECT} WHERE pd.status <> 'CANCELLED' AND pd.batch_id = ? AND pd.packing_rate_id = ? ${LOT_GROUP}`,
+      [d.batch_id, d.packing_rate_id]);
+    if (!lots.length) throw new AppError(`Nothing is packed for this pack size in batch ${bl[0].batch_no}. Add a packing entry first`);
+    const lot = lotShape(lots[0]);
+
+    if (!lot.pcs_per_bundle) throw new AppError(`Pieces per bundle is not set for ${lot.sku_code}. Set it in "Bundle sizes" first`);
+    if (!lot.bag_kg) throw new AppError(`Bag in kg is not set for ${lot.sku_code}. Set it in "Bundle sizes" first`);
+
+    const totalPcs = d.bundle_count * lot.pcs_per_bundle;
+    if (totalPcs > lot.available_pcs) {
+      throw new AppError(`Only ${lot.available_pcs} packets of ${lot.sku_code} are left to bundle in batch ${bl[0].batch_no} (${lot.max_bundles} full bundle${lot.max_bundles === 1 ? '' : 's'} of ${lot.pcs_per_bundle}), but this entry needs ${totalPcs}`);
+    }
+
+    // each bag is weighed separately against the set bag in kg
+    const expectedKg = lot.bag_kg;
+    d.bags.forEach((b, i) => {
+      if (b.weight_kg < expectedKg * 0.5 || b.weight_kg > expectedKg * 1.5) {
+        throw new AppError(`Check bag ${i + 1}: ${b.weight_kg} kg entered, should be about ${expectedKg} kg`);
+      }
+    });
+    const diffs = d.bags.map((b) => h.r3(b.weight_kg - expectedKg));
+    const fill = diffs.some((x) => x < -0.0005) ? 'UNDER' : diffs.some((x) => x > 0.0005) ? 'OVER' : 'EXACT';
+    d.overall_weight_kg = h.r3(d.bags.reduce((t, b) => t + b.weight_kg, 0) / d.bags.length);   // average
+    const diffKg = h.r3(d.overall_weight_kg - expectedKg);
+
+    const [r] = await conn.query(
+      `INSERT INTO bundling_details (bundle_date, batch_id, product_id, packing_rate_id, pack_size_grams, pcs_per_bundle,
+         bundle_count, total_pcs, sack_weight_kg, expected_weight_kg, overall_weight_kg, difference_kg, fill_status,
+         operator_id, status, remarks)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'COMPLETED',?)`,
+      [d.bundle_date, d.batch_id, lot.product_id, d.packing_rate_id, lot.weight_grams, lot.pcs_per_bundle,
+        d.bundle_count, totalPcs, 0, expectedKg, d.overall_weight_kg, diffKg, fill,
+        userId, d.remarks]);
+
+    for (const [i, b] of d.bags.entries()) {
+      await conn.query('INSERT INTO bundling_bag_weights (bundling_id, bag_no, weight_kg, photo, photo_match, photo_read) VALUES (?,?,?,?,?,?)',
+        [r.insertId, i + 1, b.weight_kg, b.photo, b.photo_match, b.photo_read]);
+    }
+
+    const result = {
+      id: r.insertId, batch_no: bl[0].batch_no, sku_code: lot.sku_code, bundle_count: d.bundle_count,
+      pcs_per_bundle: lot.pcs_per_bundle, total_pcs: totalPcs, expected_weight_kg: expectedKg,
+      overall_weight_kg: d.overall_weight_kg, difference_kg: diffKg, fill_status: fill
+    };
+    await audit({ userId, action: 'CREATE', table: 'bundling_details', recordId: r.insertId, newValues: result, ip }, conn);
+    return result;
+  });
+}
+
+/* ---------- list / one entry ---------- */
+const FROM = `
+  FROM bundling_details bd
+  JOIN batch_master b ON b.id = bd.batch_id
+  JOIN product_master p ON p.id = bd.product_id
+  JOIN product_packing_rates r ON r.id = bd.packing_rate_id
+  JOIN users u ON u.id = bd.operator_id
+`;
+const COLS = `
+  bd.id, bd.bundle_date, b.batch_no, p.product_name, r.sku_code, r.packing_size_label, bd.pack_size_grams,
+  bd.pcs_per_bundle, bd.bundle_count, bd.total_pcs, bd.sack_weight_kg, bd.expected_weight_kg, bd.overall_weight_kg,
+  bd.difference_kg, bd.fill_status, bd.status, bd.remarks, u.full_name AS operator_name, bd.created_at,
+  (SELECT GROUP_CONCAT(w.weight_kg ORDER BY w.bag_no SEPARATOR ', ')
+     FROM bundling_bag_weights w WHERE w.bundling_id = bd.id) AS bag_weights,
+  (SELECT COALESCE(SUM(w.photo_match = 0), 0) FROM bundling_bag_weights w WHERE w.bundling_id = bd.id) AS photo_mismatch,
+  (SELECT COALESCE(SUM(w.photo_match = 1), 0) FROM bundling_bag_weights w WHERE w.bundling_id = bd.id) AS photo_matched
+`;
+
+async function list(q) {
+  const { page, limit, offset } = v.paging(q);
+  const conds = [];
+  const args = [];
+  const search = v.clean(q.search);
+
+  if (search) {
+    conds.push('(b.batch_no LIKE ? OR p.product_name LIKE ? OR r.sku_code LIKE ?)');
+    args.push(`%${search}%`, `%${search}%`, `%${search}%`);
+  }
+  if (q.batch_id) {
+    conds.push('bd.batch_id = ?');
+    args.push(v.toId(q.batch_id, 'batch'));
+  }
+  const w = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+
+  const [[{ total }]] = await pool.query(`SELECT COUNT(*) AS total ${FROM} ${w}`, args);
+  const [items] = await pool.query(
+    `SELECT ${COLS} ${FROM} ${w} ORDER BY bd.id DESC LIMIT ? OFFSET ?`, [...args, limit, offset]);
+
+  return { items, page, limit, total, total_pages: Math.max(Math.ceil(total / limit), 1) };
+}
+
+async function get(idRaw) {
+  const id = v.toId(idRaw, 'bundling entry');
+  const [rows] = await pool.query(`SELECT ${COLS} ${FROM} WHERE bd.id = ?`, [id]);
+  if (!rows.length) throw new AppError('Bundling entry not found', 404);
+  return rows[0];
+}
+async function bags(idRaw) {
+  const id = v.toId(idRaw, 'bundling entry');
+  const [rows] = await pool.query(
+    'SELECT bag_no, weight_kg, photo, photo_match, photo_read FROM bundling_bag_weights WHERE bundling_id = ? ORDER BY bag_no', [id]);
+  return { items: rows.map((r) => ({ ...r, weight_kg: Number(r.weight_kg), photo_match: r.photo_match == null ? null : Number(r.photo_match) })) };
+}
+async function batches() {
+  const [rows] = await pool.query(
+    `${LOT_SELECT} WHERE pd.status <> 'CANCELLED' AND b.status <> 'CANCELLED' ${LOT_GROUP}
+     ORDER BY pd.batch_id DESC, r.weight_grams`);
+  const [ents] = await pool.query(
+    `SELECT batch_id, COUNT(*) AS n, MAX(bundle_date) AS last_date
+       FROM bundling_details WHERE status <> 'CANCELLED' GROUP BY batch_id`);
+  const em = Object.fromEntries(ents.map((e) => [e.batch_id, e]));
+  const map = new Map();
+  rows.map(lotShape).forEach((l) => {
+    const b = map.get(l.batch_id) || { batch_id: l.batch_id, batch_no: l.batch_no, product_name: l.product_name,
+      packs: [], packed_pcs: 0, bundled_pcs: 0, max_bundles: 0 };
+    b.packs.push(l.packing_size_label);
+    b.packed_pcs += l.packed_pcs; b.bundled_pcs += l.bundled_pcs; b.max_bundles += l.max_bundles;
+    map.set(l.batch_id, b);
+  });
+  const items = [...map.values()].map((b) => ({
+    ...b,
+    left_pcs: Math.max(b.packed_pcs - b.bundled_pcs, 0),
+    entries: em[b.batch_id] ? em[b.batch_id].n : 0,
+    last_date: em[b.batch_id] ? em[b.batch_id].last_date : null,
+    status: b.bundled_pcs === 0 ? 'READY' : b.max_bundles === 0 ? 'BUNDLED' : 'BUNDLING'
+  }));
+  return { items };
+}
+module.exports = { lookups, bundleSizes, setBundleSize, create, list, get,bags , batches  };

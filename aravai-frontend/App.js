@@ -77,6 +77,10 @@ import { linking } from './src/linking';
 import LabTestListScreen from './src/screens/lab/LabTestListScreen';
 import LabConfigScreen from './src/screens/lab/LabConfigScreen';
 
+
+import BundlingListScreen from './src/screens/production/BundlingListScreen';
+import BundleSizeListScreen from './src/screens/production/BundleSizeListScreen';
+
 const Stack = createNativeStackNavigator();
 const navRef = createNavigationContainerRef();
 
@@ -183,6 +187,8 @@ function Root() {
         <Stack.Screen name="AccountEdit" component={UserEditScreen} options={{ title: 'User Access' }} />
         <Stack.Screen name="AccountRole" component={RoleEditScreen} options={{ title: 'Role' }} />
         <Stack.Screen name="OrderDispatchReport" component={OrderDispatchReportScreen} options={{ title: 'Orders & Dispatch' }} />
+<Stack.Screen name="BundlingList" component={BundlingListScreen} options={{ title: 'Bundling' }} />
+     <Stack.Screen name="BundleSizeList" component={BundleSizeListScreen} options={{ title: 'Bundle Sizes' }} />
 
 
 

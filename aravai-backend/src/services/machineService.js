@@ -32,7 +32,11 @@ const shape = (m) => ({
   installation_date: fmtDate(m.installation_date),
   last_maintenance_date: fmtDate(m.last_maintenance_date),
   next_maintenance_date: fmtDate(m.next_maintenance_date),
-  calibration_due_date: fmtDate(m.calibration_due_date)
+  calibration_due_date: fmtDate(m.calibration_due_date),
+  print_codes: (() => {
+    if (m.print_codes && typeof m.print_codes === 'object') return m.print_codes;
+    try { return m.print_codes ? JSON.parse(m.print_codes) : {}; } catch (e) { return {}; }
+  })()
 });
 
 // Optional date: blank -> null
@@ -203,7 +207,22 @@ async function parse(body, db) {
     tare = v.clean(body.tare_weight_kg) ? v.num(body.tare_weight_kg, 'Tare weight (kg)', { max: 1000000, decimals: 3 }) : null;
     if (tare === 0) tare = null;
   }
-
+  // Print codes (packing machine only): { "45": "X1", "100": "X2" } is stored as text
+  let printCode = null;
+  let printCodes = null;
+  if (type === 'PACKING') {
+    const pc = v.optStr(body.print_code, 'Print code', 10);
+    printCode = pc ? pc.toUpperCase() : null;
+    const raw = body.print_codes && typeof body.print_codes === 'object' ? body.print_codes : {};
+    const clean = {};
+    Object.keys(raw).forEach((k) => {
+      const c = String(raw[k] || '').trim().toUpperCase();
+      if (!c) return;
+      if (!/^[A-Z0-9]{1,10}$/.test(c)) throw new AppError(`Print code for ${k} g: letters and numbers only (max 10)`);
+      clean[String(Number(k))] = c;
+    });
+    printCodes = Object.keys(clean).length ? JSON.stringify(clean) : null;
+  }
   return {
     tare_weight_kg: tare,
     machine_name: v.reqStr(body.machine_name, 'Machine name', 100),
@@ -222,7 +241,9 @@ async function parse(body, db) {
     serial_no: v.optStr(body.serial_no, 'Serial no', 50),
     calibration_due_date: optDate(body.calibration_due_date, 'Calibration due date'),
     maintenance_interval_days: intervalDays,
-    remarks: v.optStr(body.remarks, 'Remarks', 255)
+    remarks: v.optStr(body.remarks, 'Remarks', 255),
+     print_code: printCode,
+    print_codes: printCodes
   };
 }
 
@@ -265,8 +286,10 @@ async function create(body, userId, ip) {
             maintenance_interval_days,
             remarks,
             qr_token,
-            tare_weight_kg
-          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+            tare_weight_kg,
+             print_code,
+            print_codes
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
           [
             code,
             d.machine_name,
@@ -286,7 +309,9 @@ async function create(body, userId, ip) {
             d.maintenance_interval_days,
             d.remarks,
             token,
-            d.tare_weight_kg === undefined ? null : d.tare_weight_kg
+            d.tare_weight_kg === undefined ? null : d.tare_weight_kg,
+             d.print_code,
+            d.print_codes
           ]
         );
 
@@ -355,7 +380,9 @@ async function update(idRaw, body, userId, ip) {
         calibration_due_date = ?,
         maintenance_interval_days = ?,
         remarks = ?,
-        tare_weight_kg = ?
+           tare_weight_kg = ?,
+        print_code = ?,
+        print_codes = ?
        WHERE id = ?`,
       [
         d.machine_name,
@@ -375,6 +402,8 @@ async function update(idRaw, body, userId, ip) {
         d.maintenance_interval_days,
         d.remarks,
         d.tare_weight_kg === undefined ? (old.tare_weight_kg ?? null) : d.tare_weight_kg,
+          d.print_code,
+        d.print_codes,
         id
       ]
     );

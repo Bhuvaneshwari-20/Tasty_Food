@@ -90,20 +90,17 @@ export default function PackingDetailModal({ visible, id, onDismiss }) {
             <Section title="PACKETS">
               <Row label="Total packets" value={fmt(d.total_bag_count)} />
               <Row label="Accepted packets" value={fmt(d.accepted_bag_count)} color={COLORS.ok} />
-              <Row label="Rejected packets" value={fmt(d.rejected_bag_count)} color={d.rejected_bag_count ? COLORS.danger : undefined} last />
             </Section>
 
             <Section title="WEIGHT">
               <Row label="Pack size (per packet)" value={dash(d.bag_size_grams, ' g')} />
               <Row label="Packed (packets × pack size)" value={dash(d.total_packing_weight, ' kg')} bold />
-              <Row label="Overall packet weight (entered)" value={dash(d.overall_weight_kg, ' kg')} />
               <Row label="Accepted weight" value={dash(d.accepted_weight, ' kg')} />
               <Row label="Rejected weight" value={dash(d.rejected_weight, ' kg')} last />
             </Section>
 
             <Section title="PRICE (AT THE TIME OF PACKING)">
               <Row label="MRP per packet" value={money(d.mrp_snapshot)} />
-              <Row label="Packet rate" value={money(d.bag_rate_snapshot)} last />
             </Section>
 
             <Section title="MACHINE COUNTERS">

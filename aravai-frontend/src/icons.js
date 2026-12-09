@@ -37,6 +37,9 @@ export const ICON = {
   "blending": "blender",
   "machine": "cogs",
   "packing": "package-variant-closed",
+   "bundling": "package-variant",
+    "bundle_size": "format-list-numbered",
+
     "lab_test": "flask-outline",
       "lab_config": "flask-outline",
   "finished_goods": "warehouse",
