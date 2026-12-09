@@ -1,7 +1,9 @@
 // Quotation (optional stage): the rates one vendor offers for the items of an approved indent.
 //   SUBMITTED -> (approve = selected vendor) APPROVED  |  (reject) REJECTED  |  CANCELLED
 //   REJECTED  -> (edit & resend) SUBMITTED again with revision + 1; every rejection keeps a snapshot in quotation_revisions
-// Several vendors can quote for the same indent; the comparison is in indentService.comparison().
+// One QUOTATION (group_no) = all vendors that quoted for the same indent. Each vendor is still stored as its own
+// quotation_master row (own number, own status), and they share group_no = the number of the first one.
+// The comparison is in indentService.comparison().
 // Award (POST /indents/:id/award): each item goes to one vendor (quotation_details.is_chosen); vendors with chosen items
 // are APPROVED, open quotations that won nothing are REJECTED.  A PO from a quotation orders only its chosen items.
 // A PO can be made from an APPROVED quotation, or directly from the indent without any quotation.
@@ -32,7 +34,7 @@ const MONEY = ['additional_charges', 'sub_total', 'gst_total', 'total_amount'];
 const shapeHead = (r) => {
   const o = { ...r, quotation_date: String(r.quotation_date).slice(0, 10), valid_until: r.valid_until ? String(r.valid_until).slice(0, 10) : null,
     is_best_vendor: !!r.is_best_vendor, item_count: Number(r.item_count), chosen_count: Number(r.chosen_count || 0), po_count: Number(r.po_count),
-    revision: Number(r.revision || 1), delivery_days: r.delivery_days == null ? null : Number(r.delivery_days) };
+    revision: Number(r.revision || 1), delivery_days: r.delivery_days == null ? null : Number(r.delivery_days), group_no: r.group_no || r.quotation_no };
   MONEY.forEach((k) => { o[k] = Number(r[k]); });
   return o;
 };
@@ -57,15 +59,64 @@ async function getById(idRaw, db = pool) {
   };
 }
 
+// GET /quotations?grouped=true - one row per quotation (all its vendors together).
+// Group status: any vendor selected -> APPROVED, else any pending -> SUBMITTED, else REJECTED / CANCELLED.
+const groupSql = (w) => `
+  SELECT COALESCE(q.group_no, q.quotation_no) AS group_no, MIN(q.id) AS id, MIN(q.indent_id) AS indent_id,
+         MIN(i.indent_no) AS indent_no, MIN(i.department) AS department, MIN(i.status) AS indent_status, MIN(q.quotation_date) AS quotation_date,
+         SUM(q.status <> 'CANCELLED') AS vendor_count,
+         GROUP_CONCAT(CASE WHEN q.status <> 'CANCELLED' THEN vn.vendor_name END ORDER BY q.total_amount SEPARATOR ', ') AS vendors,
+         MIN(CASE WHEN q.status <> 'CANCELLED' THEN q.total_amount END) AS lowest_total,
+         GROUP_CONCAT(CASE WHEN q.status = 'APPROVED' THEN vn.vendor_name END ORDER BY q.id SEPARATOR ', ') AS selected_vendors,
+         SUM(COALESCE(po.n, 0)) AS po_count,
+         CASE WHEN SUM(q.status = 'APPROVED') > 0 THEN 'APPROVED' WHEN SUM(q.status = 'SUBMITTED') > 0 THEN 'SUBMITTED'
+              WHEN SUM(q.status = 'REJECTED') > 0 THEN 'REJECTED' ELSE 'CANCELLED' END AS status
+    FROM quotation_master q
+    JOIN indent_master i ON i.id = q.indent_id
+    JOIN vendors vn ON vn.id = q.vendor_id
+    LEFT JOIN (SELECT quotation_id, COUNT(*) AS n FROM purchase_order_master
+                WHERE quotation_id IS NOT NULL AND status NOT IN ('REJECTED','CANCELLED') GROUP BY quotation_id) po ON po.quotation_id = q.id
+    ${w}
+   GROUP BY COALESCE(q.group_no, q.quotation_no)`;
+
+async function listGroups(q) {
+  const { page, limit, offset } = v.paging(q);
+  const inner = [];
+  const innerArgs = [];
+  if (q.indent_id) { inner.push('q.indent_id = ?'); innerArgs.push(v.toId(q.indent_id, 'indent id')); }
+  const iw = inner.length ? `WHERE ${inner.join(' AND ')}` : '';
+  const outer = [];
+  const outerArgs = [];
+  const search = v.clean(q.search);
+  if (search) {
+    const like = `%${search}%`;
+    outer.push('(g.group_no LIKE ? OR g.indent_no LIKE ? OR g.vendors LIKE ?)');
+    outerArgs.push(like, like, like);
+  }
+  if (q.status) { outer.push('g.status IN (?)'); outerArgs.push(String(q.status).toUpperCase().split(',').map((s) => s.trim()).filter(Boolean)); }
+  const ow = outer.length ? `WHERE ${outer.join(' AND ')}` : '';
+  const args = [...innerArgs, ...outerArgs];
+  const [[{ total }]] = await pool.query(`SELECT COUNT(*) AS total FROM (${groupSql(iw)}) g ${ow}`, args);
+  const [rows] = await pool.query(`SELECT g.* FROM (${groupSql(iw)}) g ${ow} ORDER BY g.id DESC LIMIT ? OFFSET ?`, [...args, limit, offset]);
+  const [counts] = await pool.query(`SELECT g.status, COUNT(*) AS n FROM (${groupSql(iw)}) g GROUP BY g.status`, innerArgs);
+  return {
+    items: rows.map((r) => ({ ...r, quotation_date: String(r.quotation_date).slice(0, 10), vendor_count: Number(r.vendor_count),
+      lowest_total: r.lowest_total == null ? null : Number(r.lowest_total), po_count: Number(r.po_count) })),
+    page, limit, total: Number(total), total_pages: Math.max(Math.ceil(Number(total) / limit), 1),
+    summary: Object.fromEntries(counts.map((c) => [c.status, Number(c.n)])),
+  };
+}
+
 async function list(q) {
+  if (q.grouped === 'true') return listGroups(q);
   const { page, limit, offset } = v.paging(q);
   const where = [];
   const args = [];
   const search = v.clean(q.search);
   if (search) {
     const like = `%${search}%`;
-    where.push('(q.quotation_no LIKE ? OR i.indent_no LIKE ? OR vn.vendor_name LIKE ? OR q.vendor_ref_no LIKE ?)');
-    args.push(like, like, like, like);
+    where.push('(q.quotation_no LIKE ? OR q.group_no LIKE ? OR i.indent_no LIKE ? OR vn.vendor_name LIKE ? OR q.vendor_ref_no LIKE ?)');
+    args.push(like, like, like, like, like);
   }
   if (q.indent_id) { where.push('q.indent_id = ?'); args.push(v.toId(q.indent_id, 'indent id')); }
   if (q.vendor_id) { where.push('q.vendor_id = ?'); args.push(v.toId(q.vendor_id, 'vendor id')); }
@@ -174,15 +225,19 @@ async function create(body, userId, ip) {
   const out = await withTransaction(async (conn) => {
     const { d } = await cleanInput(conn, body);
     const no = await nextNumber(conn, 'QUOTATION');
+    // every vendor of the same indent joins the same quotation (the first vendor's number)
+    const [[g]] = await conn.query(
+      "SELECT group_no FROM quotation_master WHERE indent_id = ? AND status <> 'CANCELLED' AND group_no IS NOT NULL ORDER BY id LIMIT 1", [d.indent_id]);
+    const groupNo = g ? g.group_no : no;
     const [r] = await conn.query(
-      `INSERT INTO quotation_master (quotation_no, indent_id, vendor_id, quotation_date, vendor_ref_no, valid_until, delivery_period, delivery_days, payment_terms,
+      `INSERT INTO quotation_master (quotation_no, group_no, indent_id, vendor_id, quotation_date, vendor_ref_no, valid_until, delivery_period, delivery_days, payment_terms,
          additional_charges, charges_note, sub_total, gst_total, total_amount, status, remarks, created_by)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'SUBMITTED', ?, ?)`,
-      [no, d.indent_id, d.vendor_id, d.quotation_date, d.vendor_ref_no, d.valid_until, d.delivery_period, d.delivery_days, d.payment_terms,
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'SUBMITTED', ?, ?)`,
+      [no, groupNo, d.indent_id, d.vendor_id, d.quotation_date, d.vendor_ref_no, d.valid_until, d.delivery_period, d.delivery_days, d.payment_terms,
         d.additional_charges, d.charges_note, d.totals.sub_total, d.totals.gst_total, d.totals.total_amount, d.remarks, userId]);
     await insertLines(conn, r.insertId, d.lines);
     await indents.refreshStatus(conn, d.indent_id);
-    await audit({ userId, action: 'CREATE', table: 'quotation_master', recordId: r.insertId, newValues: { quotation_no: no, indent_id: d.indent_id, vendor_id: d.vendor_id, total: d.totals.total_amount }, ip }, conn);
+    await audit({ userId, action: 'CREATE', table: 'quotation_master', recordId: r.insertId, newValues: { quotation_no: no, group_no: groupNo, indent_id: d.indent_id, vendor_id: d.vendor_id, total: d.totals.total_amount }, ip }, conn);
     return getById(r.insertId, conn);
   });
   alerts.quotationPending(out, userId);

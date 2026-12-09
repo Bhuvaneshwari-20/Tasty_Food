@@ -13,6 +13,7 @@ exports.lookups = wrap(() => report.lookups());
 exports.summary = wrap(() => report.summary());
 exports.report = wrap((req) => report.report(req.query));
 exports.stockFlow = wrap((req) => report.stockFlow(req.query));
+exports.orderDispatch = wrap((req) => report.orderDispatch(req.query));
 exports.dashboard = wrap(() => report.dashboard());
 
 const handlers = (svc) => ({

@@ -14,6 +14,7 @@ router.get('/summary', authorizeAny(ANY, 'view'), c.summary);
 router.get('/dashboard', authorizeAny(['sales_invoice', 'sales_order', 'profit_report'], 'view'), c.dashboard);
 router.get('/report', authorize('profit_report', 'view'), c.report);
 router.get('/report/stock-flow', authorize('profit_report', 'view'), c.stockFlow);
+router.get('/report/order-dispatch', authorizeAny(['sales_order', 'sales_dispatch', 'profit_report'], 'view'), c.orderDispatch);
 
 // Customer
 router.get('/customers', authorizeAny(['customer', 'customer_receipt'], 'view'), c.customer.list);

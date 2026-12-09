@@ -67,6 +67,9 @@ import ReturnListScreen from './src/screens/sales/ReturnListScreen';
 import ReturnDetailScreen from './src/screens/sales/ReturnDetailScreen';
 import DispatchListScreen from './src/screens/sales/DispatchListScreen';
 import DispatchDetailScreen from './src/screens/sales/DispatchDetailScreen';
+import OrderDispatchReportScreen from './src/screens/reports/OrderDispatchReportScreen';
+
+
 import StockFlowReportScreen from './src/screens/reports/StockFlowReportScreen';
 import FactoryDashboardScreen from './src/screens/reports/FactoryDashboardScreen';
 import WastageScreen from './src/screens/wastage/WastageScreen';
@@ -179,6 +182,9 @@ function Root() {
         <Stack.Screen name="WastageList" component={WastageScreen} options={{ title: 'Wastage & Fill Report' }} />
         <Stack.Screen name="AccountEdit" component={UserEditScreen} options={{ title: 'User Access' }} />
         <Stack.Screen name="AccountRole" component={RoleEditScreen} options={{ title: 'Role' }} />
+        <Stack.Screen name="OrderDispatchReport" component={OrderDispatchReportScreen} options={{ title: 'Orders & Dispatch' }} />
+
+
 
       </Stack.Navigator>
     </NavigationContainer>

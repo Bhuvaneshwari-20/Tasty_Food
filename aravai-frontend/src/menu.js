@@ -34,6 +34,8 @@ export const MENU = [
   M('production_request', 'Product Preparation', 'ProductionRequestList'),
   M('sales_invoice', 'Invoices', 'InvoiceList'),
   M('sales_dispatch', 'Dispatch', 'DispatchList'),
+    M('order_dispatch', 'Orders & Dispatch', 'OrderDispatchReport'), 
+
   M('sales_return', 'Sales Returns', 'ReturnList'),
   M('customer_receipt', 'Customer Receipts', 'ReceiptList'),
   M('finished_goods', 'Finished Goods', 'FinishedGoods'),

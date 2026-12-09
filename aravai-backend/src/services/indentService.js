@@ -112,7 +112,7 @@ async function getById(idRaw, db = pool) {
   if (!rows.length) throw new AppError('Indent not found', 404);
   const head = shapeHead(rows[0]);
   const [quotations] = await db.query(
-    `SELECT q.id, q.quotation_no, q.quotation_date, q.status, q.total_amount, q.is_best_vendor, q.valid_until, q.revision, q.emailed_at, q.email_status,
+    `SELECT q.id, q.quotation_no, q.group_no, q.quotation_date, q.status, q.total_amount, q.is_best_vendor, q.valid_until, q.revision, q.emailed_at, q.email_status,
             q.approval_remarks, vn.vendor_name,
             (SELECT COUNT(*) FROM quotation_details qd WHERE qd.quotation_id = q.id AND qd.is_chosen = 1) AS chosen_count
        FROM quotation_master q JOIN vendors vn ON vn.id = q.vendor_id WHERE q.indent_id = ? ORDER BY q.id`, [id]);

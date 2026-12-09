@@ -14,10 +14,17 @@ import { LineCard, TotalsBox } from './FormParts';
 import { usePurchaseLookups, priceLine, totals, num, qtyText } from '../../purchase';
 import { COLORS, money } from '../../theme';
 
-// Vendor quotation for an approved indent. Every indent item can be quoted (tick the ones the vendor quoted).
-// indentId = opened from the indent screen (fixed).  id = edit an existing quotation:
-//   SUBMITTED -> plain edit;  REJECTED -> "Edit & resend": saved as the next revision and sent for approval again.
-// Vendors that supply the indent's materials (Vendor Master) are listed first; items the chosen vendor does not supply are greyed.
+// Vendor quotation for an approved indent.
+// NEW quotation = vendor-first: choose a vendor, enter his rate for every indent item; "Add vendor" adds the next vendor
+//   with the same items. Saving makes one quotation per vendor (the backend is unchanged).
+// id = edit an existing quotation:  SUBMITTED -> plain edit;  REJECTED -> "Edit & resend" (next revision).
+const blankTerms = () => ({ vendor_ref_no: '', valid_until: '', delivery_days: '', delivery_period: '', payment_terms: '', additional_charges: '', charges_note: '', remarks: '' });
+const newItem = (l) => ({ on: true, quantity: String(l.required_qty), rate: '', disc_percent: '', gst_percent: '', remark: '' });
+const newBlock = (ind) => ({
+  key: `${Date.now()}-${Math.random()}`, vendor_id: null, terms: blankTerms(),
+  items: Object.fromEntries((ind?.lines || []).map((l) => [l.id, newItem(l)])),
+});
+
 export default function QuotationFormModal({ visible, indentId, id, onDismiss, onSaved }) {
   const { data: lk } = usePurchaseLookups(visible);
   const indents = useOptions('/purchase/indents', { open: 'true' }, (i) => ({ value: i.id, label: `${i.indent_no} · ${i.department} · ${i.items_text || ''}`.slice(0, 90) }), visible && !indentId && !id);
@@ -25,6 +32,8 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
   const [indent, setIndent] = useState(null);
   const [lines, setLines] = useState([]);
   const [orig, setOrig] = useState(null); // the quotation being edited
+  const [blocks, setBlocks] = useState([]); // NEW quotation: one block per vendor
+  const [qdate, setQdate] = useState(todayStr());
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
@@ -32,11 +41,12 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
   const setLine = (i, k) => (val) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: val } : l)));
 
   const loadIndent = async (iid, existing) => {
-    setIndent(null); setLines([]);
+    setIndent(null); setLines([]); setBlocks([]);
     if (!iid) return;
     try {
       const d = (await api.get(`/purchase/indents/${iid}`)).data.data;
       setIndent(d);
+      if (!existing) setBlocks([newBlock(d)]);
       const ex = new Map((existing?.lines || []).map((l) => [l.indent_detail_id, l]));
       setLines(d.lines.map((l) => {
         const e = ex.get(l.id);
@@ -49,7 +59,7 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
 
   useEffect(() => {
     if (!visible) return;
-    setErrors({}); setErr(''); setSaving(false); setIndent(null); setLines([]); setOrig(null);
+    setErrors({}); setErr(''); setSaving(false); setIndent(null); setLines([]); setOrig(null); setBlocks([]); setQdate(todayStr());
     if (id) {
       (async () => {
         try {
@@ -78,14 +88,14 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
     return vs.map(({ v, n }) => ({ value: v.id, label: `${v.vendor_name}${v.city ? ` · ${v.city}` : ''}${n ? `  ·  supplies ${n} of ${indentMats.length} items` : ''}` }));
   }, [lk, indentMats]); // eslint-disable-line react-hooks/exhaustive-deps
   const vendor = (lk?.vendors || []).find((v) => v.id === f.vendor_id);
-  const mapped = !!vendor && (vendor.material_ids || []).length > 0; // vendor has a material list -> grey what it does not supply
+  const mapped = !!vendor && (vendor.material_ids || []).length > 0;
   const notSupplied = (l) => mapped && !!l.material_id && !(vendor.material_ids || []).includes(l.material_id);
 
   const pickVendor = (vid) => {
     set('vendor_id')(vid);
     const v = (lk?.vendors || []).find((x) => x.id === vid);
-    if (v && !f.payment_terms && v.payment_terms) set('payment_terms')(v.payment_terms); // vendor's usual payment terms as a starting value
-    if (!id && v && (v.material_ids || []).length) { // new quotation: tick only what the vendor supplies
+    if (v && !f.payment_terms && v.payment_terms) set('payment_terms')(v.payment_terms);
+    if (!id && v && (v.material_ids || []).length) {
       setLines((ls) => ls.map((l) => ({ ...l, on: !l.material_id || v.material_ids.includes(l.material_id) })));
     }
   };
@@ -94,7 +104,82 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
   const t = totals(priced.filter(Boolean), num(f.additional_charges));
   const resend = orig?.status === 'REJECTED';
 
+  /* ------------------------------------------------ new quotation (vendor-first) */
+  const vendorList = lk?.vendors || [];
+  const vById = (vid) => vendorList.find((v) => v.id === vid);
+  const filled = blocks.filter((b) => b.vendor_id);
+  const setBlock = (key, fn) => setBlocks((bs) => bs.map((b) => (b.key === key ? fn(b) : b)));
+  const setItem = (key, lid, patch) => setBlock(key, (b) => ({ ...b, items: { ...b.items, [lid]: { ...b.items[lid], ...patch } } }));
+  const setBTerm = (key, k) => (val) => setBlock(key, (b) => ({ ...b, terms: { ...b.terms, [k]: val } }));
+  const addBlock = () => setBlocks((bs) => [...bs, newBlock(indent)]);
+  const removeBlock = (key) => setBlocks((bs) => { const rest = bs.filter((b) => b.key !== key); return rest.length ? rest : [newBlock(indent)]; });
+  const pickBlockVendor = (key, vid) => {
+    const v = vById(vid);
+    const mats = v?.material_ids || [];
+    setBlock(key, (b) => ({
+      ...b, vendor_id: vid,
+      terms: { ...b.terms, payment_terms: b.terms.payment_terms || v?.payment_terms || '' },
+      // tick only what the vendor supplies (when Vendor Master has his material list)
+      items: mats.length
+        ? Object.fromEntries(indent.lines.map((l) => [l.id, { ...b.items[l.id], on: !l.material_id || mats.includes(l.material_id) }]))
+        : b.items,
+    }));
+  };
+  const vendorOptsForBlock = (b) => {
+    const used = blocks.filter((x) => x.key !== b.key).map((x) => x.vendor_id);
+    return vendorList.filter((v) => !used.includes(v.id))
+      .map((v) => ({ v, n: supplies(v) }))
+      .sort((a, c) => c.n - a.n || a.v.vendor_name.localeCompare(c.v.vendor_name))
+      .map(({ v, n }) => ({ value: v.id, label: `${v.vendor_name}${v.city ? ` · ${v.city}` : ''}${n ? `  ·  supplies ${n} of ${indentMats.length} items` : ''}` }));
+  };
+  const itemPrice = (it) => priceLine(num(it.quantity), num(it.rate), num(it.disc_percent), num(it.gst_percent));
+
+  const saveNew = async () => {
+    const e = {};
+    if (!f.indent_id) e.indent = 'Select the indent';
+    if (!filled.length) e.lines = 'Choose a vendor and enter his rates';
+    filled.forEach((b) => {
+      const on = indent.lines.filter((l) => b.items[l.id]?.on);
+      if (!on.length) e[`${b.key}x`] = 'Tick at least one item this vendor quoted for';
+      on.forEach((l) => {
+        const it = b.items[l.id];
+        const k = `${b.key}-${l.id}`;
+        if (!(num(it.quantity) > 0)) e[`${k}q`] = 'Enter the quantity';
+        else if (num(it.quantity) > Number(l.required_qty) + 0.0005) e[`${k}q`] = `Max ${l.required_qty} (indent quantity)`;
+        if (!(num(it.rate) > 0)) e[`${k}r`] = 'Enter the rate';
+        if (num(it.disc_percent) > 100) e[`${k}d`] = 'Max 100';
+        if (num(it.gst_percent) > 100) e[`${k}g`] = 'Max 100';
+      });
+      const dd = b.terms.delivery_days;
+      if (dd && !/^\d{1,3}$/.test(String(dd))) e[`${b.key}dd`] = 'Whole days (0 - 365)';
+    });
+    setErrors(e);
+    if (Object.keys(e).length) { setErr('Correct the highlighted fields'); return; }
+    setSaving(true); setErr('');
+    const done = [];
+    let last = null;
+    for (const b of filled) {
+      const tm = b.terms;
+      const body = { indent_id: f.indent_id, vendor_id: b.vendor_id, quotation_date: qdate, ...tm, delivery_days: tm.delivery_days === '' ? undefined : tm.delivery_days,
+        lines: indent.lines.filter((l) => b.items[l.id]?.on).map((l) => {
+          const it = b.items[l.id];
+          return { indent_detail_id: l.id, quantity: it.quantity, rate: it.rate, disc_percent: it.disc_percent || 0, gst_percent: it.gst_percent || 0, remark: it.remark };
+        }) };
+      try { last = (await api.post('/purchase/quotations', body)).data.data; done.push(b.vendor_id); }
+      catch (x) {
+        // vendors already saved are taken out of the form, so pressing Save again never makes a duplicate
+        if (done.length) setBlocks((bs) => { const rest = bs.filter((y) => !done.includes(y.vendor_id)); return rest.length ? rest : [newBlock(indent)]; });
+        setErr(`${done.length ? `${done.length} quotation(s) already saved. ` : ''}${vById(b.vendor_id)?.vendor_name || 'Vendor'}: ${errMsg(x)}`);
+        setSaving(false);
+        return;
+      }
+    }
+    setSaving(false);
+    onSaved && onSaved({ ...last, count: filled.length });
+  };
+
   const save = async () => {
+    if (!id) return saveNew();
     const e = {};
     if (!f.indent_id) e.indent = 'Select the indent';
     if (!f.vendor_id) e.vendor = 'Select the vendor';
@@ -115,7 +200,7 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
     const body = { ...f, delivery_days: f.delivery_days === '' ? undefined : f.delivery_days,
       lines: on.map((l) => ({ indent_detail_id: l.indent_detail_id, quantity: l.quantity, rate: l.rate, disc_percent: l.disc_percent || 0, gst_percent: l.gst_percent || 0, remark: l.remark })) };
     try {
-      const r = id ? await api.put(`/purchase/quotations/${id}`, body) : await api.post('/purchase/quotations', body);
+      const r = await api.put(`/purchase/quotations/${id}`, body);
       setSaving(false);
       onSaved && onSaved(r.data.data);
     } catch (x) { setErr(errMsg(x)); setSaving(false); }
@@ -126,7 +211,7 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
       title={resend ? `Edit & resend ${orig.quotation_no}` : id ? 'Edit Quotation' : 'Add Vendor Quotation'}
       subtitle={indent ? `${indent.indent_no} · ${indent.department}${resend ? ` · will be revision ${orig.revision + 1}` : ''}` : 'Rates offered by a vendor for an indent'}
       footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} disabled={!indent} icon={resend ? 'send' : 'check'}
-        label={resend ? 'Update & send again' : id ? 'Save Quotation' : 'Add Quotation'} />}>
+        label={resend ? 'Update & send again' : id ? 'Save Quotation' : filled.length > 1 ? `Add ${filled.length} Quotations` : 'Add Quotation'} />}>
       <View>
         {resend && (
           <View style={{ backgroundColor: COLORS.dangerBg, borderRadius: 10, borderWidth: 1, borderColor: COLORS.primary100, padding: 12, marginBottom: 12 }}>
@@ -142,72 +227,174 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
           ? <SelectField label="Indent *" value={f.indent_id} options={indents} onChange={pickIndent} error={errors.indent} />
           : null}
         {!indentId && !id && !indents.length && <InfoBox text="No approved indent is waiting for purchase. Approve an indent first." />}
-        <FormRow>
-          <SelectField label="Vendor *" value={f.vendor_id} options={vendorOpts} onChange={pickVendor} error={errors.vendor} />
-          <DateField label="Quotation date *" value={f.quotation_date} onChangeText={set('quotation_date')} />
-        </FormRow>
-        {!!vendor && <Text style={{ color: COLORS.grey, fontSize: 12.5, marginTop: -2, marginBottom: 10 }}>{[vendor.contact_person, vendor.mobile, vendor.email, vendor.address || vendor.city].filter(Boolean).join('  ·  ')}</Text>}
-        {!!vendor && !vendor.email && (
-          <InfoBox text={`${vendor.vendor_name} has no e-mail address in Vendor Master. When this quotation is approved the award e-mail cannot be sent; add the e-mail in Vendor Master first.`} />
-        )}
-        {!!vendor && mapped && indentMats.length > 0 && (
-          <Text style={{ color: COLORS.textSoft, fontSize: 12.5, fontWeight: '600', marginBottom: 10 }}>
-            {`Supplies ${supplies(vendor)} of ${indentMats.length} items of this indent (Vendor Master)`}
-          </Text>
-        )}
-        <FormRow>
-          <FormField label="Vendor quotation ref no" value={f.vendor_ref_no || ''} onChangeText={set('vendor_ref_no')} maxLength={50} />
-          <DateField label="Valid until" value={f.valid_until} onChangeText={set('valid_until')} min={f.quotation_date} />
-        </FormRow>
-        <FormRow>
-          <FormField label="Delivery days" digits value={f.delivery_days || ''} onChangeText={set('delivery_days')} hint="Days from the PO date" maxLength={3} error={errors.delivery_days} />
-          <FormField label="Delivery period (text)" value={f.delivery_period || ''} onChangeText={set('delivery_period')} hint="e.g. 7 days from PO" maxLength={100} />
-          <FormField label="Payment terms" value={f.payment_terms || ''} onChangeText={set('payment_terms')} hint="e.g. 30 days credit" maxLength={100} />
-        </FormRow>
 
-        {!!indent && (
+        {!id && !!indent && (
           <>
-            <Label style={{ marginTop: 6 }}>QUOTED ITEMS</Label>
-            {lines.map((l, i) => {
-              const off = notSupplied(l);
+            <FormRow>
+              <DateField label="Quotation date *" value={qdate} onChangeText={setQdate} />
+              <View />
+            </FormRow>
+            <Label style={{ marginTop: 6 }}>VENDORS & RATES</Label>
+            <Text style={{ color: COLORS.grey, fontSize: 12.5, fontWeight: '600', marginBottom: 8 }}>
+              Choose a vendor and enter his rate for each item. Use "Add vendor" to get rates for the same items from another vendor. Each vendor is saved as his own quotation.
+            </Text>
+
+            {blocks.map((b, bi) => {
+              const v = vById(b.vendor_id) || {};
+              const vm = !!b.vendor_id && (v.material_ids || []).length > 0;
+              const pr = indent.lines.map((l) => (b.items[l.id]?.on ? itemPrice(b.items[l.id]) : null)).filter(Boolean);
+              const tt = totals(pr, num(b.terms.additional_charges));
               return (
-                <LineCard key={l.indent_detail_id} index={i} title={l.name} dim={!l.on || off}
-                  subtitle={`Indent needs ${qtyText(l.required, l.unit)}${l.spec ? ` · ${l.spec}` : ''}${off ? ' · not in this vendor\'s material list' : ''}`}>
-                  <Pressable onPress={() => setLine(i, 'on')(!l.on)} style={{ flexDirection: 'row', alignItems: 'center', marginTop: -4, marginBottom: 8 }} accessibilityRole="checkbox" accessibilityState={{ checked: l.on }}>
-                    <MCI name={l.on ? 'checkbox-marked' : 'checkbox-blank-outline'} size={21} color={l.on ? COLORS.primary : COLORS.grey} />
-                    <Text style={{ marginLeft: 8, fontWeight: '700', color: COLORS.textSoft }}>Vendor quoted for this item</Text>
-                  </Pressable>
-                  {l.on && (
+                <View key={b.key} style={{ borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 14, padding: 12, marginBottom: 10, backgroundColor: '#fff' }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'flex-start' }}>
+                    <View style={{ flex: 1 }}>
+                      <SelectField label={`Vendor ${bi + 1}${bi === 0 ? ' *' : ''}`} value={b.vendor_id} options={vendorOptsForBlock(b)} onChange={(vid) => pickBlockVendor(b.key, vid)} />
+                    </View>
+                    {(blocks.length > 1 || !!b.vendor_id) && (
+                      <Pressable onPress={() => removeBlock(b.key)} hitSlop={8} style={{ marginLeft: 10, marginTop: 16 }} accessibilityLabel="Remove this vendor">
+                        <MCI name="close-circle-outline" size={22} color={COLORS.danger} />
+                      </Pressable>
+                    )}
+                  </View>
+
+                  {!!b.vendor_id && (
                     <>
+                      <Text style={{ color: COLORS.grey, fontSize: 12.5, marginTop: -2, marginBottom: 8 }}>{[v.contact_person, v.mobile, v.email].filter(Boolean).join('  ·  ')}</Text>
+                      {!v.email && <InfoBox text={`${v.vendor_name} has no e-mail address in Vendor Master. The award e-mail cannot be sent until it is added.`} />}
+
+                      {indent.lines.map((l, i) => {
+                        const it = b.items[l.id] || newItem(l);
+                        const k = `${b.key}-${l.id}`;
+                        const off = vm && !!l.material_id && !(v.material_ids || []).includes(l.material_id);
+                        const p = it.on ? itemPrice(it) : null;
+                        return (
+                          <LineCard key={l.id} index={i} title={l.material_description} dim={!it.on || off}
+                            subtitle={`Indent needs ${qtyText(l.required_qty, l.material_units)}${l.specification ? ` · ${l.specification}` : ''}${off ? ' · not in this vendor\'s material list' : ''}`}>
+                            <Pressable onPress={() => setItem(b.key, l.id, { on: !it.on })} style={{ flexDirection: 'row', alignItems: 'center', marginTop: -4, marginBottom: 8 }}
+                              accessibilityRole="checkbox" accessibilityState={{ checked: it.on }}>
+                              <MCI name={it.on ? 'checkbox-marked' : 'checkbox-blank-outline'} size={21} color={it.on ? COLORS.primary : COLORS.grey} />
+                              <Text style={{ marginLeft: 8, fontWeight: '700', color: COLORS.textSoft }}>Vendor quoted for this item</Text>
+                            </Pressable>
+                            {it.on && (
+                              <>
+                                <FormRow>
+                                  <FormField label={`Quantity (${l.material_units || ''}) *`} numeric value={it.quantity} onChangeText={(x) => setItem(b.key, l.id, { quantity: x })} error={errors[`${k}q`]} />
+                                  <FormField label="Rate per unit (₹) *" numeric value={it.rate} onChangeText={(x) => setItem(b.key, l.id, { rate: x })} error={errors[`${k}r`]} />
+                                  <FormField label="Discount %" numeric value={it.disc_percent} onChangeText={(x) => setItem(b.key, l.id, { disc_percent: x })} error={errors[`${k}d`]} />
+                                  <FormField label="GST %" numeric value={it.gst_percent} onChangeText={(x) => setItem(b.key, l.id, { gst_percent: x })} error={errors[`${k}g`]} />
+                                </FormRow>
+                                <Text style={{ textAlign: 'right', fontWeight: '800', color: COLORS.text, marginTop: -4, marginBottom: 6 }}>Line total {money(p?.total)}</Text>
+                              </>
+                            )}
+                          </LineCard>
+                        );
+                      })}
+                      <ErrorBox text={errors[`${b.key}x`]} />
+
                       <FormRow>
-                        <FormField label={`Quantity (${l.unit || ''}) *`} numeric value={l.quantity} onChangeText={setLine(i, 'quantity')} error={errors[`q${i}`]} />
-                        <FormField label="Rate per unit (₹) *" numeric value={l.rate} onChangeText={setLine(i, 'rate')} error={errors[`r${i}`]} />
-                        <FormField label="Discount %" numeric value={l.disc_percent} onChangeText={setLine(i, 'disc_percent')} error={errors[`d${i}`]} />
-                        <FormField label="GST %" numeric value={l.gst_percent} onChangeText={setLine(i, 'gst_percent')} error={errors[`g${i}`]} />
+                        <FormField label="Vendor quotation ref no" value={b.terms.vendor_ref_no} onChangeText={setBTerm(b.key, 'vendor_ref_no')} maxLength={50} />
+                        <DateField label="Valid until" value={b.terms.valid_until} onChangeText={setBTerm(b.key, 'valid_until')} min={qdate} />
                       </FormRow>
-                      <Text style={{ textAlign: 'right', fontWeight: '800', color: COLORS.text, marginTop: -4, marginBottom: 8 }}>
-                        Line total {money(priced[i]?.total)}
-                      </Text>
+                      <FormRow>
+                        <FormField label="Delivery days" digits value={b.terms.delivery_days} onChangeText={setBTerm(b.key, 'delivery_days')} hint="Days from the PO date" maxLength={3} error={errors[`${b.key}dd`]} />
+                        <FormField label="Delivery period (text)" value={b.terms.delivery_period} onChangeText={setBTerm(b.key, 'delivery_period')} hint="e.g. 7 days from PO" maxLength={100} />
+                        <FormField label="Payment terms" value={b.terms.payment_terms} onChangeText={setBTerm(b.key, 'payment_terms')} hint="e.g. 30 days credit" maxLength={100} />
+                      </FormRow>
+                      <FormRow>
+                        <FormField label="Other charges (₹)" numeric value={b.terms.additional_charges} onChangeText={setBTerm(b.key, 'additional_charges')} hint="Loading, packing, transport ..." />
+                        <FormField label="Charges note" value={b.terms.charges_note} onChangeText={setBTerm(b.key, 'charges_note')} maxLength={150} />
+                      </FormRow>
+                      <FormField label="Remarks" value={b.terms.remarks} onChangeText={setBTerm(b.key, 'remarks')} maxLength={255} />
+                      <TotalsBox rows={[
+                        { label: 'Taxable value', value: tt.sub }, { label: 'GST', value: tt.gst },
+                        num(b.terms.additional_charges) > 0 && { label: 'Other charges', value: num(b.terms.additional_charges) },
+                        { label: `${v.vendor_name} total`, value: tt.total, grand: true },
+                      ]} />
                     </>
                   )}
-                </LineCard>
+                </View>
               );
             })}
+
+            {blocks.length < vendorList.length && !!blocks[blocks.length - 1]?.vendor_id && (
+              <Pressable onPress={addBlock} style={{ flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, borderWidth: 1, borderStyle: 'dashed', borderColor: '#C4B5FD', marginTop: 2 }}>
+                <MCI name="plus" size={16} color="#6D28D9" /><Text style={{ marginLeft: 4, fontWeight: '800', fontSize: 12.5, color: '#6D28D9' }}>Add vendor</Text>
+              </Pressable>
+            )}
             <ErrorBox text={errors.lines} />
-            <FormRow>
-              <FormField label="Other charges (₹)" numeric value={f.additional_charges || ''} onChangeText={set('additional_charges')} hint="Loading, packing, transport ..." />
-              <FormField label="Charges note" value={f.charges_note || ''} onChangeText={set('charges_note')} maxLength={150} />
-            </FormRow>
-            <TotalsBox rows={[
-              { label: 'Taxable value', value: t.sub },
-              { label: 'GST', value: t.gst },
-              num(f.additional_charges) > 0 && { label: 'Other charges', value: num(f.additional_charges) },
-              resend && { label: `Rejected total (rev ${orig.revision})`, value: orig.total_amount, color: COLORS.grey },
-              { label: 'Quotation total', value: t.total, grand: true },
-            ]} />
           </>
         )}
-        <FormField label="Remarks" value={f.remarks || ''} onChangeText={set('remarks')} maxLength={255} />
+
+        {!!id && (
+          <>
+            <FormRow>
+              <SelectField label="Vendor *" value={f.vendor_id} options={vendorOpts} onChange={pickVendor} error={errors.vendor} />
+              <DateField label="Quotation date *" value={f.quotation_date} onChangeText={set('quotation_date')} />
+            </FormRow>
+            {!!vendor && <Text style={{ color: COLORS.grey, fontSize: 12.5, marginTop: -2, marginBottom: 10 }}>{[vendor.contact_person, vendor.mobile, vendor.email, vendor.address || vendor.city].filter(Boolean).join('  ·  ')}</Text>}
+            {!!vendor && !vendor.email && (
+              <InfoBox text={`${vendor.vendor_name} has no e-mail address in Vendor Master. When this quotation is approved the award e-mail cannot be sent; add the e-mail in Vendor Master first.`} />
+            )}
+            {!!vendor && mapped && indentMats.length > 0 && (
+              <Text style={{ color: COLORS.textSoft, fontSize: 12.5, fontWeight: '600', marginBottom: 10 }}>
+                {`Supplies ${supplies(vendor)} of ${indentMats.length} items of this indent (Vendor Master)`}
+              </Text>
+            )}
+            <FormRow>
+              <FormField label="Vendor quotation ref no" value={f.vendor_ref_no || ''} onChangeText={set('vendor_ref_no')} maxLength={50} />
+              <DateField label="Valid until" value={f.valid_until} onChangeText={set('valid_until')} min={f.quotation_date} />
+            </FormRow>
+            <FormRow>
+              <FormField label="Delivery days" digits value={f.delivery_days || ''} onChangeText={set('delivery_days')} hint="Days from the PO date" maxLength={3} error={errors.delivery_days} />
+              <FormField label="Delivery period (text)" value={f.delivery_period || ''} onChangeText={set('delivery_period')} hint="e.g. 7 days from PO" maxLength={100} />
+              <FormField label="Payment terms" value={f.payment_terms || ''} onChangeText={set('payment_terms')} hint="e.g. 30 days credit" maxLength={100} />
+            </FormRow>
+
+            {!!indent && (
+              <>
+                <Label style={{ marginTop: 6 }}>QUOTED ITEMS</Label>
+                {lines.map((l, i) => {
+                  const off = notSupplied(l);
+                  return (
+                    <LineCard key={l.indent_detail_id} index={i} title={l.name} dim={!l.on || off}
+                      subtitle={`Indent needs ${qtyText(l.required, l.unit)}${l.spec ? ` · ${l.spec}` : ''}${off ? ' · not in this vendor\'s material list' : ''}`}>
+                      <Pressable onPress={() => setLine(i, 'on')(!l.on)} style={{ flexDirection: 'row', alignItems: 'center', marginTop: -4, marginBottom: 8 }} accessibilityRole="checkbox" accessibilityState={{ checked: l.on }}>
+                        <MCI name={l.on ? 'checkbox-marked' : 'checkbox-blank-outline'} size={21} color={l.on ? COLORS.primary : COLORS.grey} />
+                        <Text style={{ marginLeft: 8, fontWeight: '700', color: COLORS.textSoft }}>Vendor quoted for this item</Text>
+                      </Pressable>
+                      {l.on && (
+                        <>
+                          <FormRow>
+                            <FormField label={`Quantity (${l.unit || ''}) *`} numeric value={l.quantity} onChangeText={setLine(i, 'quantity')} error={errors[`q${i}`]} />
+                            <FormField label="Rate per unit (₹) *" numeric value={l.rate} onChangeText={setLine(i, 'rate')} error={errors[`r${i}`]} />
+                            <FormField label="Discount %" numeric value={l.disc_percent} onChangeText={setLine(i, 'disc_percent')} error={errors[`d${i}`]} />
+                            <FormField label="GST %" numeric value={l.gst_percent} onChangeText={setLine(i, 'gst_percent')} error={errors[`g${i}`]} />
+                          </FormRow>
+                          <Text style={{ textAlign: 'right', fontWeight: '800', color: COLORS.text, marginTop: -4, marginBottom: 8 }}>
+                            Line total {money(priced[i]?.total)}
+                          </Text>
+                        </>
+                      )}
+                    </LineCard>
+                  );
+                })}
+                <ErrorBox text={errors.lines} />
+                <FormRow>
+                  <FormField label="Other charges (₹)" numeric value={f.additional_charges || ''} onChangeText={set('additional_charges')} hint="Loading, packing, transport ..." />
+                  <FormField label="Charges note" value={f.charges_note || ''} onChangeText={set('charges_note')} maxLength={150} />
+                </FormRow>
+                <TotalsBox rows={[
+                  { label: 'Taxable value', value: t.sub },
+                  { label: 'GST', value: t.gst },
+                  num(f.additional_charges) > 0 && { label: 'Other charges', value: num(f.additional_charges) },
+                  resend && { label: `Rejected total (rev ${orig.revision})`, value: orig.total_amount, color: COLORS.grey },
+                  { label: 'Quotation total', value: t.total, grand: true },
+                ]} />
+              </>
+            )}
+            <FormField label="Remarks" value={f.remarks || ''} onChangeText={set('remarks')} maxLength={255} />
+          </>
+        )}
         <ErrorBox text={err} />
       </View>
     </ModalShell>

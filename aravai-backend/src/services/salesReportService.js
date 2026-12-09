@@ -424,4 +424,70 @@ async function stockFlow(q = {}) {
   return { from, to, product_id: productId, rows, months: monthRows, totals, products };
 }
 
-module.exports = { lookups, summary, report, receivable, returnsIn, dashboard, stockFlow };
+
+/* ---------- Orders & Dispatch: one row per customer + order date ----------
+ * received   = sales orders taken on that date (not rejected / cancelled)
+ * dispatched = those orders already fully dispatched (every ordered packet has gone out), or short-closed
+ * pending    = received - dispatched   (dispatch status is as of today)
+ * Every order comes with its items (product + pack: ordered / dispatched) and its dispatch notes, so the screen can open the details. */
+const dayText = (d) => (d instanceof Date
+  ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  : String(d).slice(0, 10));
+
+async function orderDispatch(q = {}) {
+  const { from, to } = period(q);
+  const cid = v.clean(q.customer_id) ? v.toId(q.customer_id, 'customer') : null;
+  const [heads] = await pool.query(
+    `SELECT o.id, o.order_no, o.order_date, o.status, o.customer_id, c.customer_name
+       FROM sales_orders o JOIN customers c ON c.id = o.customer_id
+      WHERE o.status NOT IN ('REJECTED','CANCELLED') AND o.order_date BETWEEN ? AND ? ${cid ? 'AND o.customer_id = ?' : ''}
+      ORDER BY o.order_date, c.customer_name, o.id`, cid ? [from, to, cid] : [from, to]);
+  const ids = heads.map((h) => h.id);
+  const [items] = ids.length ? await pool.query(
+    `SELECT d.id, d.order_id, p.product_name, r.packing_size_label, d.quantity AS ordered, COALESCE(x.dispatched, 0) AS dispatched
+       FROM sales_order_details d
+       JOIN product_master p ON p.id = d.product_id
+       JOIN product_packing_rates r ON r.id = d.packing_rate_id
+       LEFT JOIN (SELECT idt.order_detail_id, SUM(dd.quantity) AS dispatched
+                    FROM sales_dispatch_details dd
+                    JOIN sales_dispatches ds ON ds.id = dd.dispatch_id AND ds.status <> 'CANCELLED'
+                    JOIN sales_invoice_details idt ON idt.id = dd.invoice_detail_id
+                   GROUP BY idt.order_detail_id) x ON x.order_detail_id = d.id
+      WHERE d.order_id IN (?) ORDER BY d.id`, [ids]) : [[]];
+  const [notes] = ids.length ? await pool.query(
+    `SELECT i.order_id, ds.dispatch_no, ds.dispatch_date, ds.status, ds.vehicle_no, ds.total_qty
+       FROM sales_dispatches ds JOIN sales_invoices i ON i.id = ds.invoice_id
+      WHERE i.order_id IN (?) AND ds.status <> 'CANCELLED' ORDER BY ds.id`, [ids]) : [[]];
+
+  const orders = heads.map((h) => {
+    const its = items.filter((x) => x.order_id === h.id).map((x) => ({
+      product: `${x.product_name} ${x.packing_size_label || ''}`.trim(), ordered: Number(x.ordered), dispatched: Number(x.dispatched),
+      pending: h.status === 'CLOSED' ? 0 : Math.max(Number(x.ordered) - Number(x.dispatched), 0) }));
+    const ordered = its.reduce((t, i) => t + i.ordered, 0);
+    const sent = its.reduce((t, i) => t + i.dispatched, 0);
+    return {
+      id: h.id, order_no: h.order_no, order_date: dayText(h.order_date), status: h.status, customer_id: h.customer_id, customer_name: h.customer_name,
+      fully: h.status === 'CLOSED' || sent >= ordered - 0.0005, items: its,
+      dispatches: notes.filter((n) => n.order_id === h.id).map((n) => ({ dispatch_no: n.dispatch_no, date: dayText(n.dispatch_date), status: n.status, vehicle_no: n.vehicle_no, qty: Number(n.total_qty) })),
+    };
+  });
+
+  const groups = new Map();
+  for (const o of orders) {
+    const key = `${o.order_date}|${o.customer_id}`;
+    if (!groups.has(key)) groups.set(key, { date: o.order_date, customer_id: o.customer_id, customer_name: o.customer_name, received: 0, dispatched: 0, order_ids: [] });
+    const g = groups.get(key);
+    g.received += 1;
+    if (o.fully) g.dispatched += 1;
+    g.order_ids.push(o.id);
+  }
+  const rows = [...groups.values()].map((g) => ({ ...g, pending: g.received - g.dispatched }));
+  const total = (k) => rows.reduce((t, r) => t + r[k], 0);
+  const [customers] = await pool.query('SELECT id, customer_name FROM customers WHERE is_active = 1 ORDER BY customer_name');
+  return {
+    from, to, customers, rows, orders, generated_at: new Date().toISOString(),
+    totals: { received: total('received'), dispatched: total('dispatched'), pending: total('pending') },
+  };
+}
+
+module.exports = { lookups, summary, report, receivable, returnsIn, dashboard, stockFlow, orderDispatch };

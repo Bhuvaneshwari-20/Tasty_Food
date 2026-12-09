@@ -109,6 +109,11 @@ export default function AwardComparison({ cmp, canAward, onAward, onAction, can,
                 <EmailChip doc={q} />
               </View>
               <Text style={s.qTotal}>{money(q.net_total)}</Text>
+              {rows.map((r) => { const o = offerOf(r, q.id); return o ? (
+  <View key={r.indent_detail_id} style={s.qLine}>
+    <Text style={s.qItem} numberOfLines={1}>{r.item}</Text>
+    <Text style={s.qAmt}>{`${money(o.net_rate)}/unit · ${money(o.line_total)}`}</Text>
+  </View>) : null; })}
               <Text style={s.sub}>{`Quoted ${q.items_quoted} of ${lineCount}${q.complete ? ' (all items)' : ''} · best price on ${q.best_count} item${q.best_count === 1 ? '' : 's'}`}</Text>
               <Text style={[s.sub, { marginTop: 2 }]}>{[q.quotation_no, q.valid_until && `valid till ${q.valid_until}`, q.delivery_days != null ? `${q.delivery_days} days` : q.delivery_period, q.payment_terms].filter(Boolean).join(' · ')}</Text>
               {q.status === 'REJECTED' && !!q.approval_remarks && <Text style={[s.sub, { color: COLORS.danger, marginTop: 4 }]} numberOfLines={2}>{q.approval_remarks}</Text>}
@@ -185,4 +190,7 @@ const s = StyleSheet.create({
   figValue: { fontFamily: FONT.display, fontSize: 17, fontWeight: '800', color: COLORS.text, marginTop: 3, fontVariant: ['tabular-nums'] },
   award: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', height: 44, borderRadius: 10, paddingHorizontal: 18, backgroundColor: COLORS.green, marginTop: 8, marginLeft: 4 },
   awardText: { color: COLORS.surface, fontWeight: '800', marginLeft: 8, fontSize: 14 },
+    qLine: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 },
+  qItem: { fontSize: 12.5, fontWeight: '600', color: COLORS.textSoft, flex: 1, marginRight: 8 },
+  qAmt: { fontSize: 12.5, fontWeight: '700', color: COLORS.text, fontVariant: ['tabular-nums'] },
 });

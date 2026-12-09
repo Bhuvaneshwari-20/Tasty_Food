@@ -3,6 +3,7 @@ import { View, Pressable } from 'react-native';
 import { Text } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import api, { errMsg } from '../../api';
+import { useAuth } from '../../AuthContext';
 import ModalShell from '../ModalShell';
 import FormField from '../FormField';
 import FormRow from '../FormRow';
@@ -11,21 +12,27 @@ import DateField from '../DateField';
 import useOptions from '../../hooks/useOptions';
 import { ErrorBox, ModalFooter, Label, InfoBox, todayStr } from '../FormBits';
 import { LineCard, TotalsBox, Segmented } from './FormParts';
-import { usePurchaseLookups, priceLine, totals, num, qtyText, addDays, PO_TERMS } from '../../purchase';
+import AwardComparison from './AwardComparison';
+import { usePurchaseLookups, priceLine, totals, num, qtyText, addDays, PO_TERMS, LONG } from '../../purchase';
 import { COLORS, money } from '../../theme';
 
 const SOURCES = [{ value: 'QUOTATION', label: 'From quotation', icon: 'file-document-multiple-outline' }, { value: 'DIRECT', label: 'Direct from indent', icon: 'flash-outline' }];
+const pendingIn = (c) => !!c && c.quotations.some((q) => q.status === 'SUBMITTED'); // vendors still waiting for the approval
 
-// Purchase Order: from an approved (selected) quotation, or directly from an approved indent without a quotation.
+// Purchase Order: from the quotation of the indent (its vendors are compared here and the best one approved),
+// or directly from an approved indent without a quotation.
 // The order quantity of an item cannot be more than what is still pending on the indent.
 export default function PurchaseOrderFormModal({ visible, indentId, quotationId, id, onDismiss, onSaved }) {
+  const { can } = useAuth();
   const { data: lk } = usePurchaseLookups(visible);
   const indents = useOptions('/purchase/indents', { open: 'true' }, (i) => ({ value: i.id, label: `${i.indent_no} · ${i.department} · ${i.items_text || ''}`.slice(0, 90) }), visible && !indentId && !id);
   const [f, setF] = useState({});
   const [indent, setIndent] = useState(null);
-  const [quotes, setQuotes] = useState([]); // approved quotations of the indent
+  const [quotes, setQuotes] = useState([]); // approved (selected) vendors of the indent's quotation
+  const [cmp, setCmp] = useState(null); // vendor comparison of the indent
+  const [awarding, setAwarding] = useState(false);
   const [lines, setLines] = useState([]);
-  const [quote, setQuote] = useState(null); // the selected quotation (delivery days, award)
+  const [quote, setQuote] = useState(null); // the selected vendor quotation (delivery days, award)
   const [terms, setTerms] = useState([]); // ticked preset terms (PO_TERMS)
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
@@ -43,27 +50,30 @@ export default function PurchaseOrderFormModal({ visible, indentId, quotationId,
     return ind.lines
       .filter((l) => !quotation || qMap.has(l.id))
       .map((l) => {
-        const ql = qMap.get(l.id);
+        const ql2 = qMap.get(l.id);
         const pl = pMap.get(l.id);
         const pending = Math.round((l.pending_qty + (pl ? pl.ordered_qty : 0)) * 1000) / 1000; // editing: this PO's own quantity is free again
-        const def = pl ? pl.ordered_qty : Math.min(pending, ql ? ql.quantity : pending);
+        const def = pl ? pl.ordered_qty : Math.min(pending, ql2 ? ql2.quantity : pending);
         return { indent_detail_id: l.id, name: l.material_description, unit: l.material_units, spec: l.specification, pending,
           on: po ? !!pl : pending > 0, ordered_qty: def > 0 ? String(def) : '',
-          rate: pl ? String(pl.rate) : ql ? String(ql.rate) : '', disc_percent: pl ? String(pl.discount_percent || '') : ql ? String(ql.disc_percent || '') : '',
-          gst_percent: pl ? String(pl.gst_percent || '') : ql ? String(ql.gst_percent || '') : '' };
+          rate: pl ? String(pl.rate) : ql2 ? String(ql2.rate) : '', disc_percent: pl ? String(pl.discount_percent || '') : ql2 ? String(ql2.disc_percent || '') : '',
+          gst_percent: pl ? String(pl.gst_percent || '') : ql2 ? String(ql2.gst_percent || '') : '' };
       })
       .filter((l) => po || l.pending > 0);
   };
 
   const loadIndent = async (iid, source) => {
-    setIndent(null); setQuotes([]); setLines([]);
+    setIndent(null); setQuotes([]); setLines([]); setCmp(null);
     if (!iid) return null;
     const ind = (await api.get(`/purchase/indents/${iid}`)).data.data;
     setIndent(ind);
     const qs = (await api.get('/purchase/quotations', { params: { indent_id: iid, status: 'APPROVED', limit: 50 } })).data.data.items;
     setQuotes(qs);
+    let c = null;
+    try { c = (await api.get(`/purchase/indents/${iid}/comparison`)).data.data; } catch (e) { c = null; }
+    setCmp(c);
     if (source === 'DIRECT') setLines(build(ind));
-    return { ind, qs };
+    return { ind, qs, c };
   };
 
   const pickQuotation = async (qid, ind = indent) => {
@@ -80,9 +90,22 @@ export default function PurchaseOrderFormModal({ visible, indentId, quotationId,
   };
   const toggleTerm = (t) => setTerms((cur) => (cur.includes(t) ? cur.filter((x) => x !== t) : [...cur, t]));
 
+  // approve the best vendor(s) of the quotation right here, then order from the selected vendor
+  const awardNow = async (awards) => {
+    if (!indent) return;
+    setAwarding(true); setErr('');
+    try {
+      await api.post(`/purchase/indents/${indent.id}/award`, { awards }, LONG);
+      setF((p) => ({ ...p, quotation_id: null }));
+      const r = await loadIndent(indent.id, 'QUOTATION');
+      if (r && r.qs.length === 1) await pickQuotation(r.qs[0].id, r.ind);
+    } catch (x) { setErr(errMsg(x)); }
+    setAwarding(false);
+  };
+
   useEffect(() => {
     if (!visible) return;
-    setErrors({}); setErr(''); setSaving(false); setIndent(null); setQuotes([]); setLines([]); setQuote(null);
+    setErrors({}); setErr(''); setSaving(false); setIndent(null); setQuotes([]); setCmp(null); setLines([]); setQuote(null);
     setTerms(id ? [] : [PO_TERMS[2]]); // new PO: "quote the PO number" is ticked by default
     (async () => {
       try {
@@ -110,7 +133,8 @@ export default function PurchaseOrderFormModal({ visible, indentId, quotationId,
         if (indentId) {
           const r = await loadIndent(indentId, source);
           if (quotationId && r) await pickQuotation(quotationId, r.ind);
-          else if (r && r.qs.length) { setF((p) => ({ ...p, source: 'QUOTATION' })); setLines([]); } // a selected quotation exists: start from it
+          else if (r && r.qs.length === 1 && !pendingIn(r.c)) { setF((p) => ({ ...p, source: 'QUOTATION' })); await pickQuotation(r.qs[0].id, r.ind); }
+          else if (r && (r.qs.length || pendingIn(r.c))) { setF((p) => ({ ...p, source: 'QUOTATION' })); setLines([]); } // the indent has a quotation: start from it
         }
       } catch (x) { setErr(errMsg(x)); }
     })();
@@ -124,14 +148,17 @@ export default function PurchaseOrderFormModal({ visible, indentId, quotationId,
     setF((p) => ({ ...p, indent_id: iid, quotation_id: null }));
     try {
       const r = await loadIndent(iid, f.source);
-      if (r && f.source === 'QUOTATION' && !r.qs.length) changeSource('DIRECT');
+      if (r && f.source === 'QUOTATION' && !r.qs.length && !pendingIn(r.c)) changeSource('DIRECT');
+      else if (r && f.source === 'QUOTATION' && r.qs.length === 1 && !pendingIn(r.c)) await pickQuotation(r.qs[0].id, r.ind);
     } catch (x) { setErr(errMsg(x)); }
   };
 
   const vendorOpts = useMemo(() => (lk?.vendors || []).map((v) => ({ value: v.id, label: `${v.vendor_name}${v.city ? ` · ${v.city}` : ''}` })), [lk]);
-  const quoteOpts = quotes.map((q) => ({ value: q.id, label: `${q.quotation_no} · ${q.vendor_name} · ${money(q.total_amount)}` }));
+  const quoteOpts = quotes.map((q) => ({ value: q.id, label: `${q.vendor_name} · ${money(q.total_amount)} · ${q.group_no || q.quotation_no}` }));
   const fromQuote = f.source === 'QUOTATION';
   const vendorName = fromQuote ? (quotes.find((q) => q.id === f.quotation_id)?.vendor_name || (lk?.vendors || []).find((v) => v.id === f.vendor_id)?.vendor_name) : null;
+  const groupNo = cmp?.quotations?.find((q) => q.group_no)?.group_no;
+  const showCompare = fromQuote && !!indent && !id && pendingIn(cmp);
 
   const priced = lines.map((l) => (l.on ? priceLine(num(l.ordered_qty), num(l.rate), num(l.disc_percent), num(l.gst_percent)) : null));
   const t = totals(priced.filter(Boolean), num(f.freight_amount), num(f.additional_charges));
@@ -139,7 +166,7 @@ export default function PurchaseOrderFormModal({ visible, indentId, quotationId,
   const save = async () => {
     const e = {};
     if (!f.indent_id) e.indent = 'Select the indent';
-    if (fromQuote && !f.quotation_id) e.quotation = 'Select the quotation';
+    if (fromQuote && !f.quotation_id) e.quotation = showCompare ? 'Approve the best vendor first' : 'Select the vendor';
     if (!fromQuote && !f.vendor_id) e.vendor = 'Select the vendor';
     const on = lines.filter((l) => l.on);
     if (!on.length) e.lines = 'Tick at least one item to order';
@@ -153,7 +180,7 @@ export default function PurchaseOrderFormModal({ visible, indentId, quotationId,
     if (f.delivery_date && f.po_date && f.delivery_date < f.po_date) e.delivery_date = 'Before the PO date';
     if (num(f.advance_amount) > t.total) e.advance = 'More than the PO total';
     setErrors(e);
-    if (Object.keys(e).length) return;
+    if (Object.keys(e).length) { if (e.quotation) setErr(e.quotation); return; }
     setSaving(true); setErr('');
     const body = {
       indent_id: f.indent_id, quotation_id: fromQuote ? f.quotation_id : undefined, vendor_id: fromQuote ? undefined : f.vendor_id,
@@ -170,18 +197,32 @@ export default function PurchaseOrderFormModal({ visible, indentId, quotationId,
   };
 
   return (
-    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="cart-outline" maxWidth={800}
+    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving || awarding} icon="cart-outline" maxWidth={showCompare ? 980 : 800}
       title={id ? 'Edit Purchase Order' : 'New Purchase Order'} subtitle={indent ? `${indent.indent_no} · ${indent.department}` : 'Order items from a vendor'}
-      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} disabled={!indent} label={id ? 'Save & Send for Approval' : 'Create PO'} />}>
+      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} disabled={!indent || awarding} label={id ? 'Save & Send for Approval' : 'Create PO'} />}>
       <View>
         <Label>PO SOURCE</Label>
         <Segmented options={SOURCES} value={f.source} onChange={changeSource} disabled={!!id || !!quotationId} />
         {!indentId && !id && <SelectField label="Indent *" value={f.indent_id} options={indents} onChange={pickIndent} error={errors.indent} />}
         {!indentId && !id && !indents.length && <InfoBox text="No approved indent is waiting for purchase. Approve an indent first." />}
+
+        {showCompare && (
+          <>
+            <Label style={{ marginTop: 6 }}>{`QUOTATION ${groupNo || ''} · COMPARE THE VENDORS`.trim()}</Label>
+            <Text style={{ color: COLORS.grey, fontSize: 12.5, fontWeight: '600', marginBottom: 8 }}>
+              Tap the best vendor's card (or pick per item) and press "Approve selection". The PO is then made for the approved vendor.
+            </Text>
+            {!can('quotation', 'approve') && <InfoBox text="Only a user who can approve quotations can select the vendor. Ask them to approve it first." />}
+            <AwardComparison cmp={cmp} canAward={can('quotation', 'approve') && cmp.indent.can_award && !awarding} onAward={awardNow}
+              onAction={(kind, q) => { if (kind === 'po' && q.status === 'APPROVED') pickQuotation(q.id); }}
+              can={(m, a) => m === 'purchase_order' && a === 'create' && can(m, a)} open={cmp.indent.can_award} />
+          </>
+        )}
+
         {fromQuote && !!indent && (
           quotes.length || id
-            ? <SelectField label="Selected quotation *" value={f.quotation_id} options={quoteOpts} onChange={(q) => pickQuotation(q)} error={errors.quotation} disabled={!!id || !!quotationId} />
-            : <InfoBox text="This indent has no selected (approved) quotation. Approve a quotation first, or choose Direct from indent." />
+            ? <SelectField label="Approved vendor *" value={f.quotation_id} options={quoteOpts} onChange={(q) => pickQuotation(q)} error={errors.quotation} disabled={!!id || !!quotationId} />
+            : !showCompare && <InfoBox text="This indent has no quotation waiting or selected. Add a quotation first, or choose Direct from indent." />
         )}
         {fromQuote
           ? (!!vendorName && <InfoBox tone="ok" text={`Vendor: ${vendorName} (from the quotation)${quote && quote.chosen_count > 0 && quote.chosen_count < quote.lines.length ? `. Only the ${quote.chosen_count} item${quote.chosen_count > 1 ? 's' : ''} awarded to this vendor are listed` : ''}`} />)
@@ -190,7 +231,7 @@ export default function PurchaseOrderFormModal({ visible, indentId, quotationId,
         {!!indent && (
           <>
             <Label style={{ marginTop: 6 }}>ITEMS TO ORDER</Label>
-            {!lines.length && <InfoBox text={fromQuote && !f.quotation_id ? 'Select the quotation to see its items.' : 'Nothing is pending to order on this indent.'} />}
+            {!lines.length && <InfoBox text={fromQuote && !f.quotation_id ? (showCompare ? 'Approve the best vendor above to see the items.' : 'Select the vendor to see the items.') : 'Nothing is pending to order on this indent.'} />}
             {lines.map((l, i) => (
               <LineCard key={l.indent_detail_id} index={i} title={l.name} dim={!l.on}
                 subtitle={`Pending on indent ${qtyText(l.pending, l.unit)}${l.spec ? ` · ${l.spec}` : ''}`}>
@@ -240,13 +281,13 @@ export default function PurchaseOrderFormModal({ visible, indentId, quotationId,
         ]} />
         <FormField label="Subject" value={f.subject || ''} onChangeText={set('subject')} maxLength={255} />
         <Label style={{ marginTop: 6 }}>TERMS & CONDITIONS</Label>
-        {PO_TERMS.map((t) => {
-          const on = terms.includes(t);
+        {PO_TERMS.map((pt) => {
+          const on = terms.includes(pt);
           return (
-            <Pressable key={t} onPress={() => toggleTerm(t)} accessibilityRole="checkbox" accessibilityState={{ checked: on }}
+            <Pressable key={pt} onPress={() => toggleTerm(pt)} accessibilityRole="checkbox" accessibilityState={{ checked: on }}
               style={{ flexDirection: 'row', alignItems: 'flex-start', paddingVertical: 5 }}>
               <MCI name={on ? 'checkbox-marked' : 'checkbox-blank-outline'} size={20} color={on ? COLORS.primary : COLORS.grey} />
-              <Text style={{ flex: 1, marginLeft: 8, color: on ? COLORS.text : COLORS.textSoft, fontSize: 13.5, lineHeight: 19 }}>{t}</Text>
+              <Text style={{ flex: 1, marginLeft: 8, color: on ? COLORS.text : COLORS.textSoft, fontSize: 13.5, lineHeight: 19 }}>{pt}</Text>
             </Pressable>
           );
         })}

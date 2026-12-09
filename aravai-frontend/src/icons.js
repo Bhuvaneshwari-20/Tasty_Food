@@ -18,6 +18,8 @@ export const ICON = {
   "sales_return": "keyboard-return",
   "sales_dispatch": "truck-delivery-outline",
   "stock_flow": "swap-vertical-bold",
+    "order_dispatch": "truck-check-outline",
+
   "profit_report": "chart-areaspline",
   "factory_dashboard": "view-dashboard-outline",
   "wastage": "delete-sweep-outline",

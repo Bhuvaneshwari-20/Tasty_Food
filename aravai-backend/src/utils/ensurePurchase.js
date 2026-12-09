@@ -213,6 +213,15 @@ module.exports = async function ensurePurchase(pool, log = console) {
     log.log('Purchase: created quotation_revisions');
   }
 
+
+
+    /* ---------- One quotation = all vendors of an indent (group_no) ---------- */
+  await addCol('quotation_master', 'group_no', 'VARCHAR(25) NULL AFTER quotation_no');
+  if (!(await hasIndex('quotation_master', 'idx_q_group'))) await q('ALTER TABLE quotation_master ADD KEY idx_q_group (group_no)');
+  // old quotations: vendors of the same indent join the first one's number
+  await q(`UPDATE quotation_master q JOIN (SELECT indent_id, MIN(quotation_no) AS g FROM quotation_master WHERE status <> 'CANCELLED' GROUP BY indent_id) x
+             ON x.indent_id = q.indent_id SET q.group_no = x.g WHERE q.group_no IS NULL AND q.status <> 'CANCELLED'`);
+  await q('UPDATE quotation_master SET group_no = quotation_no WHERE group_no IS NULL');  
   /* ---------- Number series ---------- */
   const year = new Date().getFullYear();
   for (const [code, prefix] of [['INDENT', 'IND-'], ['QUOTATION', 'QTN-'], ['PO', 'PO-'], ['GRN', 'GRN-'], ['VPAY', 'PAY-']]) {
