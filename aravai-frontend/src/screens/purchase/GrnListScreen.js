@@ -26,7 +26,7 @@ const GROUPS = [{ value: '', label: 'All' }, { value: 'POSTED', label: 'Posted' 
 const initial = (t = '') => t.trim().charAt(0).toUpperCase();
 
 function GrnViewModal({ visible, id, onDismiss, onCancel, onOpenPo, onQc }) {
-  const { can } = useAuth();
+  const { can, user } = useAuth();
   const [g, setG] = useState(null);
   const [err, setErr] = useState('');
   useEffect(() => {
@@ -66,7 +66,7 @@ function GrnViewModal({ visible, id, onDismiss, onCancel, onOpenPo, onQc }) {
                 <View>
                   <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.textSoft }}>{l.lab_test_no || `Test ${l.lab_test_id}`}</Text>
                   <Badge tone={RAW_QC[l.raw_qc_status]?.tone || 'grey'} text={RAW_QC[l.raw_qc_status]?.label || l.raw_qc_status} />
-                  {l.raw_qc_status === 'PENDING' && g.status === 'POSTED' && can('qc', 'approve') && <SmallBtn inRow icon="check-decagram-outline" label="Final QC" color={COLORS.ok} onPress={() => onQc(g, l)} />}
+                  {l.raw_qc_status === 'PENDING' && g.status === 'POSTED' && (can('qc', 'approve') || user.role_name === 'Super Admin') && <SmallBtn inRow icon="check-decagram-outline" label="Final QC" color={COLORS.ok} onPress={() => onQc(g, l)} />}
                 </View>
               )) },
 
