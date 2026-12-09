@@ -13,7 +13,7 @@ import BagWeightCard from './BagWeightCard';
 import { photoStatus } from '../ocrScale';
 import { COLORS, fmt } from '../theme';
 import { todayStr, DATE_RE, num, r3 } from '../productionUtils';
-
+import { ModalFooter } from './FormBits';
 const MAX_BAGS = 20;
 // true  = a bag whose photo clearly reads a different weight cannot be submitted
 // false = it only shows a warning (also listed in the "Submit bundling?" box). The free reader can misread scale digits.
@@ -108,14 +108,9 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
   const noLots = lk && !lots.length;
 
   return (
-    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="package-variant" maxWidth={680}
+       <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="package-variant" maxWidth={680}
       title="Bundling Entry" subtitle="Each pack size goes into bags of a fixed packet count"
-      footer={(
-        <View style={{ flexDirection: 'row' }}>
-          <Button mode="outlined" onPress={onDismiss} disabled={saving} textColor={COLORS.text} style={{ borderRadius: 10, borderColor: COLORS.border, marginRight: 10 }}>Cancel</Button>
-          <Button mode="contained" onPress={ask} loading={saving} disabled={saving || loading || noLots} buttonColor={COLORS.green} style={{ borderRadius: 10 }} icon="check">Submit Bundling</Button>
-        </View>
-      )}>
+      footer={<ModalFooter onCancel={onDismiss} onSave={ask} saving={saving} disabled={loading || noLots} label="Submit Bundling" />}>
       {loading ? <View style={{ padding: 60 }}><ActivityIndicator color={COLORS.primary} /></View> : (
         <View>
           {noLots && (

@@ -11,7 +11,7 @@ import FormRow from './FormRow';
 import SelectField from './SelectField';
 import { COLORS, fmt } from '../theme';
 import { todayStr, DATE_RE, num, r3 } from '../productionUtils';
-
+import { ModalFooter } from './FormBits';
 // Counter check: a counter may differ from Total packets by this share before a warning shows (warnings never block submit)
 const COUNTER_TOLERANCE = 0.02;
 const tol = (n) => Math.max(1, Math.ceil(n * COUNTER_TOLERANCE));
@@ -122,7 +122,6 @@ export default function PackingFormModal({ visible, onDismiss, onSaved, initialB
     if (!DATE_RE.test(f.use_by_date)) e.use_by_date = 'Use YYYY-MM-DD';
     else if (DATE_RE.test(f.packing_date) && f.use_by_date <= f.packing_date) e.use_by_date = 'Must be after the packing date';
     if (!(total > 0)) e.total_bag_count = 'Enter the total packets';
-    if (rejected > total) e.rejected_bag_count = 'Cannot be more than total packets';
     if (after !== null && after < -0.001) e.total_bag_count = `Only ${fmt(remaining)} kg is left in this batch`;
     setErrors(e);
     return Object.keys(e).length === 0;
@@ -152,12 +151,7 @@ export default function PackingFormModal({ visible, onDismiss, onSaved, initialB
   return (
     <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="package-variant-closed" maxWidth={680}
       title="Packing Entry" subtitle="One entry = one pack size from one batch"
-      footer={(
-        <View style={{ flexDirection: 'row' }}>
-          <Button mode="outlined" onPress={onDismiss} disabled={saving} textColor={COLORS.text} style={{ borderRadius: 10, borderColor: COLORS.border, marginRight: 10 }}>Cancel</Button>
-          <Button mode="contained" onPress={ask} loading={saving} disabled={saving || loading || noBatches || maxPackets === 0} buttonColor={COLORS.green} style={{ borderRadius: 10 }} icon="check">Submit Packing</Button>
-        </View>
-      )}>
+           footer={<ModalFooter onCancel={onDismiss} onSave={ask} saving={saving} disabled={loading || noBatches} label="Submit Packing" />}>
       {loading ? <View style={{ padding: 60 }}><ActivityIndicator color={COLORS.primary} /></View> : (
         <View>
           {noBatches && (
@@ -206,7 +200,6 @@ export default function PackingFormModal({ visible, onDismiss, onSaved, initialB
             </View>
           )}
           <FormRow>
-            <FormField label="Rejected packets" digits value={f.rejected_bag_count} onChangeText={set('rejected_bag_count')} error={errors.rejected_bag_count} />
             <FormField label="Empty cover wastage" digits value={f.cover_wastage_count} onChangeText={set('cover_wastage_count')}
               hint="Empty covers wasted in this roll run" />
           </FormRow>
@@ -230,7 +223,7 @@ export default function PackingFormModal({ visible, onDismiss, onSaved, initialB
             <FormField label="Puller count" digits value={f.puller_count} onChangeText={set('puller_count')} />
             <FormField label="Production count" digits value={f.production_count} onChangeText={set('production_count')} />
           </FormRow>
-          {(notes.length > 0 || showSuggest) && (
+                    {notes.length > 0 && (
             <View style={{ backgroundColor: COLORS.warnBg, borderRadius: 10, padding: 10, marginBottom: 10 }}>
               <Text style={{ color: COLORS.warn, fontWeight: '800', fontSize: 12.5, marginBottom: 3 }}>{notes.length > 0 ? 'Please check the counters' : 'Counter hint'}</Text>
               {notes.slice(0, 4).map((n, i) => (
@@ -255,9 +248,8 @@ export default function PackingFormModal({ visible, onDismiss, onSaved, initialB
             </View>
           )}
           <ConfirmDialog visible={confirm} busy={saving} title="Submit packing?" confirmText="Yes, submit"
-            message={`Batch ${batch?.batch_no || ''}: ${fmt(total)} packets of ${rate?.sku_code || ''} (${fmt(accepted)} accepted, ${fmt(rejected)} rejected, ${fmt(covers)} empty covers wasted). ${fmt(accepted)} packets will be added to finished goods. Use by ${f.use_by_date}.${f.close_batch ? ` This also completes the batch, and the ${fmt(Math.max(after || 0, 0))} kg not packed will be recorded as remaining masala.` : ''}`}
+            message={`Batch ${batch?.batch_no || ''}: ${fmt(total)} packets of ${rate?.sku_code || ''}${covers > 0 ? ` (${fmt(covers)} empty covers wasted)` : ''}. ${fmt(total)} packets will be added to finished goods. Use by ${f.use_by_date}.${f.close_batch ? ` This also completes the batch, and the ${fmt(Math.max(after || 0, 0))} kg not packed will be recorded as remaining masala.` : ''}`}
             onConfirm={save} onCancel={() => setConfirm(false)} />
-
           {!!err && (
             <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.dangerBg, borderRadius: 10, padding: 10, marginTop: 12 }}>
               <MCI name="alert-circle" size={16} color={COLORS.danger} />
