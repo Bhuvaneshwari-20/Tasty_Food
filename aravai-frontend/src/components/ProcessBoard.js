@@ -24,9 +24,6 @@ import ProcessDetailModal from './ProcessDetailModal';
 import { fmtDuration } from './DurationField';
 import DurationFields, { checkDuration, overrideMessage, durText } from './DurationFields';
 import { ErrorBox, ModalFooter } from './FormBits';
-import WeightImageVerify from './WeightImageVerify';
-import { uploadProcessWeightPhoto, photoGate } from '../batchWeightImage';
-import { REQUIRE_WEIGHT_PHOTO } from '../config';
 import { COLORS, FONT, SHADOW, fmt } from '../theme';
 
 // Material-wise cards for Filtering / Roasting / Grinding.
@@ -350,9 +347,8 @@ function StopModal({ type, card, label, canAddMesh, toast, onDismiss, onDone }) 
   const [errors, setErrors] = useState({});
   const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
-  const [wimg, setWimg] = useState({});   // weighing machine photo of the O/P weight
   const set = (k) => (v) => setF((p) => ({ ...p, [k]: v }));
-  useEffect(() => { if (card) { setF({ output_weight: '', remarks: '', sieved: 'NO', mesh_id: null }); setErrors({}); setErr(''); setSaving(false); setWimg({}); } }, [card]);
+  useEffect(() => { if (card) { setF({ output_weight: '', remarks: '', sieved: 'NO', mesh_id: null }); setErrors({}); setErr(''); setSaving(false); } }, [card]);
   if (!card) return null;
   const ip = Number(card.session.input_weight || card.quantity);
   const op = Number(f.output_weight);
@@ -363,14 +359,12 @@ function StopModal({ type, card, label, canAddMesh, toast, onDismiss, onDone }) 
     if (!(op > 0)) e.output_weight = 'Enter O/P weight';
     else if (op > ip) e.output_weight = `Cannot be more than I/P (${fmt(ip)} kg)`;
     if (type === 'GRINDING' && !f.mesh_id) e.mesh = 'Select the mesh size';
-    const ph = photoGate(wimg, op, REQUIRE_WEIGHT_PHOTO, 'O/P weight');
-    if (ph.error) e.photo = ph.error;
     setErrors(e);
     if (Object.keys(e).length) return;
     setSaving(true); setErr('');
     try {
       const r = await api.post(`/${type.toLowerCase()}/stop`, {
-        session_id: card.session.id, output_weight: f.output_weight, remarks: f.remarks || undefined, weight_photo_id: ph.photoId || undefined,
+        session_id: card.session.id, output_weight: f.output_weight, remarks: f.remarks || undefined,
         ...(type === 'ROASTING' ? { temp_before: f.temp_before, std_temp: f.std_temp, temp_after: f.temp_after } : {}),
         ...(type === 'GRINDING' ? { mesh_id: f.mesh_id, sieved: f.sieved } : {}),
       });
@@ -392,9 +386,6 @@ function StopModal({ type, card, label, canAddMesh, toast, onDismiss, onDone }) 
           <FormField label="O/P weight (kg) *" numeric value={f.output_weight || ''} onChangeText={set('output_weight')} error={errors.output_weight} />
         </FormRow>
         <Text style={{ color: loss !== null && loss > 12 ? COLORS.danger : COLORS.grey, fontWeight: '700', marginBottom: 8 }}>Loss: {loss === null ? '–' : `${loss} %`}</Text>
-        <WeightImageVerify key={`p${card.session.id}`} scopeKey={`${type}:${card.session.id}`} title="O/P WEIGHT PHOTO" required={REQUIRE_WEIGHT_PHOTO}
-          enteredWeight={f.output_weight} materialId={card.material_id} batchId={card.batch_id} error={errors.photo} onChange={setWimg}
-          uploadFn={({ uri, enteredWeight }) => uploadProcessWeightPhoto(type.toLowerCase(), { uri, enteredWeight, sessionId: card.session.id })} />
         {type === 'ROASTING' && (
           <FormRow>
             <FormField label="Temp before (°C)" numeric value={f.temp_before || ''} onChangeText={set('temp_before')} />
@@ -504,12 +495,11 @@ function CombineModal({ card, cards, machines, onDismiss, onDone }) {
 /* ------------------------------ stop a combined roast: O/P weight of every material ------------------------------ */
 function GroupStopModal({ type = 'ROASTING', card, members, canAddMesh, toast, onDismiss, onDone }) {
   const [outs, setOuts] = useState({});
-  const [photos, setPhotos] = useState({});   // session id -> weighing machine photo check of that material's O/P
   const [f, setF] = useState({});
   const [errors, setErrors] = useState({});
   const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
-  useEffect(() => { if (card) { setOuts({}); setPhotos({}); setF({ remarks: '', temp_before: '', std_temp: '', temp_after: '', mesh_id: null, sieved: 'NO' }); setErrors({}); setErr(''); setSaving(false); } }, [card]);
+  useEffect(() => { if (card) { setOuts({}); setF({ remarks: '', temp_before: '', std_temp: '', temp_after: '', mesh_id: null, sieved: 'NO' }); setErrors({}); setErr(''); setSaving(false); } }, [card]);
   if (!card) return null;
   const set = (k) => (v) => setF((p) => ({ ...p, [k]: v }));
   const grind = type === 'GRINDING';
@@ -520,8 +510,6 @@ function GroupStopModal({ type = 'ROASTING', card, members, canAddMesh, toast, o
       const ip = Number(m.quantity); const op = Number(outs[m.session.id]);
       if (!(op > 0)) e[m.session.id] = 'Enter O/P weight';
       else if (op > ip) e[m.session.id] = `Cannot be more than I/P (${fmt(ip)} kg)`;
-      const ph = photoGate(photos[m.session.id], op, REQUIRE_WEIGHT_PHOTO, `${m.material_name} O/P weight`);
-      if (ph.error) e[`photo${m.session.id}`] = ph.error;
     });
     if (grind && !f.mesh_id) e.mesh = 'Select the mesh size';
     setErrors(e);
@@ -529,9 +517,7 @@ function GroupStopModal({ type = 'ROASTING', card, members, canAddMesh, toast, o
     setSaving(true); setErr('');
     try {
       const r = await api.post(`/${type.toLowerCase()}/stop-group`, {
-        group_id: card.session.group_id,
-        outputs: members.map((m) => ({ session_id: m.session.id, output_weight: outs[m.session.id],
-          weight_photo_id: photoGate(photos[m.session.id], Number(outs[m.session.id]), false).photoId || undefined })),
+        group_id: card.session.group_id, outputs: members.map((m) => ({ session_id: m.session.id, output_weight: outs[m.session.id] })),
         remarks: f.remarks || undefined,
         ...(grind ? { mesh_id: f.mesh_id, sieved: f.sieved } : { temp_before: f.temp_before, std_temp: f.std_temp, temp_after: f.temp_after }),
       });
@@ -565,11 +551,7 @@ function GroupStopModal({ type = 'ROASTING', card, members, canAddMesh, toast, o
                 <FormField label="I/P weight (kg)" value={String(fmt(ip))} editable={false} />
                 <FormField label="O/P weight (kg) *" numeric value={outs[m.session.id] || ''} onChangeText={(t) => setOuts((p) => ({ ...p, [m.session.id]: t }))} error={errors[m.session.id]} />
               </FormRow>
-              <Text style={{ color: loss !== null && loss > 12 ? COLORS.danger : COLORS.grey, fontWeight: '700', marginBottom: 6 }}>Loss: {loss === null ? '–' : `${loss} %`}</Text>
-              <WeightImageVerify key={`g${m.session.id}`} scopeKey={`${type}:${m.session.id}`} title={`${m.material_name} O/P PHOTO`} required={REQUIRE_WEIGHT_PHOTO}
-                enteredWeight={outs[m.session.id]} materialId={m.material_id || m.session.material_id} batchId={card.batch_id} error={errors[`photo${m.session.id}`]}
-                onChange={(w) => setPhotos((p) => ({ ...p, [m.session.id]: w }))}
-                uploadFn={({ uri, enteredWeight }) => uploadProcessWeightPhoto(type.toLowerCase(), { uri, enteredWeight, sessionId: m.session.id })} />
+              <Text style={{ color: loss !== null && loss > 12 ? COLORS.danger : COLORS.grey, fontWeight: '700' }}>Loss: {loss === null ? '–' : `${loss} %`}</Text>
             </View>
           );
         })}
