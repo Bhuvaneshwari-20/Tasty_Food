@@ -18,13 +18,14 @@ import LinesTable from '../../components/purchase/LinesTable';
 import { TotalsBox, Segmented, SmallBtn } from '../../components/purchase/FormParts';
 import GrnFormModal from '../../components/purchase/GrnFormModal';
 import ReasonDialog from '../../components/purchase/ReasonDialog';
+import GrnQcDialog, { RAW_QC } from '../../components/lab/GrnQcDialog';
 import { statusOf, qtyText, typeLabel, QC } from '../../purchase';
 import { COLORS, colorFor, money } from '../../theme';
 
 const GROUPS = [{ value: '', label: 'All' }, { value: 'POSTED', label: 'Posted' }, { value: 'CANCELLED', label: 'Cancelled' }];
 const initial = (t = '') => t.trim().charAt(0).toUpperCase();
 
-function GrnViewModal({ visible, id, onDismiss, onCancel, onOpenPo }) {
+function GrnViewModal({ visible, id, onDismiss, onCancel, onOpenPo, onQc }) {
   const { can } = useAuth();
   const [g, setG] = useState(null);
   const [err, setErr] = useState('');
@@ -61,6 +62,14 @@ function GrnViewModal({ visible, id, onDismiss, onCancel, onOpenPo }) {
               { key: 'accepted_qty', label: 'Accepted', flex: 1, width: 85, align: 'right', render: (l) => qtyText(l.accepted_qty), color: () => COLORS.ok },
               { key: 'rejected_qty', label: 'Rejected', flex: 1, width: 85, align: 'right', render: (l) => qtyText(l.rejected_qty), color: (l) => (l.rejected_qty > 0 ? COLORS.danger : COLORS.text) },
               { key: 'stocked', label: 'Stock', flex: 0.9, width: 80, render: (l) => (l.stocked ? 'Added' : '-') },
+              { key: 'raw_qc_status', label: 'Lab / final QC', flex: 1.6, width: 150, render: (l) => (!l.lab_test_id ? '-' : (
+                <View>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.textSoft }}>{l.lab_test_no || `Test ${l.lab_test_id}`}</Text>
+                  <Badge tone={RAW_QC[l.raw_qc_status]?.tone || 'grey'} text={RAW_QC[l.raw_qc_status]?.label || l.raw_qc_status} />
+                  {l.raw_qc_status === 'PENDING' && g.status === 'POSTED' && can('qc', 'approve') && <SmallBtn inRow icon="check-decagram-outline" label="Final QC" color={COLORS.ok} onPress={() => onQc(g, l)} />}
+                </View>
+              )) },
+
               { key: 'line_value', label: 'Value', flex: 1.1, width: 100, align: 'right', bold: true, render: (l) => money(l.line_value) },
             ]} />
             <TotalsBox rows={[{ label: 'GRN value (accepted goods)', value: g.grn_value, grand: true }]} />
@@ -110,6 +119,7 @@ export default function GrnListScreen({ navigation }) {
   const done = (msg) => { close(); list.reload(); pos.reload(); if (msg) toast(msg); };
 
   const statusBadge = (it) => { const st = statusOf('posted', it.status); return <Badge tone={st.tone} text={st.label} />; };
+  const rawQcBadge = (it) => (Number(it.raw_qc_pending) > 0 && it.status === 'POSTED' ? <Badge key="rq" tone="info" text="Final QC pending" /> : null);
   const qcBadge = (it) => { const x = QC[it.qc_status]; return x && it.status === 'POSTED' ? <Badge key="qc" tone={x.tone} text={x.label} /> : null; };
   const docs = (it) => [it.invoice_no && `Invoice ${it.invoice_no}`, it.challan_no && `DC ${it.challan_no}`].filter(Boolean).join(' · ');
   const items = (it) => `${it.item_count} item${it.item_count > 1 ? 's' : ''}`;
@@ -123,7 +133,7 @@ export default function GrnListScreen({ navigation }) {
     { key: 'accepted_qty', title: 'Accepted', flex: 0.8, align: 'right', mono: true, render: (it) => qtyText(it.accepted_qty), color: () => COLORS.ok },
     { key: 'rejected_qty', title: 'Rejected', flex: 0.8, align: 'right', mono: true, render: (it) => qtyText(it.rejected_qty), color: (it) => (it.rejected_qty > 0 ? COLORS.danger : COLORS.textSoft) },
     { key: 'grn_value', title: 'Value', flex: 1, align: 'right', sort: (it) => Number(it.grn_value), render: (it) => <CellSub align="right" text={money(it.grn_value)} sub={items(it)} /> },
-    { key: 'status', title: 'Status / QC', flex: 1.2, render: (it) => <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>{statusBadge(it)}{qcBadge(it)}</View> },
+   { key: 'status', title: 'Status / QC', flex: 1.2, render: (it) => <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>{statusBadge(it)}{qcBadge(it)}{rawQcBadge(it)}</View> },
   ];
 
   // Awaiting goods: approved POs not fully received
@@ -143,7 +153,7 @@ export default function GrnListScreen({ navigation }) {
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
-      <PageToolbar icon="truck-check-outline" title="Goods Receipt (GRN)" desc="What actually arrived against each PO, with the quality check result. Accepted raw material goes into stock."
+     <PageToolbar icon="truck-check-outline" title="Goods Receipt (GRN)" desc="What actually arrived against each PO, with the quality check result. Accepted raw material goes into stock (Turmeric / Chilli / Pepper after lab test PASS and final QC)."
         search={search} onSearch={setSearch} placeholder={tab === 'grn' ? 'Search GRN / PO / invoice / vendor' : 'Search PO / vendor / indent'}
         addLabel="Receive Goods" onAdd={can('grn', 'create') ? () => setModal({ kind: 'form' }) : null}>
         <View style={{ marginTop: 12 }}>
@@ -173,7 +183,7 @@ export default function GrnListScreen({ navigation }) {
             right: money(it.grn_value), rightSub: items(it),
             meta: [{ icon: 'calendar-blank-outline', text: `${it.grn_date} · PO ${it.po_number}` }, docs(it) && { icon: 'file-document-outline', text: docs(it) },
               { icon: 'scale-balance', text: qtyLine(it), color: it.rejected_qty > 0 ? COLORS.danger : undefined }],
-            badges: [statusBadge(it), qcBadge(it), <Badge key="t" tone="grey" dot={false} text={typeLabel(it.indent_type)} />],
+            badges: [statusBadge(it), qcBadge(it),rawQcBadge(it),  <Badge key="t" tone="grey" dot={false} text={typeLabel(it.indent_type)} />],
           })} />
       ) : (
         <DataTable columns={poColumns.filter((c) => !(c.optional && contentWidth < 1000))} data={pos.items} noun="purchase order" total={pos.total}
@@ -189,16 +199,18 @@ export default function GrnListScreen({ navigation }) {
             badges: [(() => { const st = statusOf('po', it.status); return <Badge key="s" tone={st.tone} text={st.label} />; })(), late(it) && <Badge key="l" tone="danger" text="Overdue" />, receiveBtn(it)],
           })} />
       )}
-
-      <GrnViewModal visible={modal?.kind === 'view'} id={modal?.id} onDismiss={close}
+  <GrnViewModal visible={modal?.kind === 'view'} id={modal?.id} onDismiss={close}
         onOpenPo={(g) => { close(); navigation.navigate('PurchaseOrderDetail', { id: g.po_id }); }}
-        onCancel={(g) => setModal({ kind: 'reason', grn: g })} />
+        onCancel={(g) => setModal({ kind: 'reason', grn: g })}
+        onQc={(g, l) => setModal({ kind: 'qc', grn: g, line: l })} />
+      <GrnQcDialog visible={modal?.kind === 'qc'} grn={modal?.grn} line={modal?.line} onDismiss={close} onDone={(m) => done(m)} />
       <GrnFormModal visible={modal?.kind === 'form'} poId={modal?.poId} onDismiss={close}
-        onSaved={(g) => done(g.low_stock_alerts?.length ? g.low_stock_alerts[0] : `${g.grn_no} saved${g.stock_updated ? ', stock updated' : ''}`)} />
+        onSaved={(g) => done(g.low_stock_alerts?.length ? g.low_stock_alerts[0] : `${g.grn_no} saved${g.stock_updated ? ', stock updated' : ''}${g.qc_pending ? ', tested material waits for final QC' : ''}`)} />
       <ReasonDialog visible={modal?.kind === 'reason'} title={`Cancel ${modal?.grn?.grn_no || 'GRN'}?`}
         message="The accepted quantity is taken back out of Material Stock. Not possible when that stock was already used." required label="Reason"
         confirmText="Cancel GRN" color={COLORS.danger} icon="cancel" onDismiss={close}
         onConfirm={async (t) => { await api.patch(`/purchase/grns/${modal.grn.id}/cancel`, { reason: t }); done('GRN cancelled'); }} />
+
     </View>
   );
 }

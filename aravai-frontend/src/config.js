@@ -1,8 +1,8 @@
 // PC IPv4 address (same Wi-Fi as the phone)
-export const API_URL = 'http://10.0.250.190:4000/api/v1';
+export const API_URL = 'http://10.0.250.172:4000/api/v1';
 
 // Where the app itself is opened. Must be the same as APP_URL in the backend .env (machine QR links use it).
-export const APP_URL = 'http://10.0.250.190:8081';
+export const APP_URL = 'http://10.0.250.172:8081';
 
 // true  = every weighed material needs a verified weighing machine photo before "Save Batch" unlocks
 // false = the photo is optional

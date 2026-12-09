@@ -25,4 +25,10 @@ module.exports = async function ensureAccess(pool, log = console) {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
     log.log('Access: created user_permissions');
   }
+     const [[d]] = await pool.query('SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?', [db, 'roles', 'description']);
+  if (!Number(d.n)) {
+    await pool.query('ALTER TABLE roles ADD COLUMN description VARCHAR(255) NULL');
+    log.log('Access: added roles.description');
+  }
+
 };
