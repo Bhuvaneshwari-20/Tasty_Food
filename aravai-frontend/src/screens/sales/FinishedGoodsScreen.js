@@ -27,12 +27,15 @@ const kg3 = (n) => `${(Number(n) || 0).toFixed(3)} kg`;
 const dmy = (d) => { const m = /(\d{4})-(\d{2})-(\d{2})/.exec(String(d || '')); return m ? `${m[3]}/${m[2]}/${m[1]}` : (d || '–'); };
 const PAY = [{ value: 'PENDING', label: 'Pay later' }, { value: 'PAID', label: 'Paid now' }];
 
-// Stock lots of one pack size (oldest first = the order invoices take them)
+// Stock of one pack size, batch by batch (oldest first = the order invoices take them)
 function LotsModal({ sku, onDismiss }) {
   return (
     <ModalShell visible={!!sku} onDismiss={onDismiss} icon="layers-outline" maxWidth={620}
-title={sku ? `${sku.product_name} · ${sku.packing_size_label}` : 'Batch-wise stock'} subtitle={sku ? `${sku.sku_code} · batch-wise stock, oldest first` : ''}>      <View>
-{!!sku && !sku.lots.length && <Text style={s.sub}>No batch-wise stock.</Text>}        {!!sku && sku.lots.map((l) => (
+      title={sku ? `${sku.product_name} · ${sku.packing_size_label}` : 'Batch-wise stock'}
+      subtitle={sku ? `${sku.sku_code} · batch-wise stock, oldest first` : ''}>
+      <View>
+        {!!sku && !sku.lots.length && <Text style={s.sub}>No batch-wise stock.</Text>}
+        {!!sku && sku.lots.map((l) => (
           <View key={l.fg_stock_id} style={s.lot}>
             <View style={s.lotIcon}><MCI name={l.batch_id ? 'package-variant-closed' : 'warehouse'} size={17} color={COLORS.textSoft} /></View>
             <View style={{ flex: 1, marginLeft: 10, minWidth: 0 }}>
@@ -41,7 +44,6 @@ title={sku ? `${sku.product_name} · ${sku.packing_size_label}` : 'Batch-wise st
             </View>
             <View style={{ alignItems: 'flex-end' }}>
               <Text style={s.lotT}>{pktText(l.available)}</Text>
-              
             </View>
           </View>
         ))}
@@ -57,6 +59,60 @@ function Act({ icon, label, onPress, block }) {
       <MCI name={icon} size={15} color={COLORS.primary} />
       <Text style={s.actT}>{label}</Text>
     </Pressable>
+  );
+}
+
+// Opening stock of remaining masala (kg) that was already in hand before this system
+function OpeningMasalaModal({ visible, products, onDismiss, onSaved }) {
+  const EMPTY = { product_id: '', txn_date: todayStr(), quantity_kg: '', remarks: '' };
+  const [f, setF] = useState(EMPTY);
+  const [errors, setErrors] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+  const set = (k) => (v) => { setF((p) => ({ ...p, [k]: v })); setErrors((p) => (p[k] ? { ...p, [k]: undefined } : p)); };
+  useEffect(() => { if (visible) { setF({ ...EMPTY, txn_date: todayStr() }); setErrors({}); setErr(''); setSaving(false); } }, [visible]);
+
+  const submit = async () => {
+    const e = {};
+    if (!f.product_id) e.product_id = 'Select the product';
+    if (!DATE_RE.test(f.txn_date)) e.txn_date = 'Use YYYY-MM-DD';
+    if (!(num(f.quantity_kg) > 0)) e.quantity_kg = 'Enter the kg';
+    setErrors(e);
+    if (Object.keys(e).length) return;
+    setSaving(true); setErr('');
+    try {
+      const r = await api.post('/sales/finished-goods/loose/opening', {
+        product_id: f.product_id, txn_date: f.txn_date, quantity_kg: f.quantity_kg, remarks: f.remarks.trim(),
+      });
+      setSaving(false);
+      onSaved(r.data.data);
+    } catch (x) { setErr(errMsg(x)); setSaving(false); }
+  };
+
+  return (
+    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="scale" maxWidth={520}
+      title="Opening Stock" subtitle="Remaining masala already in hand (kg)"
+      footer={(
+        <View style={{ flexDirection: 'row' }}>
+          <Button mode="outlined" onPress={onDismiss} disabled={saving} textColor={COLORS.text} style={{ borderRadius: 10, borderColor: COLORS.border, marginRight: 10 }}>Cancel</Button>
+          <Button mode="contained" onPress={submit} loading={saving} disabled={saving} buttonColor={COLORS.green} style={{ borderRadius: 10 }} icon="check">Save</Button>
+        </View>
+      )}>
+      <View>
+        <SelectField label="Product *" value={f.product_id} options={products} onChange={set('product_id')} error={errors.product_id} />
+        <FormRow>
+          <DateField label="Date *" value={f.txn_date} onChangeText={set('txn_date')} error={errors.txn_date} />
+          <FormField label="Quantity (kg) *" numeric value={f.quantity_kg} onChangeText={set('quantity_kg')} error={errors.quantity_kg} />
+        </FormRow>
+        <FormField label="Remarks" value={f.remarks} onChangeText={set('remarks')} maxLength={255} />
+        {!!err && (
+          <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.dangerBg, borderRadius: 10, padding: 10, marginTop: 8 }}>
+            <MCI name="alert-circle" size={16} color={COLORS.danger} />
+            <Text style={{ color: COLORS.danger, marginLeft: 8, flex: 1, fontWeight: '600' }}>{err}</Text>
+          </View>
+        )}
+      </View>
+    </ModalShell>
   );
 }
 
@@ -123,6 +179,7 @@ function SellLooseModal({ row, onDismiss, onSaved }) {
     </ModalShell>
   );
 }
+
 // Stock card of one remaining masala batch (kg)
 function LooseStockCardModal({ row, onDismiss }) {
   const [d, setD] = useState(null);
@@ -141,7 +198,7 @@ function LooseStockCardModal({ row, onDismiss }) {
         {!d && !err && <Text style={s.sub}>Loading…</Text>}
         {!!d && (
           <View>
-                    <View style={s.head}>
+            <View style={s.head}>
               <Text style={[s.headT, { width: 22 }]}>#</Text>
               <Text style={[s.headT, { width: 78 }]}>DATE</Text>
               <Text style={[s.headT, { flex: 1, marginRight: 8 }]}>PURPOSE · REF</Text>
@@ -168,7 +225,7 @@ function LooseStockCardModal({ row, onDismiss }) {
     </ModalShell>
   );
 }
-// Every handover of one batch's remaining masala, with "Mark paid" for pay-later sales
+
 // Every handover of one batch's remaining masala, with "Mark paid" for pay-later sales
 function LooseHistoryModal({ row, canEdit, onDismiss, onChanged }) {
   const { toast } = useUi();
@@ -184,7 +241,6 @@ function LooseHistoryModal({ row, canEdit, onDismiss, onChanged }) {
       title={row ? `${row.product_name} · ${row.batch_no}` : 'History'}
       subtitle={row ? `Received on ${dmy(row.received_on)} · given to canteen` : ''}>
       <View>
-     
         {!!row && !row.sales.length && <Text style={[s.sub, { paddingVertical: 12 }]}>Nothing given to the canteen yet.</Text>}
         {!!row && !!row.sales.length && (
           <View>
@@ -228,6 +284,7 @@ function LooseHistoryModal({ row, canEdit, onDismiss, onChanged }) {
     </ModalShell>
   );
 }
+
 export default function FinishedGoodsScreen() {
   const { can } = useAuth();
   const { toast } = useUi();
@@ -241,10 +298,12 @@ export default function FinishedGoodsScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [lots, setLots] = useState(null);
   const [ledger, setLedger] = useState(null);
-  const [opening, setOpening] = useState(null); // { packingRateId } when the popup is open
+  const [opening, setOpening] = useState(null); // { packingRateId } when the packets opening popup is open
+  const [openingMasala, setOpeningMasala] = useState(false); // opening stock popup of remaining masala (kg)
   const [sell, setSell] = useState(null);       // remaining masala row being given to the canteen
   const [histId, setHistId] = useState(null);   // remaining masala row whose history is shown
   const [card, setCard] = useState(null);       // remaining masala row whose stock card is shown
+
   const load = useCallback(async () => {
     try { setD((await api.get('/sales/finished-goods', { params: { search: dSearch || undefined } })).data.data); setError(''); }
     catch (e) { setError(errMsg(e)); }
@@ -252,7 +311,7 @@ export default function FinishedGoodsScreen() {
   useFocusEffect(useCallback(() => { load(); }, [load]));
   const refresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
 
-  const loose = (d && d.loose) || { items: [], totals: { balance_kg: 0, sold_amount: 0, pending_amount: 0 } };
+  const loose = (d && d.loose) || { items: [], products: [], totals: { balance_kg: 0, sold_amount: 0, pending_amount: 0 } };
   const histRow = histId ? loose.items.find((x) => x.id === histId) || null : null;
 
   /* ---------- packed tab ---------- */
@@ -260,8 +319,8 @@ export default function FinishedGoodsScreen() {
     : it.available > 0 ? <Badge tone="ok" text="In stock" /> : <Badge tone="grey" text="Empty" />);
   const actions = (it, block) => (
     <View style={[s.acts, block && { justifyContent: 'flex-start', flexWrap: 'wrap' }]}>
-<Act icon="layers-outline" label={`Batch-wise stock (${it.lots.length})`} onPress={() => setLots(it)} block={block} />    
-      <Act icon="book-open-outline" label="Stock card" onPress={() => setCard(it)} block={block} />
+      <Act icon="layers-outline" label={`Batch-wise stock (${it.lots.length})`} onPress={() => setLots(it)} block={block} />
+      <Act icon="book-open-outline" label="Stock card" onPress={() => setLedger(it)} block={block} />
       {canCreate && <Act icon="plus" label="Opening" onPress={() => setOpening({ packingRateId: it.packing_rate_id })} block={block} />}
     </View>
   );
@@ -276,9 +335,11 @@ export default function FinishedGoodsScreen() {
     { key: 'produced', title: 'Made', flex: 0.6, align: 'right', mono: true, sort: (it) => Number(it.produced) || 0, render: (it) => fmt(it.produced) },
     { key: 'sold', title: 'Sold', flex: 0.6, align: 'right', mono: true, sort: (it) => Number(it.sold) || 0, render: (it) => fmt(it.sold) },
     { key: 'order_demand', title: 'Orders need', flex: 0.9, align: 'right', mono: true, sort: (it) => Number(it.order_demand) || 0, render: (it) => fmt(it.order_demand), color: (it) => (it.shortage > 0 ? COLORS.danger : COLORS.textSoft) },
-{ key: 'stock_value', title: 'Value', flex: 1, align: 'right', mono: true, sort: (it) => Number(it.stock_value) || 0, render: (it) => money(it.stock_value) },    { key: 'state', title: 'Status', flex: 1.3, sort: (it) => (it.shortage > 0 ? 0 : it.available > 0 ? 2 : 1), render: stateBadge },
-        { key: 'actions', title: '', flex: canCreate ? 3.6 : 2.4, align: 'right', sort: false, render: (it) => actions(it, false) },
+    { key: 'stock_value', title: 'Value', flex: 1, align: 'right', mono: true, sort: (it) => Number(it.stock_value) || 0, render: (it) => money(it.stock_value) },
+    { key: 'state', title: 'Status', flex: 1.3, sort: (it) => (it.shortage > 0 ? 0 : it.available > 0 ? 2 : 1), render: stateBadge },
+    { key: 'actions', title: '', flex: canCreate ? 3.6 : 2.4, align: 'right', sort: false, render: (it) => actions(it, false) },
   ];
+
   /* ---------- remaining masala tab ---------- */
   const looseBadge = (it) => (it.balance_kg > 0.0005 ? <Badge tone="ok" text="In stock" /> : <Badge tone="grey" text="All given" />);
   const looseActions = (it, block) => (
@@ -298,7 +359,9 @@ export default function FinishedGoodsScreen() {
     { key: 'sold_amount', title: 'Amount', flex: 1, align: 'right', mono: true, sort: (it) => it.sold_amount, render: (it) => money(it.sold_amount) },
     { key: 'pending_amount', title: 'Pending', flex: 1, align: 'right', mono: true, sort: (it) => it.pending_amount, render: (it) => money(it.pending_amount), color: (it) => (it.pending_amount > 0 ? COLORS.danger : COLORS.textSoft) },
     { key: 'state', title: 'Status', flex: 1, sort: false, render: looseBadge },
-    { key: 'actions', title: '', flex: canCreate ? 3.8 : 2.4, align: 'right', sort: false, render: (it) => looseActions(it, false) },  ];
+    { key: 'actions', title: '', flex: canCreate ? 3.8 : 2.4, align: 'right', sort: false, render: (it) => looseActions(it, false) },
+  ];
+
   const cards = tab === 'packed'
     ? d && [
       ['package-variant-closed', '#A8670A', fmt(d.totals.packets), 'Packets in stock'],
@@ -310,9 +373,10 @@ export default function FinishedGoodsScreen() {
         return sizes.length ? sizes.join(', ') : '–';
       })(), 'Pack sizes (gm)'],
       ['clipboard-list-outline', '#A8670A', fmt(d.items.reduce((a, i) => a + (Number(i.order_demand) || 0), 0)), 'Packets pending to sell'],
-    ]       : d && [
-      ['scale', COLORS.info, kg3(loose.items.reduce((a, i) => a + i.quantity_kg, 0)), 'Masala balance'],
-            ['silverware-fork-knife', COLORS.green, kg3(loose.items.reduce((a, i) => a + i.sold_kg, 0)), 'Given to canteen (kg)'],
+    ]
+    : d && [
+      ['scale', COLORS.info, kg3(loose.totals.balance_kg), 'Masala balance'],
+      ['silverware-fork-knife', COLORS.green, kg3(loose.items.reduce((a, i) => a + i.sold_kg, 0)), 'Given to canteen (kg)'],
       ['cash-check', COLORS.green, money(Math.round((loose.totals.sold_amount - loose.totals.pending_amount) * 100) / 100), 'Amount received'],
       ['clock-alert-outline', loose.totals.pending_amount ? COLORS.danger : COLORS.ok, money(loose.totals.pending_amount), 'Canteen due'],
     ];
@@ -350,7 +414,7 @@ export default function FinishedGoodsScreen() {
         desc={tab === 'packed' ? 'Packed stock per pack size. Packing adds to it, invoices take it out (oldest first).'
           : 'Masala left after packing (kg). It is given to the canteen for an amount.'}
         search={search} onSearch={setSearch} placeholder={tab === 'packed' ? 'Search product / SKU' : 'Search product / batch'}
-        addLabel="Opening Stock" onAdd={tab === 'packed' && canCreate ? () => setOpening({}) : null}>
+        addLabel="Opening Stock" onAdd={canCreate ? (tab === 'packed' ? () => setOpening({}) : () => setOpeningMasala(true)) : null}>
         {tabs}
         {kpis}
       </PageToolbar>
@@ -366,7 +430,8 @@ export default function FinishedGoodsScreen() {
             meta: [
               { icon: 'factory', text: `Made ${pktText(it.produced)}  ·  Sold ${pktText(it.sold)}` },
               { icon: 'clipboard-list-outline', text: `Orders need ${pktText(it.order_demand)}`, color: it.shortage > 0 ? COLORS.danger : undefined },
-{ icon: 'currency-inr', text: `Value ${money(it.stock_value)}` },              it.shortage > 0 ? { icon: 'alert-outline', text: `${fmt(it.shortage)} packets more are needed for accepted orders. Raise a production request from the order.`, color: COLORS.danger, lines: 3 } : null,
+              { icon: 'currency-inr', text: `Value ${money(it.stock_value)}` },
+              it.shortage > 0 ? { icon: 'alert-outline', text: `${fmt(it.shortage)} packets more are needed for accepted orders. Raise a production request from the order.`, color: COLORS.danger, lines: 3 } : null,
               <View key="a" style={{ marginTop: 6 }}>{actions(it, true)}</View>,
             ],
             badges: [stateBadge(it)],
@@ -395,8 +460,9 @@ export default function FinishedGoodsScreen() {
       <SellLooseModal row={sell} onDismiss={() => setSell(null)}
         onSaved={(r) => { setSell(null); load(); toast(`${kg3(r.quantity_kg)} given to canteen for ${money(r.amount)}`); }} />
       <LooseHistoryModal row={histRow} canEdit={canCreate} onDismiss={() => setHistId(null)} onChanged={load} />
-    
-          <LooseStockCardModal row={card} onDismiss={() => setCard(null)} />
+      <LooseStockCardModal row={card} onDismiss={() => setCard(null)} />
+      <OpeningMasalaModal visible={openingMasala} products={loose.products || []} onDismiss={() => setOpeningMasala(false)}
+        onSaved={(r) => { setOpeningMasala(false); load(); toast(`${kg3(r.quantity_kg)} of ${r.product_name} added`); }} />
     </View>
   );
 }
@@ -414,15 +480,7 @@ const s = StyleSheet.create({
   tab: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, height: 40, marginBottom: -1, borderBottomWidth: 2, borderBottomColor: 'transparent', borderTopLeftRadius: 8, borderTopRightRadius: 8 },
   tabOn: { borderBottomColor: COLORS.primary },
   tabText: { marginLeft: 7, fontSize: 14, fontWeight: '700', color: COLORS.grey },
-  tile: { flex: 1, borderWidth: 1, borderColor: COLORS.border, borderRadius: 10, padding: 10, backgroundColor: COLORS.surface2 },
-  tileL: { fontSize: 11, fontWeight: '700', color: COLORS.grey },
-  tileV: { fontSize: 15, fontWeight: '800', marginTop: 3 },
-   head: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: COLORS.border },
+  head: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: COLORS.border },
   headT: { fontSize: 11, fontWeight: '700', color: COLORS.grey },
   num: { width: 76, textAlign: 'right', fontSize: 13, fontWeight: '600', fontVariant: ['tabular-nums'] },
-
-  hBox: { flexDirection: 'row', borderWidth: 1, borderColor: COLORS.border, borderRadius: 10, backgroundColor: COLORS.surface2, marginBottom: 12 },
-  hCell: { flex: 1, paddingVertical: 10, paddingHorizontal: 12 },
-  hCellLine: { borderLeftWidth: 1, borderLeftColor: COLORS.border },
-  hVal: { fontSize: 14, fontWeight: '800', marginTop: 3, fontVariant: ['tabular-nums'] },
 });

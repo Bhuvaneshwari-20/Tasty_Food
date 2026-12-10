@@ -5,16 +5,16 @@
 const router = require('express').Router();
 const c = require('../controllers/salesController');
 const { authenticate, authorize, authorizeAny } = require('../middleware/auth');
+const finishedGoods = require('../services/finishedGoodsService');
 
 const ANY = ['customer', 'sales_order', 'production_request', 'sales_invoice', 'customer_receipt', 'sales_return', 'sales_dispatch'];
-const finishedGoods = require('../services/finishedGoodsService');
+
 router.use(authenticate);
 router.get('/lookups', authorizeAny(ANY, 'view'), c.lookups);
 router.get('/summary', authorizeAny(ANY, 'view'), c.summary);
 router.get('/dashboard', authorizeAny(['sales_invoice', 'sales_order', 'profit_report'], 'view'), c.dashboard);
 router.get('/report', authorize('profit_report', 'view'), c.report);
 router.get('/report/stock-flow', authorize('profit_report', 'view'), c.stockFlow);
-router.get('/report/order-dispatch', authorizeAny(['sales_order', 'sales_dispatch', 'profit_report'], 'view'), c.orderDispatch);
 
 // Customer
 router.get('/customers', authorizeAny(['customer', 'customer_receipt'], 'view'), c.customer.list);
@@ -59,6 +59,15 @@ router.patch('/receipts/:id/cancel', authorize('customer_receipt', 'edit'), c.re
 router.get('/finished-goods', authorizeAny(['finished_goods', 'sales_order', 'production_request'], 'view'), c.fg.list);
 router.get('/finished-goods/:rateId/ledger', authorizeAny(['finished_goods', 'sales_order'], 'view'), c.fg.ledger);
 router.post('/finished-goods/opening', authorize('finished_goods', 'create'), c.fg.opening);
+
+// Remaining masala (kg): opening stock, give to canteen, mark paid, stock card
+router.post('/finished-goods/loose/opening', authorize('finished_goods', 'create'), async (req, res, next) => {
+  try {
+    const data = await finishedGoods.addLooseOpening(req.body, req.user.id, req.ip);
+    res.status(201).json({ success: true, data });
+  } catch (e) { next(e); }
+});
+
 router.post('/finished-goods/loose/:id/sell', authorize('finished_goods', 'create'), async (req, res, next) => {
   try {
     const data = await finishedGoods.sellLoose(req.params.id, req.body, req.user.id, req.ip);
@@ -72,6 +81,7 @@ router.post('/finished-goods/loose-sales/:id/paid', authorize('finished_goods', 
     res.json({ success: true, data });
   } catch (e) { next(e); }
 });
+
 router.get('/finished-goods/loose/:id/ledger', authorizeAny(['finished_goods', 'sales_order'], 'view'), async (req, res, next) => {
   try { res.json({ success: true, data: await finishedGoods.looseLedger(req.params.id) }); }
   catch (e) { next(e); }
