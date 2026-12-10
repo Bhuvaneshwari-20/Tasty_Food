@@ -8,7 +8,7 @@ import { COLORS, fmt } from '../theme';
 import { downloadBlendingPdf } from '../pdfDoc';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import { durationRows } from '../durationInfo';
-import WeightPhotoCard from './WeightPhotoCard';
+
 const cap = (s) => { const t = String(s || '').replace('_', ' ').toLowerCase(); return t.charAt(0).toUpperCase() + t.slice(1); };
 
 const dash = (v, unit = '') => (v === null || v === undefined || v === '' ? '—' : `${fmt(v)}${unit}`);
@@ -134,7 +134,6 @@ const batchDone = !!d && (d.batch_stage === 'COMPLETED' || d.batch_status === 'C
                 <Row label="Note" value={d.remarks} last />
               </Section>
             )}
-            <WeightPhotoCard photo={d.weight_photo} label="Blended weight photo" />
           </View>
         )}
     </ModalShell>

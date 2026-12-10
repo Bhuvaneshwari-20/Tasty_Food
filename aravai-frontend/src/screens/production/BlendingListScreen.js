@@ -24,9 +24,6 @@ import ConfirmDialog from '../../components/ConfirmDialog';
 import { fmtDuration } from '../../components/DurationField';
 import DurationFields, { checkDuration, overrideMessage, durText } from '../../components/DurationFields';
 import { ErrorBox, ModalFooter } from '../../components/FormBits';
-import WeightImageVerify from '../../components/WeightImageVerify';
-import { uploadProcessWeightPhoto, photoGate } from '../../batchWeightImage';
-import { REQUIRE_WEIGHT_PHOTO } from '../../config';
 import { COLORS, FONT, SHADOW, fmt } from '../../theme';
 
 // Blending, shown exactly like Grinding:  batch cards  ->  open a batch  ->  START BLENDING (machine, start time, duration)  ->  timer  ->  Stop / Complete.
@@ -273,10 +270,8 @@ function StopModal({ g, onDismiss, onDone }) {
   const [eOut, setEOut] = useState('');
   const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
-  const [wimg, setWimg] = useState({});     // weighing machine photo of the blended weight
-  const [ePhoto, setEPhoto] = useState('');
   const gid = g ? g.batch_id : null;
-  useEffect(() => { if (gid) { setOut(''); setRemarks(''); setEOut(''); setErr(''); setSaving(false); setWimg({}); setEPhoto(''); } }, [gid]);
+  useEffect(() => { if (gid) { setOut(''); setRemarks(''); setEOut(''); setErr(''); setSaving(false); } }, [gid]);
   if (!g) return null;
   const ip = Number(g.session.input_weight || g.quantity);
   const op = Number(out);
@@ -287,12 +282,9 @@ function StopModal({ g, onDismiss, onDone }) {
     if (!(op > 0)) { setEOut('Enter the total blended weight'); return; }
     if (op > ip + 0.01) { setEOut(`Cannot be more than total ingredients (${fmt(ip)} kg)`); return; }
     setEOut('');
-    const ph = photoGate(wimg, op, REQUIRE_WEIGHT_PHOTO, 'blended weight');
-    setEPhoto(ph.error);
-    if (ph.error) return;
     setSaving(true); setErr('');
     try {
-      const r = await api.post('/blending/stop', { session_id: g.session.id, output_weight: out, remarks: remarks.trim() || undefined, weight_photo_id: ph.photoId || undefined });
+      const r = await api.post('/blending/stop', { session_id: g.session.id, output_weight: out, remarks: remarks.trim() || undefined });
       setSaving(false);
       onDone(r.data.data);
     } catch (x) { setErr(errMsg(x)); setSaving(false); }
@@ -304,7 +296,7 @@ function StopModal({ g, onDismiss, onDone }) {
       footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} label="Stop & Save" />}>
       <View>
         <View style={s.stopInfo}>
-         <Text style={s.stopInfoText}>The end time is taken automatically when you press Stop & Save. The batch then goes to Lab Testing and must pass QC approval before Packing. This entry cannot be edited.</Text>
+          <Text style={s.stopInfoText}>The end time is taken automatically when you press Stop & Save. The batch then goes to Lab Testing and must pass QC approval before Packing. This entry cannot be edited.</Text>
         </View>
         <FormRow>
           <FormField label="Total ingredients (kg)" value={String(fmt(ip))} editable={false} />
@@ -313,16 +305,12 @@ function StopModal({ g, onDismiss, onDone }) {
         <Text style={{ color: loss !== null && loss > 12 ? COLORS.danger : COLORS.grey, fontWeight: '700', marginBottom: 8 }}>
           Wastage: {wastage === null ? '–' : `${fmt(wastage)} kg`}   |   Loss: {loss === null ? '–' : `${loss} %`}
         </Text>
-        <WeightImageVerify key={`b${g.session.id}`} scopeKey={`BLENDING:${g.session.id}`} title="BLENDED WEIGHT PHOTO" required={REQUIRE_WEIGHT_PHOTO}
-          enteredWeight={out} batchId={g.batch_id} materialId={null} error={ePhoto} onChange={setWimg}
-          uploadFn={({ uri, enteredWeight }) => uploadProcessWeightPhoto('blending', { uri, enteredWeight, sessionId: g.session.id })} />
         <FormField label="Remarks" multiline value={remarks} onChangeText={setRemarks} maxLength={255} />
         <ErrorBox text={err} />
       </View>
     </ModalShell>
   );
 }
-
 /* ------------------------------ history tab ------------------------------ */
 function HistoryList({ search }) {
   const list = usePagedList('/blending', { search: search || undefined });
