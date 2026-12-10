@@ -48,6 +48,12 @@ const GROUPS = [
     { module: 'sales_return', label: 'Sales Returns (credit notes)', actions: [V, C, E], needs: ['sales_invoice'], labels: { edit: 'Settle / cancel return' } },
     { module: 'sales_dispatch', label: 'Dispatch (delivery challan)', actions: [V, C, E], needs: ['sales_invoice'], labels: { edit: 'Mark delivered / cancel' } },
     { module: 'finished_goods', label: 'Finished Goods', actions: [V, C], labels: { create: 'Add opening stock' } },
+    { module: 'stall', label: 'Stalls', actions: [V, C, E, D], labels: { create: 'Create stall', edit: 'Edit stall details', delete: 'Cancel stall (stock goes back)' } },
+    { module: 'stall_issue', label: 'Stall: Issue Stock', actions: [V, C], needs: ['stall', 'finished_goods'], labels: { create: 'Issue finished goods to a stall' } },
+    { module: 'stall_sales', label: 'Stall: Sales', actions: [V, C], needs: ['stall'], labels: { create: 'Record stall sales' } },
+    { module: 'stall_return', label: 'Stall: Return', actions: [V, C], needs: ['stall'], labels: { create: 'Return unsold packets to stock' } },
+    { module: 'stall_close', label: 'Stall: Close', actions: [V, C], needs: ['stall'], labels: { create: 'Close a stall' } },
+    { module: 'stall_report', label: 'Stall Report', actions: [V], needs: ['stall'] },
   ] },
   { key: 'reports', title: 'Stock & Reports', icon: 'chart-box', modules: [
     { module: 'stock', label: 'Material Stock', actions: [V, C, E], needs: ['material'], labels: { create: 'Receipt / issue', edit: 'Stock correction' } },

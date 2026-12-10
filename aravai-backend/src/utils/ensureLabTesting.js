@@ -7,6 +7,26 @@ module.exports = async function ensureLabTesting(pool, log = console) {
   const hasTable = async (t) => Number((await one('SELECT COUNT(*) AS n FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?', [db, t])).n) > 0;
   const hasCol = async (t, c) => Number((await one('SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?', [db, t, c])).n) > 0;
 
+  // FIRST: Packing, Finished Goods, Sales dashboard / report all read these batch_master columns.
+  // They are added before the lab_* tables, so a problem creating a lab table can never leave them missing.
+  /* ---------- Finished-product QC status on the batch (separate from raw QC) ---------- */
+  if (!(await hasCol('batch_master', 'fp_qc_status'))) {
+    // Added as LEGACY_APPROVED so every batch that exists today stays sellable,
+    // then the default is switched so new batches start as NOT_STARTED.
+    await q(`ALTER TABLE batch_master ADD COLUMN fp_qc_status
+      ENUM('NOT_STARTED','PENDING','APPROVED','PARTIAL','REJECTED','HOLD','LEGACY_APPROVED') NOT NULL DEFAULT 'LEGACY_APPROVED'`);
+    await q(`ALTER TABLE batch_master ALTER COLUMN fp_qc_status SET DEFAULT 'NOT_STARTED'`);
+    log.log('Lab: added batch_master.fp_qc_status (existing batches = LEGACY_APPROVED)');
+  }
+  const bcols = [
+    ['fp_qc_approved_kg', 'DECIMAL(14,3) NULL'],
+    ['fp_qc_by', 'INT UNSIGNED NULL'],
+    ['fp_qc_at', 'DATETIME NULL'],
+    ['fp_qc_remarks', 'VARCHAR(255) NULL'],
+  ];
+  for (const [c, def] of bcols) {
+    if (!(await hasCol('batch_master', c))) { await q(`ALTER TABLE batch_master ADD COLUMN ${c} ${def}`); log.log(`Lab: added batch_master.${c}`); }
+  }
   /* ---------- Configuration (nothing hardcoded) ---------- */
   if (!(await hasTable('lab_test_configs'))) {
     await q(`
@@ -112,24 +132,6 @@ module.exports = async function ensureLabTesting(pool, log = console) {
     log.log('Lab: created lab_test_results');
   }
 
-  /* ---------- Finished-product QC status on the batch (separate from raw QC) ---------- */
-  if (!(await hasCol('batch_master', 'fp_qc_status'))) {
-    // Added as LEGACY_APPROVED so every batch that exists today stays sellable,
-    // then the default is switched so new batches start as NOT_STARTED.
-    await q(`ALTER TABLE batch_master ADD COLUMN fp_qc_status
-      ENUM('NOT_STARTED','PENDING','APPROVED','PARTIAL','REJECTED','HOLD','LEGACY_APPROVED') NOT NULL DEFAULT 'LEGACY_APPROVED'`);
-    await q(`ALTER TABLE batch_master ALTER COLUMN fp_qc_status SET DEFAULT 'NOT_STARTED'`);
-    log.log('Lab: added batch_master.fp_qc_status (existing batches = LEGACY_APPROVED)');
-  }
-  const bcols = [
-    ['fp_qc_approved_kg', 'DECIMAL(14,3) NULL'],
-    ['fp_qc_by', 'INT UNSIGNED NULL'],
-    ['fp_qc_at', 'DATETIME NULL'],
-    ['fp_qc_remarks', 'VARCHAR(255) NULL'],
-  ];
-  for (const [c, def] of bcols) {
-    if (!(await hasCol('batch_master', c))) { await q(`ALTER TABLE batch_master ADD COLUMN ${c} ${def}`); log.log(`Lab: added batch_master.${c}`); }
-  }
   /* ---------- Added with the engine ---------- */
   if (!(await hasCol('lab_tests', 'consumed_qty'))) {
     await q('ALTER TABLE lab_tests ADD COLUMN consumed_qty DECIMAL(14,3) NOT NULL DEFAULT 0.000 AFTER tested_qty');

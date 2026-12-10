@@ -65,6 +65,11 @@ import BusinessReportScreen from './src/screens/reports/BusinessReportScreen';
 import SalesDashboardScreen from './src/screens/sales/SalesDashboardScreen';
 import ReturnListScreen from './src/screens/sales/ReturnListScreen';
 import ReturnDetailScreen from './src/screens/sales/ReturnDetailScreen';
+import StallDashboardScreen from './src/screens/stall/StallDashboardScreen';
+import StallListScreen from './src/screens/stall/StallListScreen';
+import StallDetailScreen from './src/screens/stall/StallDetailScreen';
+import StallReportsScreen from './src/screens/stall/StallReportsScreen';
+
 import DispatchListScreen from './src/screens/sales/DispatchListScreen';
 import DispatchDetailScreen from './src/screens/sales/DispatchDetailScreen';
 import OrderDispatchReportScreen from './src/screens/reports/OrderDispatchReportScreen';
@@ -76,6 +81,8 @@ import WastageScreen from './src/screens/wastage/WastageScreen';
 import { linking } from './src/linking';    
 import LabTestListScreen from './src/screens/lab/LabTestListScreen';
 import LabConfigScreen from './src/screens/lab/LabConfigScreen';
+import StallReturnListScreen from './src/screens/stall/StallReturnListScreen';
+
 
 
 import BundlingListScreen from './src/screens/production/BundlingListScreen';
@@ -153,6 +160,8 @@ function Root() {
                 <Stack.Screen name="LabConfigList" component={LabConfigScreen} options={{ title: 'Lab Test Configuration' }} />
   <Stack.Screen name="GrindingList" component={GrindingListScreen} options={{ title: 'Grinding' }} />
    <Stack.Screen name="TrackingList" component={TrackingBoardScreen} options={{ title: 'Batch Tracking' }} />
+      <Stack.Screen name="StallReturnList" component={StallReturnListScreen} />
+
    <Stack.Screen name="TrackingDetail" component={TrackingDetailScreen} options={{ title: 'Batch Timeline' }} />
    <Stack.Screen name="OverviewList" component={OverviewListScreen} options={{ title: 'Material Overview' }} />
    <Stack.Screen name="OverviewMaterial" component={OverviewMaterialScreen} options={{ title: 'Material Trace' }} />
@@ -181,6 +190,11 @@ function Root() {
         <Stack.Screen name="SalesDashboard" component={SalesDashboardScreen} options={{ title: 'Sales Dashboard' }} />
         <Stack.Screen name="ReturnList" component={ReturnListScreen} options={{ title: 'Sales Returns' }} />
         <Stack.Screen name="ReturnDetail" component={ReturnDetailScreen} options={{ title: 'Sales Return' }} />
+           <Stack.Screen name="StallDashboard" component={StallDashboardScreen} options={{ title: 'Stall Dashboard' }} />
+        <Stack.Screen name="StallList" component={StallListScreen} options={{ title: 'Stalls' }} />
+        <Stack.Screen name="StallDetail" component={StallDetailScreen} options={{ title: 'Stall' }} />
+        <Stack.Screen name="StallReports" component={StallReportsScreen} options={{ title: 'Stall Reports' }} />
+
         <Stack.Screen name="DispatchList" component={DispatchListScreen} options={{ title: 'Dispatch' }} />
         <Stack.Screen name="DispatchDetail" component={DispatchDetailScreen} options={{ title: 'Delivery Challan' }} />
         <Stack.Screen name="StockFlowReport" component={StockFlowReportScreen} options={{ title: 'Stock Flow' }} />

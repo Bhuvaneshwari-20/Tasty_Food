@@ -54,7 +54,7 @@ export default function ReturnListScreen({ navigation }) {
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
-      <PageToolbar icon="keyboard-return" title="Sales Returns"
+      <PageToolbar icon="keyboard-return" title="Sales Return"
         desc={sum ? `${sum.count} credit note${sum.count === 1 ? '' : 's'} · ${sum.PENDING} to settle · credited ${money(sum.credited)}` : 'GST credit notes for packets returned against an invoice'}
         search={search} onSearch={setSearch} placeholder="Search credit note / invoice / customer"
         addLabel="New Return" onAdd={can('sales_return', 'create') ? () => setShowForm(true) : null}>

@@ -1,0 +1,643 @@
+// Stall Management: finished goods taken to a stall / exhibition, sold there, and the rest brought back.
+//   create / issue  -> packets leave Finished Goods (finishedGoodsService.issueToStall, lots recorded in stall_stock_picks)
+//   sales           -> money taken at the stall (stall_sales_entries). NOT a customer invoice: no GST, no customer credit, no stock movement
+//   return          -> unsold packets go back to the exact lots they came from (finishedGoodsService.returnFromStall)
+//   close / cancel  -> close needs issued = sold + returned; cancel puts everything back, only while nothing was sold or returned
+// Stock arithmetic lives in finishedGoodsService; this file only decides how much, and keeps the stall's own books.
+const { pool, withTransaction } = require('../config/db');
+const { audit } = require('../utils/audit');
+const AppError = require('../utils/AppError');
+const v = require('../utils/validate');
+const { nextNumber } = require('../utils/numbering');
+const fg = require('./finishedGoodsService');
+
+const ACTIVE = ['OPEN', 'PARTIALLY_RETURNED'];            // stock can still move
+const STATUSES = ['OPEN', 'PARTIALLY_RETURNED', 'CLOSED', 'CANCELLED'];
+const r2 = (n) => Math.round(Number(n || 0) * 100) / 100;
+const MAX_LINES = 100;
+const MAX_QTY = 100000000;
+
+// this system has one company today (company_id stays NULL); the null-safe compare keeps stalls apart as soon as users carry a company
+const companyOf = (user) => (user && user.company_id ? Number(user.company_id) : null);
+
+/* ---------- input helpers ---------- */
+const qty = (x, label) => {
+  const n = v.intRange(x, label, 1, MAX_QTY);
+  if (n === undefined) throw new AppError(`Enter ${label}`);
+  return n;
+};
+const price = (x, label = 'Selling price') => {
+  const n = v.num(x, label, { max: 10000000, decimals: 2 });
+  if (!(n > 0)) throw new AppError(`${label} must be greater than 0`);
+  return n;
+};
+const phone = (x) => {
+  const s = v.optStr(x, 'Contact number', 15);
+  if (s && !/^[0-9+\-\s]{7,15}$/.test(s)) throw new AppError('Contact number is not valid');
+  return s;
+};
+const reqKey = (x) => {
+  const s = v.optStr(x, 'Request key', 64);
+  return s || null;
+};
+const lines = (body) => {
+  const arr = Array.isArray(body && body.items) ? body.items : null;
+  if (!arr || !arr.length) throw new AppError('Add at least one item');
+  if (arr.length > MAX_LINES) throw new AppError(`At most ${MAX_LINES} items at a time`);
+  return arr;
+};
+
+/* ---------- payments: money received for the stall's sales ---------- */
+const PAY_MODES = ['CASH', 'UPI', 'BANK_TRANSFER', 'CHEQUE', 'OTHER'];
+// sales - paid, read inside the stall's transaction (the stall row is locked, so two payments cannot both pass)
+async function moneyOf(conn, stallId) {
+  const [[x]] = await conn.query(
+    `SELECT (SELECT COALESCE(SUM(total_amount),0) FROM stall_sales_entries WHERE stall_id = ?) AS sales,
+            (SELECT COALESCE(SUM(amount),0) FROM stall_payments WHERE stall_id = ?) AS paid`, [stallId, stallId]);
+  return { sales: r2(x.sales), paid: r2(x.paid), balance: r2(Number(x.sales) - Number(x.paid)) };
+}
+// p = { payment_date, payment_mode, amount, reference_no, received_by, request_key, remarks }
+async function insertPayment(conn, stall, p, userId) {
+  const amount = price(p.amount, 'Amount received');
+  const mode = String(p.payment_mode || 'CASH').toUpperCase();
+  if (!PAY_MODES.includes(mode)) throw new AppError(`Payment mode must be one of ${PAY_MODES.join(', ')}`);
+  const date = v.date(p.payment_date, 'Payment date');
+  const ref = v.optStr(p.reference_no, 'Reference number', 60);
+  const by = v.optStr(p.received_by, 'Received by', 100);
+  const remarks = v.optStr(p.remarks, 'Remarks', 255);
+  const key = reqKey(p.request_key);
+  if (key) {
+    const [[dup]] = await conn.query('SELECT id FROM stall_payments WHERE stall_id = ? AND request_key = ?', [stall.id, key]);
+    if (dup) throw new AppError('This payment was already saved (duplicate request)', 409);
+  }
+  const m = await moneyOf(conn, stall.id);
+  if (amount > m.balance + 0.004) throw new AppError(`Amount received (${amount}) is more than the balance to be paid (${m.balance}). Sales ${m.sales}, already paid ${m.paid}`);
+  const [[twin]] = await conn.query(
+    `SELECT id FROM stall_payments WHERE stall_id = ? AND payment_date = ? AND payment_mode = ? AND amount = ? AND created_by = ? AND created_at >= DATE_SUB(NOW(), INTERVAL 5 SECOND) LIMIT 1`,
+    [stall.id, date, mode, amount, userId]);
+  if (twin) throw new AppError('The same payment was just saved. Not saved again', 409);
+  const [r] = await conn.query(
+    'INSERT INTO stall_payments (stall_id, payment_date, payment_mode, amount, reference_no, received_by, request_key, remarks, created_by) VALUES (?,?,?,?,?,?,?,?,?)',
+    [stall.id, date, mode, amount, ref, by, key, remarks, userId]);
+  return { id: r.insertId, payment_date: date, payment_mode: mode, amount, sales_amount: m.sales, paid_amount: r2(m.paid + amount), balance_amount: r2(m.balance - amount) };
+}
+
+/* ---------- loading ---------- */
+// lock the stall row: every stock operation on one stall runs one after the other
+async function lockStall(conn, idRaw, user) {
+  const id = v.toId(idRaw, 'stall');
+  const [[s]] = await conn.query('SELECT * FROM stalls WHERE id = ? AND company_id <=> ? FOR UPDATE', [id, companyOf(user)]);
+  if (!s) throw new AppError('Stall not found', 404);
+  return s;
+}
+const mustBeActive = (s, what) => {
+  if (!ACTIVE.includes(s.status)) throw new AppError(`Stall ${s.stall_no} is ${s.status.toLowerCase().replace('_', ' ')}. ${what} is not allowed`, 409);
+};
+
+// the item a line points to (by stall_item_id, or by pack size + optional batch), locked, and of THIS stall only
+async function findItem(conn, stallId, line) {
+  let rows;
+  if (line.stall_item_id) {
+    [rows] = await conn.query(
+      `SELECT i.*, p.product_name, r.sku_code, r.packing_size_label FROM stall_items i
+         JOIN product_master p ON p.id = i.product_id JOIN product_packing_rates r ON r.id = i.rate_id
+        WHERE i.id = ? AND i.stall_id = ? FOR UPDATE`, [v.toId(line.stall_item_id, 'stall item'), stallId]);
+  } else if (line.packing_rate_id) {
+    const rateId = v.toId(line.packing_rate_id, 'pack size');
+    const batchId = line.batch_id ? v.toId(line.batch_id, 'batch') : null;
+    [rows] = await conn.query(
+      `SELECT i.*, p.product_name, r.sku_code, r.packing_size_label FROM stall_items i
+         JOIN product_master p ON p.id = i.product_id JOIN product_packing_rates r ON r.id = i.rate_id
+        WHERE i.stall_id = ? AND i.rate_id = ? AND (? IS NULL OR i.batch_id = ?) ORDER BY i.id FOR UPDATE`, [stallId, rateId, batchId, batchId]);
+    if (rows.length > 1) throw new AppError('This pack size was issued from more than one batch. Send stall_item_id');
+  } else throw new AppError('Choose the item (stall_item_id or packing_rate_id)');
+  if (!rows.length) throw new AppError('That item was not issued to this stall', 404);
+  return rows[0];
+}
+const itemName = (i) => `${i.product_name} ${i.packing_size_label || ''}`.trim();
+const pendingOf = (i) => Number(i.issued_qty) - Number(i.sold_qty) - Number(i.returned_qty);
+
+// status follows the quantities: all reconciled -> CLOSED, something returned -> PARTIALLY_RETURNED, else OPEN
+async function refreshStatus(conn, stallId, userId) {
+  const [[t]] = await conn.query(
+    'SELECT COALESCE(SUM(issued_qty),0) AS issued, COALESCE(SUM(sold_qty),0) AS sold, COALESCE(SUM(returned_qty),0) AS returned FROM stall_items WHERE stall_id = ?', [stallId]);
+  const issued = Number(t.issued), sold = Number(t.sold), returned = Number(t.returned);
+  const pending = issued - sold - returned;
+  let status = 'OPEN';
+  if (issued > 0 && pending === 0) status = 'CLOSED';
+  else if (returned > 0) status = 'PARTIALLY_RETURNED';
+  if (status === 'CLOSED') {
+    await conn.query("UPDATE stalls SET status = 'CLOSED', closed_by = ?, closed_at = NOW(), updated_by = ? WHERE id = ?", [userId, userId, stallId]);
+    await conn.query("UPDATE stall_items SET status = 'CLOSED' WHERE stall_id = ?", [stallId]);
+  } else {
+    await conn.query('UPDATE stalls SET status = ?, updated_by = ? WHERE id = ?', [status, userId, stallId]);
+  }
+  return { status, issued, sold, returned, pending };
+}
+
+/* ---------- issue stock (shared by create-with-items and POST /:id/issue) ---------- */
+async function issueLines(conn, stall, body, userId, ip) {
+  const issueDate = v.date(body.issue_date, 'Issue date');
+  const key = reqKey(body.request_key);
+  const remarks = v.optStr(body.remarks, 'Remarks', 255);
+  if (key) {
+    const [[dup]] = await conn.query('SELECT id FROM stall_issues WHERE stall_id = ? AND request_key = ?', [stall.id, key]);
+    if (dup) throw new AppError('This issue was already saved (duplicate request)', 409);
+  }
+  // clean the lines; the same pack size + batch twice is one line. Fixed order (by pack size) so two stalls never lock stock rows in opposite order.
+  const merged = new Map();
+  for (const l of lines(body)) {
+    const rateId = v.toId(l.packing_rate_id, 'pack size');
+    const batchId = l.batch_id ? v.toId(l.batch_id, 'batch') : null;
+    const lotId = l.fg_stock_id ? v.toId(l.fg_stock_id, 'stock lot') : null;
+    const k = `${rateId}:${batchId || 0}:${lotId || 0}`;
+    const q = qty(l.quantity, 'Quantity');
+    const sp = l.selling_price === undefined || l.selling_price === null || l.selling_price === '' ? null : price(l.selling_price);
+    const prev = merged.get(k);
+    if (prev) { prev.quantity += q; if (sp) prev.selling_price = sp; } else merged.set(k, { rateId, batchId, lotId, quantity: q, selling_price: sp });
+  }
+  const work = [...merged.values()].sort((a, b) => a.rateId - b.rateId || (a.batchId || 0) - (b.batchId || 0) || (a.lotId || 0) - (b.lotId || 0));
+  const total = work.reduce((a, l) => a + l.quantity, 0);
+
+  const [h] = await conn.query('INSERT INTO stall_issues (stall_id, issue_date, total_qty, request_key, remarks, created_by) VALUES (?,?,?,?,?,?)',
+    [stall.id, issueDate, total, key, remarks, userId]);
+  const done = [];
+  for (const l of work) {
+    const [[rate]] = await conn.query(
+      `SELECT r.id, r.product_id, r.sku_code, r.packing_size_label, r.mrp, r.is_active, p.product_name
+         FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id WHERE r.id = ?`, [l.rateId]);
+    if (!rate) throw new AppError('Pack size not found', 404);
+    if (!rate.is_active) throw new AppError(`${rate.sku_code} is inactive`);
+    const label = `${rate.product_name} ${rate.packing_size_label || ''}`.trim();
+    if (l.batchId) {
+      const [[b]] = await conn.query('SELECT id, product_id FROM batch_master WHERE id = ?', [l.batchId]);
+      if (!b || Number(b.product_id) !== Number(rate.product_id)) throw new AppError(`That batch is not a batch of ${rate.product_name}`);
+    }
+    // stock out of Finished Goods (locks the lots, checks QC and availability, writes the OUTWARD ledger rows)
+    const picks = await fg.issueToStall(conn, { rateId: l.rateId, qty: l.quantity, batchId: l.batchId, stockLotId: l.lotId, label, txnDate: issueDate, stallId: stall.id, stallNo: stall.stall_no, userId,
+      remarks: `Issued to stall ${stall.stall_no}` });
+    // the stall's own line for this pack size (+ batch)
+    const [[ex]] = await conn.query('SELECT id, selling_price FROM stall_items WHERE stall_id = ? AND rate_id = ? AND batch_id <=> ? FOR UPDATE', [stall.id, l.rateId, l.batchId]);
+    let itemId;
+    if (ex) {
+      itemId = ex.id;
+      await conn.query('UPDATE stall_items SET issued_qty = issued_qty + ?, selling_price = ?, status = ? WHERE id = ?', [l.quantity, l.selling_price || ex.selling_price, 'OPEN', itemId]);
+    } else {
+      const [ins] = await conn.query('INSERT INTO stall_items (stall_id, product_id, rate_id, batch_id, issued_qty, selling_price) VALUES (?,?,?,?,?,?)',
+        [stall.id, rate.product_id, l.rateId, l.batchId, l.quantity, l.selling_price || Number(rate.mrp) || 0]);
+      itemId = ins.insertId;
+    }
+    for (const p of picks) {
+      await conn.query('INSERT INTO stall_stock_picks (stall_item_id, issue_id, stock_lot_id, batch_id, issued_qty, unit_cost) VALUES (?,?,?,?,?,?)',
+        [itemId, h.insertId, p.fg_stock_id, p.batch_id, p.quantity, p.unit_cost]);
+    }
+    done.push({ stall_item_id: itemId, packing_rate_id: l.rateId, product_name: rate.product_name, sku_code: rate.sku_code, quantity: l.quantity,
+      lots: picks.map((p) => ({ stock_lot_id: p.fg_stock_id, batch_id: p.batch_id, quantity: p.quantity })) });
+  }
+  // a stall that had everything reconciled is CLOSED: more stock cannot be added to it (stall was locked as active before this call)
+  const st = await refreshStatus(conn, stall.id, userId);
+  const result = { issue_id: h.insertId, stall_id: stall.id, stall_no: stall.stall_no, issue_date: issueDate, total_qty: total, items: done, status: st.status };
+  await audit({ userId, action: 'ISSUE', table: 'stalls', recordId: stall.id, newValues: result, ip }, conn);
+  return result;
+}
+
+/* ---------- list ---------- */
+const TOTALS = `COALESCE((SELECT SUM(i.issued_qty) FROM stall_items i WHERE i.stall_id = s.id), 0) AS issued_qty,
+       COALESCE((SELECT SUM(i.sold_qty) FROM stall_items i WHERE i.stall_id = s.id), 0) AS sold_qty,
+       COALESCE((SELECT SUM(i.returned_qty) FROM stall_items i WHERE i.stall_id = s.id), 0) AS returned_qty,
+       COALESCE((SELECT SUM(e.total_amount) FROM stall_sales_entries e WHERE e.stall_id = s.id), 0) AS sales_amount,
+       COALESCE((SELECT SUM(py.amount) FROM stall_payments py WHERE py.stall_id = s.id), 0) AS paid_amount`;
+
+const withPending = (r) => {
+  const issued = Number(r.issued_qty), sold = Number(r.sold_qty), returned = Number(r.returned_qty);
+  return { ...r, issued_qty: issued, sold_qty: sold, returned_qty: returned, pending_qty: r.status === 'CANCELLED' ? 0 : issued - sold - returned, sales_amount: Number(r.sales_amount),
+    paid_amount: Number(r.paid_amount), balance_amount: r2(Number(r.sales_amount) - Number(r.paid_amount)) };
+};
+
+async function list(q = {}, user) {
+  const { page, limit, offset } = v.paging(q);
+  const args = [companyOf(user)];
+  let w = 'WHERE s.company_id <=> ?';
+  const search = v.clean(q.search);
+  if (search) {
+    w += ' AND (s.stall_no LIKE ? OR s.company_name LIKE ? OR s.stall_name LIKE ? OR s.location LIKE ? OR s.responsible_person LIKE ?)';
+    args.push(...Array(5).fill(`%${search}%`));
+  }
+  const status = v.clean(q.status);
+  if (status) {
+    if (status === 'ACTIVE') w += " AND s.status IN ('OPEN','PARTIALLY_RETURNED')";
+    else {
+      if (!STATUSES.includes(status)) throw new AppError(`Status must be one of ${STATUSES.join(', ')}`);
+      w += ' AND s.status = ?'; args.push(status);
+    }
+  }
+  if (v.clean(q.from)) { w += ' AND s.stall_date >= ?'; args.push(v.date(q.from, 'From', { allowFuture: true })); }
+  if (v.clean(q.to)) { w += ' AND s.stall_date <= ?'; args.push(v.date(q.to, 'To', { allowFuture: true })); }
+  const [[c]] = await pool.query(`SELECT COUNT(*) AS n FROM stalls s ${w}`, args);
+  const [rows] = await pool.query(
+    `SELECT s.id, s.stall_no, s.company_name, s.stall_name, s.location, s.stall_date, s.responsible_person, s.contact_number, s.remarks, s.status, s.created_at,
+            u.full_name AS created_by_name, ${TOTALS}
+       FROM stalls s LEFT JOIN users u ON u.id = s.created_by ${w} ORDER BY s.stall_date DESC, s.id DESC LIMIT ? OFFSET ?`, [...args, limit, offset]);
+  return { items: rows.map(withPending), page, limit, total: Number(c.n), total_pages: Math.max(Math.ceil(Number(c.n) / limit), 1) };
+}
+
+/* ---------- stall return list (all returns of all stalls; opened from the Stall menu) ---------- */
+// GET /stalls/returns/list?search&from&to&page&limit  -> one row per stall return (SRT-...) with what came back and the stall's money position
+async function listReturns(q = {}, user) {
+  const { page, limit, offset } = v.paging(q);
+  const args = [companyOf(user)];
+  let w = 'WHERE s.company_id <=> ?';
+  const search = v.clean(q.search);
+  if (search) { w += ' AND (t.return_no LIKE ? OR s.stall_no LIKE ? OR s.stall_name LIKE ? OR s.company_name LIKE ?)'; args.push(...Array(4).fill(`%${search}%`)); }
+  if (v.clean(q.from)) { w += ' AND t.return_date >= ?'; args.push(v.date(q.from, 'From', { allowFuture: true })); }
+  if (v.clean(q.to)) { w += ' AND t.return_date <= ?'; args.push(v.date(q.to, 'To', { allowFuture: true })); }
+  const [[c]] = await pool.query(`SELECT COUNT(*) AS n FROM stall_returns t JOIN stalls s ON s.id = t.stall_id ${w}`, args);
+  const [rows] = await pool.query(
+    `SELECT t.id, t.return_no, t.return_date, t.total_return_qty, t.remarks, t.status, t.created_at, s.id AS stall_id, s.stall_no, s.company_name, s.stall_name, u.full_name AS created_by_name,
+            COALESCE((SELECT SUM(e.total_amount) FROM stall_sales_entries e WHERE e.stall_id = s.id), 0) AS sales_amount,
+            COALESCE((SELECT SUM(py.amount) FROM stall_payments py WHERE py.stall_id = s.id), 0) AS paid_amount
+       FROM stall_returns t JOIN stalls s ON s.id = t.stall_id LEFT JOIN users u ON u.id = t.created_by
+       ${w} ORDER BY t.return_date DESC, t.id DESC LIMIT ? OFFSET ?`, [...args, limit, offset]);
+  const [lines] = rows.length ? await pool.query(
+    `SELECT ri.return_id, p.product_name, r.packing_size_label, SUM(ri.return_qty) AS qty
+       FROM stall_return_items ri JOIN product_master p ON p.id = ri.product_id JOIN product_packing_rates r ON r.id = ri.rate_id
+      WHERE ri.return_id IN (?) GROUP BY ri.return_id, ri.product_id, ri.rate_id ORDER BY ri.return_id`, [rows.map((x) => x.id)]) : [[]];
+  const items = rows.map((x) => ({
+    ...x, total_return_qty: Number(x.total_return_qty), sales_amount: Number(x.sales_amount), paid_amount: Number(x.paid_amount),
+    balance_amount: r2(Number(x.sales_amount) - Number(x.paid_amount)),
+    products: lines.filter((l) => l.return_id === x.id).map((l) => ({ product_name: l.product_name, packing_size_label: l.packing_size_label, qty: Number(l.qty) })),
+  }));
+  return { items, page, limit, total: Number(c.n), total_pages: Math.max(Math.ceil(Number(c.n) / limit), 1) };
+}
+
+/* ---------- one stall with everything under it ---------- */
+async function getById(idRaw, user) {
+  const id = v.toId(idRaw, 'stall');
+  const [[s]] = await pool.query(
+    `SELECT s.*, cu.full_name AS created_by_name, ${TOTALS} FROM stalls s LEFT JOIN users cu ON cu.id = s.created_by WHERE s.id = ? AND s.company_id <=> ?`, [id, companyOf(user)]);
+  if (!s) throw new AppError('Stall not found', 404);
+  const [items] = await pool.query(
+    `SELECT i.id, i.product_id, i.rate_id AS packing_rate_id, i.batch_id, b.batch_no, p.product_name, r.sku_code, r.packing_size_label,
+            i.issued_qty, i.sold_qty, i.returned_qty, (i.issued_qty - i.sold_qty - i.returned_qty) AS pending_qty, i.selling_price, i.status,
+            COALESCE((SELECT SUM(e.total_amount) FROM stall_sales_entries e WHERE e.stall_item_id = i.id), 0) AS sales_amount
+       FROM stall_items i JOIN product_master p ON p.id = i.product_id JOIN product_packing_rates r ON r.id = i.rate_id LEFT JOIN batch_master b ON b.id = i.batch_id
+      WHERE i.stall_id = ? ORDER BY i.id`, [id]);
+  const [picks] = await pool.query(
+    `SELECT k.id, k.stall_item_id, k.issue_id, k.stock_lot_id, k.batch_id, b.batch_no, k.issued_qty, k.returned_qty, k.unit_cost
+       FROM stall_stock_picks k JOIN stall_items i ON i.id = k.stall_item_id LEFT JOIN batch_master b ON b.id = k.batch_id WHERE i.stall_id = ? ORDER BY k.id`, [id]);
+  const [issues] = await pool.query(
+    `SELECT x.id, x.issue_date, x.total_qty, x.remarks, x.created_at, u.full_name AS created_by_name FROM stall_issues x LEFT JOIN users u ON u.id = x.created_by
+      WHERE x.stall_id = ? ORDER BY x.id`, [id]);
+  const [sales] = await pool.query(
+    `SELECT e.id, e.stall_item_id, e.sales_date, e.sold_qty, e.selling_price, e.total_amount, e.remarks, e.created_at, u.full_name AS created_by_name,
+            p.product_name, r.sku_code, r.packing_size_label
+       FROM stall_sales_entries e JOIN stall_items i ON i.id = e.stall_item_id JOIN product_master p ON p.id = i.product_id JOIN product_packing_rates r ON r.id = i.rate_id
+       LEFT JOIN users u ON u.id = e.created_by WHERE e.stall_id = ? ORDER BY e.sales_date DESC, e.id DESC`, [id]);
+  const [returns] = await pool.query(
+    `SELECT t.id, t.return_no, t.return_date, t.total_return_qty, t.remarks, t.status, t.created_at, u.full_name AS created_by_name
+       FROM stall_returns t LEFT JOIN users u ON u.id = t.created_by WHERE t.stall_id = ? ORDER BY t.id DESC`, [id]);
+  const [retItems] = returns.length ? await pool.query(
+    `SELECT ri.return_id, ri.stall_item_id, ri.product_id, ri.rate_id AS packing_rate_id, ri.batch_id, b.batch_no, ri.stock_lot_id, ri.return_qty, p.product_name, r.sku_code
+       FROM stall_return_items ri JOIN product_master p ON p.id = ri.product_id JOIN product_packing_rates r ON r.id = ri.rate_id LEFT JOIN batch_master b ON b.id = ri.batch_id
+      WHERE ri.return_id IN (?) ORDER BY ri.id`, [returns.map((x) => x.id)]) : [[]];
+  const [payments] = await pool.query(
+    `SELECT y.id, y.payment_date, y.payment_mode, y.amount, y.reference_no, y.received_by, y.remarks, y.created_at, u.full_name AS created_by_name
+       FROM stall_payments y LEFT JOIN users u ON u.id = y.created_by WHERE y.stall_id = ? ORDER BY y.payment_date DESC, y.id DESC`, [id]);
+  const num = (o, ks) => { const out = { ...o }; ks.forEach((k) => { out[k] = Number(o[k]); }); return out; };
+  return {
+    ...withPending(s),
+    items: items.map((i) => ({ ...num(i, ['issued_qty', 'sold_qty', 'returned_qty', 'pending_qty', 'selling_price', 'sales_amount']), lots: picks.filter((k) => k.stall_item_id === i.id).map((k) => num(k, ['issued_qty', 'returned_qty', 'unit_cost'])) })),
+    issues: issues.map((x) => num(x, ['total_qty'])),
+    sales: sales.map((x) => num(x, ['sold_qty', 'selling_price', 'total_amount'])),
+    payments: payments.map((x) => num(x, ['amount'])),
+    returns: returns.map((t) => ({ ...num(t, ['total_return_qty']), items: retItems.filter((x) => x.return_id === t.id).map((x) => num(x, ['return_qty'])) })),
+  };
+}
+
+/* ---------- create / edit ---------- */
+function header(body, old = {}) {
+  const pick = (k) => (body[k] === undefined ? old[k] : body[k]);
+  return {
+    company_name: v.reqStr(pick('company_name'), 'Company name', 150),
+    stall_name: v.reqStr(pick('stall_name'), 'Stall name', 150),
+    location: v.optStr(pick('location'), 'Location', 200),
+    stall_date: v.date(pick('stall_date'), 'Stall date', { allowFuture: true }),
+    responsible_person: v.optStr(pick('responsible_person'), 'Responsible person', 100),
+    contact_number: phone(pick('contact_number')),
+    remarks: v.optStr(pick('remarks'), 'Remarks', 255),
+  };
+}
+
+// body: stall fields; `items` (optional) issues stock in the same transaction: [{ packing_rate_id, quantity, batch_id?, selling_price? }]
+async function create(body, user, ip) {
+  const h = header(body);
+  const withStock = Array.isArray(body.items) && body.items.length > 0;
+  return withTransaction(async (conn) => {
+    const stallNo = await nextNumber(conn, 'STALL');
+    const [r] = await conn.query(
+      `INSERT INTO stalls (stall_no, company_name, stall_name, location, stall_date, responsible_person, contact_number, remarks, status, company_id, created_by)
+       VALUES (?,?,?,?,?,?,?,?,'OPEN',?,?)`,
+      [stallNo, h.company_name, h.stall_name, h.location, h.stall_date, h.responsible_person, h.contact_number, h.remarks, companyOf(user), user.id]);
+    const stall = { id: r.insertId, stall_no: stallNo, status: 'OPEN' };
+    await audit({ userId: user.id, action: 'CREATE', table: 'stalls', recordId: r.insertId, newValues: { stall_no: stallNo, ...h }, ip }, conn);
+    let issued = null;
+    if (withStock) issued = await issueLines(conn, stall, body, user.id, ip);
+    return { id: r.insertId, stall_no: stallNo, ...h, status: issued ? issued.status : 'OPEN', issue: issued };
+  });
+}
+
+async function update(idRaw, body, user, ip) {
+  return withTransaction(async (conn) => {
+    const s = await lockStall(conn, idRaw, user);
+    mustBeActive(s, 'Editing');
+    const h = header(body, s);
+    await conn.query(
+      'UPDATE stalls SET company_name = ?, stall_name = ?, location = ?, stall_date = ?, responsible_person = ?, contact_number = ?, remarks = ?, updated_by = ? WHERE id = ?',
+      [h.company_name, h.stall_name, h.location, h.stall_date, h.responsible_person, h.contact_number, h.remarks, user.id, s.id]);
+    await audit({ userId: user.id, action: 'UPDATE', table: 'stalls', recordId: s.id,
+      oldValues: { company_name: s.company_name, stall_name: s.stall_name, location: s.location, stall_date: s.stall_date, responsible_person: s.responsible_person, contact_number: s.contact_number, remarks: s.remarks },
+      newValues: h, ip }, conn);
+    return { id: s.id, stall_no: s.stall_no, ...h, status: s.status };
+  });
+}
+
+/* ---------- issue ---------- */
+async function issue(idRaw, body, user, ip) {
+  return withTransaction(async (conn) => {
+    const s = await lockStall(conn, idRaw, user);
+    mustBeActive(s, 'Issuing stock');
+    return issueLines(conn, s, body, user.id, ip);
+  });
+}
+
+/* ---------- sales at the stall ---------- */
+// body: { sales_date?, request_key?, remarks?, items: [{ stall_item_id | packing_rate_id, sold_qty, selling_price? }] }  (one flat entry without `items` also works)
+async function sales(idRaw, body, user, ip) {
+  const src = Array.isArray(body.items) ? body.items : [body];
+  if (!src.length) throw new AppError('Add at least one item');
+  if (src.length > MAX_LINES) throw new AppError(`At most ${MAX_LINES} items at a time`);
+  const salesDate = v.date(body.sales_date, 'Sales date');
+  const key = reqKey(body.request_key);
+  const remarks = v.optStr(body.remarks, 'Remarks', 255);
+  return withTransaction(async (conn) => {
+    const s = await lockStall(conn, idRaw, user);
+    mustBeActive(s, 'Recording sales');
+    if (key) {
+      const [[dup]] = await conn.query('SELECT id FROM stall_sales_entries WHERE stall_id = ? AND request_key LIKE ? LIMIT 1', [s.id, `${key}%`]);
+      if (dup) throw new AppError('These sales were already saved (duplicate request)', 409);
+    }
+    const out = [];
+    let n = 0;
+    for (const l of src) {
+      n += 1;
+      const item = await findItem(conn, s.id, l);   // row locked: sold quantity is read after every earlier entry
+      const q = qty(l.sold_qty !== undefined ? l.sold_qty : l.quantity, 'Sold quantity');
+      const left = pendingOf(item);
+      if (q > left) {
+        throw new AppError(`${itemName(item)}: only ${left} packets are left to sell (issued ${item.issued_qty}, sold ${item.sold_qty}, returned ${item.returned_qty})`);
+      }
+      const sp = l.selling_price === undefined || l.selling_price === null || l.selling_price === '' ? price(item.selling_price) : price(l.selling_price);
+      const amount = r2(q * sp);
+      // the same entry sent twice within seconds (double click) is refused even without a request key
+      const [[twin]] = await conn.query(
+        `SELECT id FROM stall_sales_entries WHERE stall_item_id = ? AND sales_date = ? AND sold_qty = ? AND selling_price = ? AND created_by = ?
+            AND created_at >= DATE_SUB(NOW(), INTERVAL 5 SECOND) LIMIT 1`, [item.id, salesDate, q, sp, user.id]);
+      if (twin) throw new AppError(`${itemName(item)}: the same sale was just saved. Not saved again`, 409);
+      const [r] = await conn.query(
+        `INSERT INTO stall_sales_entries (stall_id, stall_item_id, sales_date, sold_qty, selling_price, total_amount, request_key, remarks, created_by)
+         VALUES (?,?,?,?,?,?,?,?,?)`, [s.id, item.id, salesDate, q, sp, amount, key ? `${key}:${n}` : null, remarks, user.id]);
+      await conn.query('UPDATE stall_items SET sold_qty = sold_qty + ? WHERE id = ?', [q, item.id]);
+      out.push({ id: r.insertId, stall_item_id: item.id, product_name: item.product_name, sku_code: item.sku_code, sold_qty: q, selling_price: sp, total_amount: amount,
+        total_sold_qty: Number(item.sold_qty) + q, pending_qty: left - q });
+    }
+    // optional: money received together with these sales  { payment: { amount, payment_mode, reference_no } }  (same transaction)
+    let paid = null;
+    const pay = body.payment;
+    if (pay && Number(pay.amount) > 0) {
+      paid = await insertPayment(conn, s, { ...pay, payment_date: pay.payment_date || salesDate, request_key: key ? `${key}:pay` : null }, user.id);
+    }
+    const st = await refreshStatus(conn, s.id, user.id);
+    const result = { stall_id: s.id, stall_no: s.stall_no, sales_date: salesDate, total_amount: r2(out.reduce((a, x) => a + x.total_amount, 0)), entries: out, payment: paid, status: st.status, pending_qty: st.pending };
+    await audit({ userId: user.id, action: 'SALE', table: 'stall_sales_entries', recordId: out[0].id, newValues: result, ip }, conn);
+    return result;
+  });
+}
+
+/* ---------- money received later (after the sales were entered) ---------- */
+// body: { payment_date?, payment_mode, amount, reference_no?, received_by?, request_key?, remarks? }. Allowed on a CLOSED stall too (money can come after closing).
+async function addPayment(idRaw, body, user, ip) {
+  return withTransaction(async (conn) => {
+    const s = await lockStall(conn, idRaw, user);
+    if (s.status === 'CANCELLED') throw new AppError(`Stall ${s.stall_no} is cancelled. Payment is not allowed`, 409);
+    const p = await insertPayment(conn, s, body || {}, user.id);
+    const result = { stall_id: s.id, stall_no: s.stall_no, ...p };
+    await audit({ userId: user.id, action: 'CREATE', table: 'stall_payments', recordId: p.id, newValues: result, ip }, conn);
+    return result;
+  });
+}
+
+/* ---------- return of unsold packets ---------- */
+// body: { return_date?, request_key?, remarks?, items: [{ stall_item_id | packing_rate_id, return_qty }] }   or   { return_all: true } for everything still pending
+async function returnStock(idRaw, body, user, ip) {
+  const returnDate = v.date(body.return_date, 'Return date');
+  const key = reqKey(body.request_key);
+  const remarks = v.optStr(body.remarks, 'Remarks', 255);
+  const all = body.return_all === true || body.return_all === 'true';
+  if (!all) lines(body);
+  return withTransaction(async (conn) => {
+    const s = await lockStall(conn, idRaw, user);
+    mustBeActive(s, 'Returning stock');
+    if (key) {
+      const [[dup]] = await conn.query('SELECT id FROM stall_returns WHERE stall_id = ? AND request_key = ?', [s.id, key]);
+      if (dup) throw new AppError('This return was already saved (duplicate request)', 409);
+    }
+    let src = body.items;
+    if (all) {
+      const [open] = await conn.query('SELECT id, issued_qty - sold_qty - returned_qty AS pending FROM stall_items WHERE stall_id = ? AND issued_qty - sold_qty - returned_qty > 0 ORDER BY id', [s.id]);
+      if (!open.length) throw new AppError(`Nothing is pending to return for stall ${s.stall_no}`);
+      src = open.map((o) => ({ stall_item_id: o.id, return_qty: o.pending }));
+    }
+    // one return line per item (the same item twice is added up)
+    const want = new Map();
+    for (const l of src) {
+      const item = await findItem(conn, s.id, l);
+      const q = qty(l.return_qty !== undefined ? l.return_qty : l.quantity, 'Return quantity');
+      want.set(item.id, { item, q: (want.get(item.id)?.q || 0) + q });
+    }
+    const total = [...want.values()].reduce((a, x) => a + x.q, 0);
+    const returnNo = await nextNumber(conn, 'STALL_RETURN');
+    const [h] = await conn.query('INSERT INTO stall_returns (stall_id, return_no, return_date, total_return_qty, request_key, remarks, status, created_by) VALUES (?,?,?,?,?,?,?,?)',
+      [s.id, returnNo, returnDate, total, key, remarks, 'POSTED', user.id]);
+    const perLot = new Map();
+    const done = [];
+    for (const { item, q } of [...want.values()].sort((a, b) => a.item.id - b.item.id)) {
+      const max = pendingOf(item);
+      if (q > max) {
+        throw new AppError(`${itemName(item)}: only ${max} packets can be returned (issued ${item.issued_qty}, sold ${item.sold_qty}, already returned ${item.returned_qty}), but ${q} were entered`);
+      }
+      // back to the lots they came from, oldest issue first
+      const [picks] = await conn.query('SELECT id, stock_lot_id, batch_id, issued_qty, returned_qty FROM stall_stock_picks WHERE stall_item_id = ? AND issued_qty > returned_qty ORDER BY id FOR UPDATE', [item.id]);
+      let left = q;
+      const lots = [];
+      for (const k of picks) {
+        if (left <= 0) break;
+        const take = Math.min(left, Number(k.issued_qty) - Number(k.returned_qty));
+        await conn.query('UPDATE stall_stock_picks SET returned_qty = returned_qty + ? WHERE id = ?', [take, k.id]);
+        await conn.query(
+          'INSERT INTO stall_return_items (return_id, stall_item_id, pick_id, product_id, rate_id, batch_id, stock_lot_id, return_qty) VALUES (?,?,?,?,?,?,?,?)',
+          [h.insertId, item.id, k.id, item.product_id, item.rate_id, k.batch_id, k.stock_lot_id, take]);
+        perLot.set(k.stock_lot_id, (perLot.get(k.stock_lot_id) || 0) + take);
+        lots.push({ stock_lot_id: k.stock_lot_id, batch_id: k.batch_id, quantity: take });
+        left -= take;
+      }
+      if (left > 0) throw new AppError(`${itemName(item)}: the stock lots of this item do not add up. Return cancelled`, 409);
+      await conn.query('UPDATE stall_items SET returned_qty = returned_qty + ? WHERE id = ?', [q, item.id]);
+      done.push({ stall_item_id: item.id, product_name: item.product_name, sku_code: item.sku_code, return_qty: q, total_returned_qty: Number(item.returned_qty) + q, pending_qty: max - q, lots });
+    }
+    // Finished Goods: INWARD rows with the stall number as reference
+    await fg.returnFromStall(conn, [...perLot].map(([fg_stock_id, quantity]) => ({ fg_stock_id, quantity })),
+      { txnDate: returnDate, stallId: s.id, stallNo: s.stall_no, returnId: h.insertId, userId: user.id, remarks: `Stall return ${returnNo} from ${s.stall_no}` });
+    // optional: money received together with this return  { payment: { amount, payment_mode, reference_no } }  (same transaction)
+    let paid = null;
+    const pay = body.payment;
+    if (pay && Number(pay.amount) > 0) {
+      paid = await insertPayment(conn, s, { ...pay, payment_date: pay.payment_date || returnDate, request_key: key ? `${key}:pay` : null }, user.id);
+    }
+    const st = await refreshStatus(conn, s.id, user.id);
+    const result = { return_id: h.insertId, payment: paid, return_no: returnNo, stall_id: s.id, stall_no: s.stall_no, return_date: returnDate, total_return_qty: total, items: done, status: st.status, pending_qty: st.pending };
+    await audit({ userId: user.id, action: 'RETURN', table: 'stall_returns', recordId: h.insertId, newValues: result, ip }, conn);
+    return result;
+  });
+}
+
+/* ---------- close ---------- */
+async function close(idRaw, body, user, ip) {
+  const remarks = v.optStr(body && body.remarks, 'Remarks', 255);
+  return withTransaction(async (conn) => {
+    const s = await lockStall(conn, idRaw, user);
+    if (s.status === 'CLOSED') throw new AppError(`Stall ${s.stall_no} is already closed`, 409);
+    mustBeActive(s, 'Closing');
+    const [items] = await conn.query(
+      `SELECT i.id, i.issued_qty, i.sold_qty, i.returned_qty, p.product_name, r.packing_size_label FROM stall_items i
+         JOIN product_master p ON p.id = i.product_id JOIN product_packing_rates r ON r.id = i.rate_id WHERE i.stall_id = ? FOR UPDATE`, [s.id]);
+    const open = items.filter((i) => pendingOf(i) !== 0);
+    if (open.length) {
+      throw new AppError(`Stall ${s.stall_no} cannot be closed. Issued must equal sold + returned: ${open.map((i) => `${itemName(i)} has ${pendingOf(i)} pending`).join('; ')}`, 409);
+    }
+    await conn.query("UPDATE stalls SET status = 'CLOSED', closed_by = ?, closed_at = NOW(), updated_by = ?, remarks = COALESCE(?, remarks) WHERE id = ?", [user.id, user.id, remarks, s.id]);
+    await conn.query("UPDATE stall_items SET status = 'CLOSED' WHERE stall_id = ?", [s.id]);
+    const result = { id: s.id, stall_no: s.stall_no, status: 'CLOSED' };
+    await audit({ userId: user.id, action: 'CLOSE', table: 'stalls', recordId: s.id, oldValues: { status: s.status }, newValues: result, ip }, conn);
+    return result;
+  });
+}
+
+/* ---------- cancel: everything goes back to its lots; only while nothing was sold or returned ---------- */
+async function cancel(idRaw, body, user, ip) {
+  const reason = v.reqStr(body && body.reason, 'Reason', 255);
+  return withTransaction(async (conn) => {
+    const s = await lockStall(conn, idRaw, user);
+    if (s.status === 'CANCELLED') throw new AppError(`Stall ${s.stall_no} is already cancelled`, 409);
+    if (s.status !== 'OPEN') throw new AppError(`Stall ${s.stall_no} is ${s.status.toLowerCase().replace('_', ' ')} and cannot be cancelled. Use stall return for the packets still at the stall`, 409);
+    const [[x]] = await conn.query(
+      `SELECT (SELECT COUNT(*) FROM stall_sales_entries WHERE stall_id = ?) AS sales, (SELECT COUNT(*) FROM stall_returns WHERE stall_id = ? AND status = 'POSTED') AS returns,
+              (SELECT COALESCE(SUM(sold_qty + returned_qty), 0) FROM stall_items WHERE stall_id = ?) AS used`, [s.id, s.id, s.id]);
+    if (Number(x.sales) || Number(x.returns) || Number(x.used)) {
+      throw new AppError(`Stall ${s.stall_no} has sales or returns, so its stock cannot be reversed safely. Return the unsold packets and close the stall instead`, 409);
+    }
+    const [picks] = await conn.query(
+      `SELECT k.id, k.stock_lot_id, k.issued_qty, k.returned_qty FROM stall_stock_picks k JOIN stall_items i ON i.id = k.stall_item_id
+        WHERE i.stall_id = ? AND k.issued_qty > k.returned_qty ORDER BY k.stock_lot_id, k.id FOR UPDATE`, [s.id]);
+    const perLot = new Map();
+    for (const k of picks) {
+      const back = Number(k.issued_qty) - Number(k.returned_qty);
+      perLot.set(k.stock_lot_id, (perLot.get(k.stock_lot_id) || 0) + back);
+      await conn.query('UPDATE stall_stock_picks SET returned_qty = issued_qty WHERE id = ?', [k.id]);
+    }
+    await fg.returnFromStall(conn, [...perLot].map(([fg_stock_id, quantity]) => ({ fg_stock_id, quantity })),
+      { txnDate: new Date().toISOString().slice(0, 10), stallId: s.id, stallNo: s.stall_no, userId: user.id, remarks: `Stall cancelled: ${reason}` });
+    await conn.query("UPDATE stall_items SET status = 'CANCELLED' WHERE stall_id = ?", [s.id]);
+    await conn.query("UPDATE stalls SET status = 'CANCELLED', cancelled_by = ?, cancelled_at = NOW(), cancel_reason = ?, updated_by = ? WHERE id = ?", [user.id, reason, user.id, s.id]);
+    const restored = [...perLot.values()].reduce((a, b) => a + b, 0);
+    const result = { id: s.id, stall_no: s.stall_no, status: 'CANCELLED', packets_restored: restored };
+    await audit({ userId: user.id, action: 'CANCEL', table: 'stalls', recordId: s.id, oldValues: { status: s.status }, newValues: { ...result, reason }, ip }, conn);
+    return result;
+  });
+}
+
+/* ---------- report: GET /stalls/reports/summary?from&to&status&search ----------
+   Stalls are chosen by stall date (and status / search); every figure is then added up from the stall's own transactions
+   (issues, sales entries, posted returns) - never from stock issue quantities. Cancelled stalls are left out of the packet and money figures. */
+async function summary(q = {}, user) {
+  const args = [companyOf(user)];
+  let w = 'WHERE s.company_id <=> ?';
+  if (v.clean(q.from)) { w += ' AND s.stall_date >= ?'; args.push(v.date(q.from, 'From', { allowFuture: true })); }
+  if (v.clean(q.to)) { w += ' AND s.stall_date <= ?'; args.push(v.date(q.to, 'To', { allowFuture: true })); }
+  const status = v.clean(q.status);
+  if (status) {
+    if (!STATUSES.includes(status)) throw new AppError(`Status must be one of ${STATUSES.join(', ')}`);
+    w += ' AND s.status = ?'; args.push(status);
+  }
+  const search = v.clean(q.search);
+  if (search) { w += ' AND (s.stall_no LIKE ? OR s.company_name LIKE ? OR s.stall_name LIKE ? OR s.location LIKE ?)'; args.push(...Array(4).fill(`%${search}%`)); }
+  const live = "s.status <> 'CANCELLED'";
+
+  const [[t]] = await pool.query(
+    `SELECT COUNT(*) AS total_stalls, SUM(s.status IN ('OPEN','PARTIALLY_RETURNED')) AS active_stalls, SUM(s.status = 'CLOSED') AS closed_stalls, SUM(s.status = 'CANCELLED') AS cancelled_stalls
+       FROM stalls s ${w}`, args);
+  // per stall: issued (stall_issues), sold + money (stall_sales_entries), returned (stall_return_items of posted returns)
+  const perStall = `
+    SELECT s.id, s.stall_no, s.company_name, s.stall_name, s.stall_date, s.status,
+           COALESCE((SELECT SUM(x.total_qty) FROM stall_issues x WHERE x.stall_id = s.id), 0) AS issued,
+           COALESCE((SELECT SUM(e.sold_qty) FROM stall_sales_entries e WHERE e.stall_id = s.id), 0) AS sold,
+           COALESCE((SELECT SUM(ri.return_qty) FROM stall_return_items ri JOIN stall_returns t ON t.id = ri.return_id AND t.status = 'POSTED' WHERE t.stall_id = s.id), 0) AS returned,
+           COALESCE((SELECT SUM(e.total_amount) FROM stall_sales_entries e WHERE e.stall_id = s.id), 0) AS amount,
+           COALESCE((SELECT SUM(py.amount) FROM stall_payments py WHERE py.stall_id = s.id), 0) AS paid
+      FROM stalls s ${w} AND ${live} ORDER BY s.stall_date DESC, s.id DESC`;
+  const [stalls] = await pool.query(perStall, args);
+  const stallWise = stalls.map((x) => ({ ...x, issued: Number(x.issued), sold: Number(x.sold), returned: Number(x.returned), amount: r2(x.amount),
+    paid: r2(x.paid), balance: r2(Number(x.amount) - Number(x.paid)),
+    pending: Number(x.issued) - Number(x.sold) - Number(x.returned) }));
+
+  // product-wise: issued / sold / returned packets and the sales money per pack size
+  const [prod] = await pool.query(
+    `SELECT p.id AS product_id, p.product_name, r.id AS packing_rate_id, r.sku_code, r.packing_size_label,
+            SUM(i.issued_qty) AS issued, SUM(i.sold_qty) AS sold, SUM(i.returned_qty) AS returned,
+            COALESCE(SUM((SELECT SUM(e.total_amount) FROM stall_sales_entries e WHERE e.stall_item_id = i.id)), 0) AS amount, COUNT(DISTINCT s.id) AS stalls
+       FROM stall_items i JOIN stalls s ON s.id = i.stall_id
+            JOIN product_master p ON p.id = i.product_id JOIN product_packing_rates r ON r.id = i.rate_id
+      ${w} AND ${live} GROUP BY p.id, r.id ORDER BY amount DESC, issued DESC`, args);
+
+  // day-wise / month-wise: issues, sales and returns by their own dates (stalls are picked with the same filters as above)
+  const moves = `
+    SELECT x.issue_date AS d, x.total_qty AS issued, 0 AS sold, 0 AS returned, 0 AS amount FROM stall_issues x JOIN stalls s ON s.id = x.stall_id ${w} AND ${live}
+    UNION ALL
+    SELECT e.sales_date, 0, e.sold_qty, 0, e.total_amount FROM stall_sales_entries e JOIN stalls s ON s.id = e.stall_id ${w} AND ${live}
+    UNION ALL
+    SELECT t.return_date, 0, 0, t.total_return_qty, 0 FROM stall_returns t JOIN stalls s ON s.id = t.stall_id ${w} AND ${live} AND t.status = 'POSTED'`;
+  const mArgs = [...args, ...args, ...args];
+  const shape = (x) => ({ issued: Number(x.issued), sold: Number(x.sold), returned: Number(x.returned), sales_amount: r2(x.amount) });
+  const [daily] = await pool.query(
+    `SELECT DATE_FORMAT(z.d, '%Y-%m-%d') AS day, SUM(z.issued) AS issued, SUM(z.sold) AS sold, SUM(z.returned) AS returned, SUM(z.amount) AS amount
+       FROM (${moves}) z GROUP BY day ORDER BY day DESC`, mArgs);
+  const [monthly] = await pool.query(
+    `SELECT DATE_FORMAT(z.d, '%Y-%m') AS month, SUM(z.issued) AS issued, SUM(z.sold) AS sold, SUM(z.returned) AS returned, SUM(z.amount) AS amount
+       FROM (${moves}) z GROUP BY month ORDER BY month DESC`, mArgs);
+
+  const sum = (k) => stallWise.reduce((a, x) => a + x[k], 0);
+  return {
+    filters: { from: v.clean(q.from), to: v.clean(q.to), status, search },
+    totals: {
+      total_stalls: Number(t.total_stalls), active_stalls: Number(t.active_stalls || 0), closed_stalls: Number(t.closed_stalls || 0), cancelled_stalls: Number(t.cancelled_stalls || 0),
+      total_issued_packets: sum('issued'), total_sold_packets: sum('sold'), total_returned_packets: sum('returned'),
+      pending_return_packets: sum('pending'), total_sales_amount: r2(sum('amount')),
+      total_paid_amount: r2(sum('paid')), total_balance_amount: r2(sum('balance')),
+    },
+    stall_wise_sales: stallWise,
+    product_wise_sales: prod.map((x) => ({ ...x, issued: Number(x.issued), sold: Number(x.sold), returned: Number(x.returned), amount: r2(x.amount), sales_amount: r2(x.amount), stalls: Number(x.stalls) })),
+    daily: daily.map((x) => ({ date: x.day, ...shape(x) })),
+    monthly: monthly.map((x) => ({ month: x.month, ...shape(x) })),
+  };
+}
+
+module.exports = { list, listReturns, getById, create, update, issue, sales, addPayment, returnStock, close, cancel, summary };

@@ -59,6 +59,15 @@ router.patch('/receipts/:id/cancel', authorize('customer_receipt', 'edit'), c.re
 router.get('/finished-goods', authorizeAny(['finished_goods', 'sales_order', 'production_request'], 'view'), c.fg.list);
 router.get('/finished-goods/:rateId/ledger', authorizeAny(['finished_goods', 'sales_order'], 'view'), c.fg.ledger);
 router.post('/finished-goods/opening', authorize('finished_goods', 'create'), c.fg.opening);
+router.delete('/finished-goods/opening/:id', authorize('finished_goods', 'create'), async (req, res, next) => {
+  try { res.json({ success: true, data: await finishedGoods.deleteOpening(req.params.id, req.user.id, req.ip) }); }
+  catch (e) { next(e); }
+});
+// packing -> finished goods: posts any packing entry that is not in stock yet (called every time the Finished Goods screen opens)
+router.post('/finished-goods/sync-packing', authorizeAny(['finished_goods', 'sales_order', 'production_request'], 'view'), async (req, res, next) => {
+  try { res.json({ success: true, data: await finishedGoods.syncPacking(req.user.id) }); }
+  catch (e) { next(e); }
+});
 
 // Remaining masala (kg): opening stock, give to canteen, mark paid, stock card
 router.post('/finished-goods/loose/opening', authorize('finished_goods', 'create'), async (req, res, next) => {

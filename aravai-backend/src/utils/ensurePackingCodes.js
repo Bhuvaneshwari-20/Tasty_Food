@@ -13,6 +13,7 @@ module.exports = async function ensurePackingCodes(pool, log = console) {
     }
   };
   await addCol('packing_details', 'sack_weight_kg', 'DECIMAL(10,3) NOT NULL DEFAULT 0');
+  await addCol('packing_details', 'cover_wastage_count', 'INT UNSIGNED NOT NULL DEFAULT 0');   // empty covers wasted in the roll run (Packing form / queue)
   await addCol('machine_master', 'print_code', 'VARCHAR(10) NULL');
   await addCol('machine_master', 'print_codes', 'TEXT NULL');
 };

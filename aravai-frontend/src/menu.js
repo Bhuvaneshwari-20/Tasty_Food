@@ -43,7 +43,13 @@ export const MENU = [
   M('sales_dispatch', 'Dispatch', 'DispatchList'),
     M('order_dispatch', 'Orders & Dispatch', 'OrderDispatchReport'), 
 
-  M('sales_return', 'Sales Returns', 'ReturnList'),
+  M('sales_return', 'Sales Return', 'ReturnList'),                   // customer returns against an invoice (GST credit note)
+  // Stall: company takes finished goods for a stall -> record sales + payments -> unsold packets come back to Finished Goods (Stall Return)
+  M('stall_dashboard', 'Stall Dashboard', 'StallDashboard'),          // follows the Stalls right
+  M('stall', 'Stalls', 'StallList'),
+  M('stall_returns', 'Stall Return', 'StallReturnList'),      // packets brought back from stalls (follows the Stalls right)
+  M('stall_reports', 'Stall Reports', 'StallReports'),               // follows the Stalls right
+
   M('customer_receipt', 'Customer Receipts', 'ReceiptList'),
   M('stock_flow', 'Stock Flow', 'StockFlowReport'),                   // follows the Business Report right
   M('profit_report', 'Business Report', 'BusinessReport'),
@@ -60,6 +66,8 @@ export const GROUPS = [
   { title: 'Production', icon: 'factory', color: '#B8261A', modules: ['batching', 'filtering', 'roasting', 'grinding', 'blending', 'lab_test', 'packing','bundling', 'finished_goods'] },
    { title: 'Packing & Job Work', icon: 'package-variant-closed', color: '#0E7490', modules: ['pack_material', 'seal_print', 'jw_issue', 'jw_receipt', 'jw_tracking'] },
   { title: 'Sales', icon: 'storefront-outline', color: '#0F7B63', modules: ['sales_dashboard', 'customer', 'sales_order', 'production_request', 'sales_invoice', 'sales_dispatch', 'sales_return', 'customer_receipt'] },
+    { title: 'Stall', icon: 'store-outline', color: '#C2410C', modules: ['stall_dashboard', 'stall', 'stall_returns', 'stall_reports'] },
+
   { title: 'Stock & Reports', icon: 'chart-box-outline', color: '#6D4FA3', modules: ['factory_dashboard', 'stock', 'tracking', 'process_loss', 'profit_report', 'stock_flow', 'wastage'] },
   { title: 'Admin', icon: 'shield-account-outline', color: '#4A433D', modules: ['users'] },
 ];
@@ -85,9 +93,10 @@ export const whereIs = (screen = '') => {
 // People with their own access (Super Admin > Users) are not limited by groups (see AuthContext.can).
 export const ROLE_GROUPS = {
   'Super Admin': null,                              // null = all groups
-  Admin: ['Masters', 'Purchase', 'Sales', 'Stock & Reports'],
+  Admin: ['Masters', 'Purchase', 'Sales', 'Stall', 'Stock & Reports'],
 };
-export const USER_GROUPS = ['Production', 'Purchase', 'Sales', 'Packing & Job Work'];
+export const USER_GROUPS = ['Production', 'Purchase', 'Sales', 'Stall'];
+
 export const groupsForRole = (role) => {
   const allowed = role in ROLE_GROUPS ? ROLE_GROUPS[role] : USER_GROUPS;
   return allowed === null ? GROUPS : GROUPS.filter((g) => allowed.includes(g.title));

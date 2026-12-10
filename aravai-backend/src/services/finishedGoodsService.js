@@ -1,6 +1,5 @@
 // Finished goods stock (packets per pack size). Packing adds to it (packingService); an Invoice takes it out (oldest batch first).
 // Opening stock (packets already in the godown before this system) can be entered by hand with its cost per packet.
-// Remaining masala (powder left after packing, in kg) is kept in remaining_masala and given to the canteen for an amount (remaining_masala_sales).
 const { pool, withTransaction } = require('../config/db');
 const { audit } = require('../utils/audit');
 const AppError = require('../utils/AppError');
@@ -10,6 +9,9 @@ const cost = require('./costService');
 // stock rows that may be sold: opening stock (no batch) or a batch whose finished-product QC is approved
 const QC_FG = `(fg.batch_id IS NULL OR EXISTS (SELECT 1 FROM batch_master qb WHERE qb.id = fg.batch_id
                  AND qb.fp_qc_status IN ('APPROVED','PARTIAL','LEGACY_APPROVED')))`;
+// packets that went to stalls and have not come back, per stock row. They left stock (stock_outward) but they are not invoice sales.
+const STALL_NET = `(SELECT t.fg_stock_id, SUM(CASE WHEN t.stall_txn_type = 'STALL_ISSUE' THEN t.quantity ELSE -t.quantity END) AS net
+                      FROM finished_goods_transactions t WHERE t.stall_txn_type IN ('STALL_ISSUE','STALL_RETURN') GROUP BY t.fg_stock_id)`;
 // packets available per pack size: Map(packing_rate_id -> qty)
 async function availableByRate(db, rateIds) {
   const out = new Map();
@@ -43,22 +45,22 @@ async function looseStock(search) {
   let w = '';
   if (search) { w = 'WHERE (p.product_name LIKE ? OR b.batch_no LIKE ?)'; args.push(`%${search}%`, `%${search}%`); }
   const [rows] = await pool.query(
-    `SELECT lm.id, lm.batch_id, COALESCE(b.batch_no, 'Opening stock') AS batch_no, lm.product_id, p.product_name, lm.quantity_kg,
+    `SELECT lm.id, lm.batch_id, b.batch_no, lm.product_id, p.product_name, lm.quantity_kg,
             DATE_FORMAT(lm.created_at, '%Y-%m-%d') AS received_on,
             COALESCE(s.sold_kg, 0) AS sold_kg, COALESCE(s.amount, 0) AS sold_amount, COALESCE(s.pending, 0) AS pending_amount
-       FROM remaining_masala lm
-       LEFT JOIN batch_master b ON b.id = lm.batch_id
+       FROM loose_masala lm
+       JOIN batch_master b ON b.id = lm.batch_id
        JOIN product_master p ON p.id = lm.product_id
        LEFT JOIN (SELECT loose_masala_id, SUM(quantity_kg) AS sold_kg, SUM(amount) AS amount,
                          SUM(CASE WHEN payment_status = 'PENDING' THEN amount ELSE 0 END) AS pending
-                    FROM remaining_masala_sales GROUP BY loose_masala_id) s ON s.loose_masala_id = lm.id
+                    FROM loose_masala_sales GROUP BY loose_masala_id) s ON s.loose_masala_id = lm.id
        ${w} ORDER BY lm.id DESC`, args);
   let sales = [];
   if (rows.length) {
     [sales] = await pool.query(
       `SELECT id, loose_masala_id, DATE_FORMAT(sale_date, '%Y-%m-%d') AS sale_date, quantity_kg, rate_per_kg, amount, payment_status,
-              DATE_FORMAT(paid_on, '%Y-%m-%d') AS paid_on, remarks
-         FROM remaining_masala_sales WHERE loose_masala_id IN (?) ORDER BY id DESC`, [rows.map((r) => r.id)]);
+              DATE_FORMAT(paid_on, '%Y-%m-%d') AS paid_on, remarks, given_to, given_contact
+         FROM loose_masala_sales WHERE loose_masala_id IN (?) ORDER BY id DESC`, [rows.map((r) => r.id)]);
   }
   const items = rows.map((r) => {
     const qty = Number(r.quantity_kg);
@@ -72,10 +74,8 @@ async function looseStock(search) {
       })),
     };
   });
-  const [products] = await pool.query('SELECT id, product_name FROM product_master ORDER BY product_name');
   return {
     items,
-    products: products.map((p) => ({ value: p.id, label: p.product_name })),
     totals: {
       balance_kg: S.r3(items.reduce((a, i) => a + i.balance_kg, 0)),
       sold_amount: S.r2(items.reduce((a, i) => a + i.sold_amount, 0)),
@@ -92,82 +92,72 @@ async function list(q = {}) {
   if (search) { w += ' AND (p.product_name LIKE ? OR r.sku_code LIKE ?)'; args.push(`%${search}%`, `%${search}%`); }
   const [skus] = await pool.query(
     `SELECT r.id AS packing_rate_id, r.sku_code, r.packing_size_label, r.weight_grams, r.mrp, p.id AS product_id, p.product_name, p.product_code,
-            COALESCE(SUM(fg.available_qty), 0) AS available, COALESCE(SUM(fg.stock_inward), 0) AS produced, COALESCE(SUM(fg.stock_outward), 0) AS sold
+            COALESCE(SUM(fg.available_qty), 0) AS available, COALESCE(SUM(fg.stock_inward), 0) AS produced,
+            COALESCE(SUM(fg.stock_outward - COALESCE(sx.net, 0)), 0) AS sold, COALESCE(SUM(sx.net), 0) AS at_stalls
        FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id
             LEFT JOIN finished_goods_stock fg ON fg.packing_rate_id = r.id AND ${QC_FG}
+            LEFT JOIN ${STALL_NET} sx ON sx.fg_stock_id = fg.id
        ${w} GROUP BY r.id ORDER BY p.product_name, r.weight_grams`, args);
   const [rows] = await pool.query(
     `SELECT ${cost.FG_COST_SELECT}, fg.available_qty, fg.stock_inward, fg.remarks, b.batch_no, b.production_date, b.status AS batch_status,
-            DATE_FORMAT(fg.updated_at, '%Y-%m-%d') AS updated_on
+            DATE_FORMAT(fg.updated_at, '%Y-%m-%d') AS updated_on,
+            (SELECT COUNT(*) FROM finished_goods_transactions xt WHERE xt.fg_stock_id = fg.id AND NOT (xt.txn_type = 'ADJUSTMENT' AND xt.reference_no = 'OPENING')) AS used_txns
        FROM finished_goods_stock fg JOIN product_packing_rates pr ON pr.id = fg.packing_rate_id LEFT JOIN batch_master b ON b.id = fg.batch_id
        WHERE fg.available_qty > 0 AND ${QC_FG} ORDER BY (fg.batch_id IS NOT NULL), b.production_date, fg.id`);
+  // packets the stalls have already sold: they left the godown at issue time and are not at the stall any more
+  const [stallSoldRows] = await pool.query(
+    `SELECT i.rate_id, SUM(i.sold_qty) AS q FROM stall_items i JOIN stalls st ON st.id = i.stall_id WHERE st.status <> 'CANCELLED' GROUP BY i.rate_id`);
+  const stallSold = new Map(stallSoldRows.map((x) => [x.rate_id, Number(x.q)]));
   const unit = await cost.fgUnitCosts(pool, rows);
   const demand = await demandByRate(pool, skus.map((s) => s.packing_rate_id));
   const items = skus.map((s) => {
     const lots = rows.filter((r) => r.packing_rate_id === s.packing_rate_id).map((r) => ({
       fg_stock_id: r.id, batch_id: r.batch_id, batch_no: r.batch_no || 'Opening stock', production_date: r.production_date ? String(r.production_date).slice(0, 10) : r.updated_on,
       available: Number(r.available_qty), unit_cost: unit.get(r.id) || 0, remarks: r.remarks,
+      deletable: !r.batch_id && Number(r.used_txns) === 0 && Number(r.available_qty) === Number(r.stock_inward),
     }));
     const value = S.r2(lots.reduce((a, l) => a + l.available * l.unit_cost, 0));
     const available = Number(s.available);
     const need = demand.get(s.packing_rate_id) || 0;
-    return { ...s, weight_grams: Number(s.weight_grams), mrp: Number(s.mrp), available, produced: Number(s.produced), sold: Number(s.sold),
+    return { ...s, weight_grams: Number(s.weight_grams), mrp: Number(s.mrp), available, produced: Number(s.produced),
+      sold: Number(s.sold) + (stallSold.get(s.packing_rate_id) || 0),                         // invoices + sold at stalls
+      at_stalls: Math.max(Number(s.at_stalls) - (stallSold.get(s.packing_rate_id) || 0), 0),   // still with the stalls (issued - returned - sold)
       available_kg: S.r3(available * S.packKg(s.weight_grams)), stock_value: value, order_demand: need, shortage: Math.max(need - available, 0), lots };
   });
-  const loose = await looseStock(search);
+    const loose = await looseStock(search);
   return {
     items,
     totals: {
       packets: items.reduce((a, i) => a + i.available, 0), value: S.r2(items.reduce((a, i) => a + i.stock_value, 0)),
       short_skus: items.filter((i) => i.shortage > 0).length,
-      loose_kg: loose.totals.balance_kg,
+       loose_kg: loose.totals.balance_kg,
+
     },
     loose,
   };
 }
-
 // stock card of one remaining-masala batch: received, then every canteen handover, with running balance (kg)
 async function looseLedger(idRaw) {
   const id = v.toId(idRaw, 'remaining masala');
   const [[lm]] = await pool.query(
-    `SELECT lm.id, lm.batch_id, lm.quantity_kg, DATE_FORMAT(lm.created_at, '%Y-%m-%d') AS received_on, COALESCE(b.batch_no, 'Opening stock') AS batch_no, p.product_name
-       FROM remaining_masala lm LEFT JOIN batch_master b ON b.id = lm.batch_id JOIN product_master p ON p.id = lm.product_id WHERE lm.id = ?`, [id]);
+    `SELECT lm.id, lm.quantity_kg, DATE_FORMAT(lm.created_at, '%Y-%m-%d') AS received_on, b.batch_no, p.product_name
+       FROM loose_masala lm JOIN batch_master b ON b.id = lm.batch_id JOIN product_master p ON p.id = lm.product_id WHERE lm.id = ?`, [id]);
   if (!lm) throw new AppError('Remaining masala not found', 404);
   const [sales] = await pool.query(
-    `SELECT s.id, DATE_FORMAT(s.sale_date, '%Y-%m-%d') AS txn_date, s.quantity_kg, s.rate_per_kg, s.amount, s.payment_status, s.remarks, u.full_name AS entered_by_name
-       FROM remaining_masala_sales s LEFT JOIN users u ON u.id = s.created_by
+    `SELECT s.id, DATE_FORMAT(s.sale_date, '%Y-%m-%d') AS txn_date, s.quantity_kg, s.rate_per_kg, s.amount, s.payment_status, s.remarks, s.given_to, s.given_contact, u.full_name AS entered_by_name
+       FROM loose_masala_sales s LEFT JOIN users u ON u.id = s.created_by
       WHERE s.loose_masala_id = ? ORDER BY s.sale_date, s.id`, [id]);
   let bal = 0;
-  const items = [{ key: 'in', type: 'IN', purpose: lm.batch_id ? 'Received after packing' : 'Opening stock', txn_date: lm.received_on, issue_qty: 0, received_qty: Number(lm.quantity_kg) }]
+  const items = [{ key: 'in', type: 'IN', purpose: 'Received after packing', txn_date: lm.received_on, issue_qty: 0, received_qty: Number(lm.quantity_kg) }]
     .concat(sales.map((x) => ({
-      key: `s${x.id}`, type: 'OUT', purpose: 'Given to canteen', txn_date: x.txn_date, issue_qty: Number(x.quantity_kg), received_qty: 0,
-      rate_per_kg: Number(x.rate_per_kg), amount: Number(x.amount), payment_status: x.payment_status, remarks: x.remarks, entered_by_name: x.entered_by_name,
+      key: `s${x.id}`, type: 'OUT', purpose: `Given to ${x.given_to || 'canteen'}`, txn_date: x.txn_date, issue_qty: Number(x.quantity_kg), received_qty: 0,
+      rate_per_kg: Number(x.rate_per_kg), amount: Number(x.amount), payment_status: x.payment_status, remarks: x.remarks, given_to: x.given_to, given_contact: x.given_contact, entered_by_name: x.entered_by_name,
     })))
     .map((x, i) => { bal = S.r3(bal + x.received_qty - x.issue_qty); return { ...x, sl: i + 1, balance: bal }; });
   const received = S.r3(items.reduce((a, x) => a + x.received_qty, 0));
   const issued = S.r3(items.reduce((a, x) => a + x.issue_qty, 0));
   return { batch_no: lm.batch_no, product_name: lm.product_name, opening: 0, received, issued, closing: S.r3(received - issued), items };
 }
-
-/* ---------- opening stock of remaining masala (kg), before this system was used ---------- */
-async function addLooseOpening(body, userId, ip) {
-  const productId = v.toId(body.product_id, 'product');
-  const qty = v.num(body.quantity_kg, 'Quantity (kg)', { max: 1000000, decimals: 3 });
-  if (!(qty > 0)) throw new AppError('Enter the kg');
-  const date = v.date(body.txn_date, 'Date');
-  const remarks = v.optStr(body.remarks, 'Remarks', 255) || 'Opening stock';
-  return withTransaction(async (conn) => {
-    const [[p]] = await conn.query('SELECT id, product_name FROM product_master WHERE id = ?', [productId]);
-    if (!p) throw new AppError('Product not found', 404);
-    const [r] = await conn.query(
-      'INSERT INTO remaining_masala (batch_id, product_id, quantity_kg, remarks, created_by, created_at) VALUES (NULL,?,?,?,?,?)',
-      [productId, qty, remarks, userId, date]);
-    const result = { id: r.insertId, product_name: p.product_name, quantity_kg: qty };
-    await audit({ userId, action: 'CREATE', table: 'remaining_masala', recordId: r.insertId, newValues: { ...result, remarks }, ip }, conn);
-    return result;
-  });
-}
-
 /* ---------- give remaining masala to the canteen for an amount ---------- */
 async function sellLoose(idRaw, body, userId, ip) {
   const id = v.toId(idRaw, 'remaining masala');
@@ -178,20 +168,23 @@ async function sellLoose(idRaw, body, userId, ip) {
   const date = v.date(body.sale_date, 'Date');
   const paid = body.payment_status === 'PAID';
   const remarks = v.optStr(body.remarks, 'Remarks', 255);
+  const givenTo = v.optStr(body.given_to, 'Given to', 100);
+  if (!givenTo) throw new AppError('Enter who the masala is given to');
+  const givenContact = v.optStr(body.given_contact, 'Contact / details', 100);
   return withTransaction(async (conn) => {
     const [[lm]] = await conn.query(
-      `SELECT lm.id, lm.quantity_kg, COALESCE(b.batch_no, 'Opening stock') AS batch_no,
-              COALESCE((SELECT SUM(x.quantity_kg) FROM remaining_masala_sales x WHERE x.loose_masala_id = lm.id), 0) AS sold
-         FROM remaining_masala lm LEFT JOIN batch_master b ON b.id = lm.batch_id WHERE lm.id = ? FOR UPDATE`, [id]);
+      `SELECT lm.id, lm.quantity_kg, b.batch_no,
+              COALESCE((SELECT SUM(x.quantity_kg) FROM loose_masala_sales x WHERE x.loose_masala_id = lm.id), 0) AS sold
+         FROM loose_masala lm JOIN batch_master b ON b.id = lm.batch_id WHERE lm.id = ? FOR UPDATE`, [id]);
     if (!lm) throw new AppError('Remaining masala not found', 404);
     const balance = S.r3(Number(lm.quantity_kg) - Number(lm.sold));
     if (qty > balance + 0.0005) throw new AppError(`Only ${balance} kg is left of batch ${lm.batch_no}`);
     const amount = S.r2(qty * rate);
     const [r] = await conn.query(
-      `INSERT INTO remaining_masala_sales (loose_masala_id, sale_date, quantity_kg, rate_per_kg, amount, payment_status, paid_on, remarks, created_by)
-       VALUES (?,?,?,?,?,?,?,?,?)`, [id, date, qty, rate, amount, paid ? 'PAID' : 'PENDING', paid ? date : null, remarks, userId]);
-    const result = { id: r.insertId, batch_no: lm.batch_no, quantity_kg: qty, rate_per_kg: rate, amount, payment_status: paid ? 'PAID' : 'PENDING' };
-    await audit({ userId, action: 'CREATE', table: 'remaining_masala_sales', recordId: r.insertId, newValues: result, ip }, conn);
+      `INSERT INTO loose_masala_sales (loose_masala_id, sale_date, quantity_kg, rate_per_kg, amount, payment_status, paid_on, remarks, given_to, given_contact, created_by)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`, [id, date, qty, rate, amount, paid ? 'PAID' : 'PENDING', paid ? date : null, remarks, givenTo, givenContact, userId]);
+    const result = { id: r.insertId, batch_no: lm.batch_no, quantity_kg: qty, rate_per_kg: rate, amount, payment_status: paid ? 'PAID' : 'PENDING', given_to: givenTo };
+    await audit({ userId, action: 'CREATE', table: 'loose_masala_sales', recordId: r.insertId, newValues: result, ip }, conn);
     return result;
   });
 }
@@ -201,17 +194,20 @@ async function markLoosePaid(idRaw, userId, ip) {
   const id = v.toId(idRaw, 'sale');
   return withTransaction(async (conn) => {
     const [r] = await conn.query(
-      "UPDATE remaining_masala_sales SET payment_status = 'PAID', paid_on = CURDATE() WHERE id = ? AND payment_status = 'PENDING'", [id]);
+      "UPDATE loose_masala_sales SET payment_status = 'PAID', paid_on = CURDATE() WHERE id = ? AND payment_status = 'PENDING'", [id]);
     if (!r.affectedRows) throw new AppError('This sale is already paid or does not exist', 409);
-    await audit({ userId, action: 'UPDATE', table: 'remaining_masala_sales', recordId: id, newValues: { payment_status: 'PAID' }, ip }, conn);
+    await audit({ userId, action: 'UPDATE', table: 'loose_masala_sales', recordId: id, newValues: { payment_status: 'PAID' }, ip }, conn);
     return { id, payment_status: 'PAID' };
   });
 }
+
 
 // what a stock movement was for (stock card "Purpose" column)
 function purposeOf(t) {
   if (t.txn_type === 'ADJUSTMENT') return t.reference_no === 'OPENING' ? 'Opening stock' : 'Stock adjustment';
   if (t.packing_id) return 'Production (packing)';
+  if (t.stall_txn_type === 'STALL_ISSUE') return 'Issued to stall';
+  if (t.stall_txn_type === 'STALL_RETURN') return /^Stall cancelled/i.test(t.remarks || '') ? 'Stall cancelled' : 'Stall return';
   if (t.credit_note_id) {
     if (t.txn_type === 'INWARD') return 'Sales return';
     return /^Replacement/i.test(t.remarks || '') ? 'Replacement sent' : 'Return cancelled';
@@ -236,7 +232,7 @@ async function ledger(rateIdRaw, q = {}) {
   if (!sku) throw new AppError('Pack size not found', 404);
   const SIGNED = "CASE WHEN t.txn_type = 'OUTWARD' THEN -t.quantity ELSE t.quantity END";
   const card = `
-    SELECT t.id, t.txn_date, t.txn_type, t.quantity, t.reference_no, t.remarks, t.invoice_id, t.credit_note_id, t.packing_id,
+    SELECT t.id, t.txn_date, t.txn_type, t.quantity, t.reference_no, t.remarks, t.invoice_id, t.credit_note_id, t.packing_id, t.stall_id, t.stall_txn_type, t.stall_return_id,
            b.batch_no, u.full_name AS entered_by_name,
            CASE WHEN t.txn_type = 'OUTWARD' THEN t.quantity WHEN t.quantity < 0 THEN -t.quantity ELSE 0 END AS issue_qty,
            CASE WHEN t.txn_type = 'OUTWARD' THEN 0 WHEN t.quantity > 0 THEN t.quantity ELSE 0 END AS received_qty,
@@ -337,6 +333,120 @@ async function giveBack(conn, picks, { txnDate, reference, invoiceId, userId, re
   }
 }
 
+/**
+ * Stall issue: take `qty` packets of one pack size out of stock for a stall (inside the stall transaction).
+ * Same rules as an invoice (QC-approved lots only, oldest first, rows locked) - optionally only from one batch (batchId).
+ * Returns [{ fg_stock_id, batch_id, quantity, unit_cost }]. The ledger row is OUTWARD with stall_txn_type STALL_ISSUE and the stall number as reference.
+ */
+async function issueToStall(conn, { rateId, qty, batchId = null, stockLotId = null, label, txnDate, stallId, stallNo, userId, remarks = 'Issued to stall' }) {
+  const args = [rateId];
+  let batchCond = '';
+  if (batchId) { batchCond = 'AND fg.batch_id = ?'; args.push(batchId); }
+  if (stockLotId) { batchCond += ' AND fg.id = ?'; args.push(stockLotId); }   // the exact stock lot chosen on the form (two opening-stock lots have no batch to tell them apart)
+  const [rows] = await conn.query(
+    `SELECT ${cost.FG_COST_SELECT}, fg.available_qty FROM finished_goods_stock fg
+       JOIN product_packing_rates pr ON pr.id = fg.packing_rate_id LEFT JOIN batch_master b ON b.id = fg.batch_id
+       WHERE fg.packing_rate_id = ? ${batchCond} AND fg.available_qty > 0 AND ${QC_FG} ORDER BY (fg.batch_id IS NOT NULL), b.production_date, fg.id FOR UPDATE`, args);
+  const have = rows.reduce((a, r) => a + Number(r.available_qty), 0);
+  if (have < qty) {
+    throw new AppError(`Only ${have} packets of ${label}${batchId ? ' in the chosen batch' : ''} are in QC-approved finished goods stock (stall needs ${qty}). Batches that are pending, on hold or rejected in QC cannot be issued`);
+  }
+  const unit = await cost.fgUnitCosts(conn, rows);
+  const picks = [];
+  let left = qty;
+  for (const r of rows) {
+    if (left <= 0) break;
+    const take = Math.min(left, Number(r.available_qty));
+    const [up] = await conn.query(
+      'UPDATE finished_goods_stock SET stock_outward = stock_outward + ?, available_qty = available_qty - ?, closing_stock = closing_stock - ? WHERE id = ? AND available_qty >= ?',
+      [take, take, take, r.id, take]);
+    if (!up.affectedRows) throw new AppError(`Stock of ${label} changed while issuing. Please try again`, 409);
+    await conn.query(
+      `INSERT INTO finished_goods_transactions (fg_stock_id, txn_date, txn_type, quantity, reference_no, stall_id, stall_txn_type, entered_by, remarks)
+       VALUES (?,?,'OUTWARD',?,?,?,'STALL_ISSUE',?,?)`, [r.id, txnDate, take, stallNo, stallId, userId, String(remarks).slice(0, 255)]);
+    picks.push({ fg_stock_id: r.id, batch_id: r.batch_id, quantity: take, unit_cost: unit.get(r.id) || 0 });
+    left -= take;
+  }
+  return picks;
+}
+
+// Stall return (or a cancelled stall): packets go back to the exact lots they were issued from. rows = [{ fg_stock_id, quantity }]
+async function returnFromStall(conn, rows, { txnDate, stallId, stallNo, returnId = null, userId, remarks }) {
+  for (const p of rows) {
+    const [[fg]] = await conn.query('SELECT id FROM finished_goods_stock WHERE id = ? FOR UPDATE', [p.fg_stock_id]);
+    if (!fg) throw new AppError('The stock lot these packets were issued from no longer exists', 409);
+    await conn.query(
+      'UPDATE finished_goods_stock SET stock_outward = GREATEST(stock_outward - ?, 0), available_qty = available_qty + ?, closing_stock = closing_stock + ? WHERE id = ?',
+      [p.quantity, p.quantity, p.quantity, p.fg_stock_id]);
+    await conn.query(
+      `INSERT INTO finished_goods_transactions (fg_stock_id, txn_date, txn_type, quantity, reference_no, stall_id, stall_txn_type, stall_return_id, entered_by, remarks)
+       VALUES (?,?,'INWARD',?,?,?,'STALL_RETURN',?,?,?)`, [p.fg_stock_id, txnDate, p.quantity, stallNo, stallId, returnId, userId, String(remarks || 'Stall return').slice(0, 255)]);
+  }
+}
+
+// Delete an opening-stock lot that was never used (no invoice, stall issue, return or adjustment on it). Packing lots cannot be deleted.
+async function deleteOpening(idRaw, userId, ip) {
+  const id = v.toId(idRaw, 'opening stock');
+  return withTransaction(async (conn) => {
+    const [[fg]] = await conn.query('SELECT id, batch_id, packing_rate_id, stock_inward, available_qty FROM finished_goods_stock WHERE id = ? FOR UPDATE', [id]);
+    if (!fg) throw new AppError('Opening stock not found', 404);
+    if (fg.batch_id) throw new AppError('Stock made through packing cannot be deleted here', 409);
+    const [[u]] = await conn.query(
+      "SELECT COUNT(*) AS n FROM finished_goods_transactions WHERE fg_stock_id = ? AND NOT (txn_type = 'ADJUSTMENT' AND reference_no = 'OPENING')", [id]);
+    if (Number(u.n) > 0 || Number(fg.available_qty) !== Number(fg.stock_inward)) {
+      throw new AppError('This opening stock was already sold or sent to a stall, so it cannot be deleted', 409);
+    }
+    await conn.query('DELETE FROM finished_goods_transactions WHERE fg_stock_id = ?', [id]);
+    await conn.query('DELETE FROM finished_goods_stock WHERE id = ?', [id]);
+    const result = { fg_stock_id: id, packing_rate_id: fg.packing_rate_id, quantity: Number(fg.stock_inward) };
+    await audit({ userId, action: 'DELETE', table: 'finished_goods_stock', recordId: id, oldValues: result, ip }, conn);
+    return result;
+  });
+}
+
+/**
+ * Packing -> Finished Goods. Every packing entry (not cancelled) whose accepted packets are not in finished goods yet is posted now,
+ * the same way packing does it at save time. Safe to call any number of times: an entry that already has a stock movement is skipped.
+ */
+async function syncPacking(userId) {
+  return withTransaction(async (conn) => {
+    const [[lk]] = await conn.query("SELECT GET_LOCK('fg_sync_packing', 10) AS ok");
+    if (!Number(lk.ok)) return { entries: 0, packets: 0 };
+    try {
+      const [rows] = await conn.query(
+        `SELECT pd.id, pd.batch_id, pd.product_id, pd.packing_rate_id, pd.accepted_bag_count, DATE_FORMAT(pd.packing_date, '%Y-%m-%d') AS packing_date, b.batch_no
+           FROM packing_details pd JOIN batch_master b ON b.id = pd.batch_id
+          WHERE pd.status <> 'CANCELLED' AND pd.accepted_bag_count > 0
+            AND NOT EXISTS (SELECT 1 FROM finished_goods_transactions t WHERE t.packing_id = pd.id)
+          ORDER BY pd.id`);
+      let packets = 0;
+      for (const r of rows) {
+        const qty = Number(r.accepted_bag_count);
+        const [[fg]] = await conn.query('SELECT id FROM finished_goods_stock WHERE batch_id = ? AND packing_rate_id = ? FOR UPDATE', [r.batch_id, r.packing_rate_id]);
+        let fgId;
+        if (fg) {
+          fgId = fg.id;
+          await conn.query(
+            'UPDATE finished_goods_stock SET produced_qty = produced_qty + ?, stock_inward = stock_inward + ?, available_qty = available_qty + ?, closing_stock = closing_stock + ? WHERE id = ?',
+            [qty, qty, qty, qty, fgId]);
+        } else {
+          const [ins] = await conn.query(
+            `INSERT INTO finished_goods_stock (product_id, packing_rate_id, batch_id, produced_qty, stock_inward, available_qty, closing_stock)
+             VALUES (?,?,?,?,?,?,?)`, [r.product_id, r.packing_rate_id, r.batch_id, qty, qty, qty, qty]);
+          fgId = ins.insertId;
+        }
+        await conn.query(
+          `INSERT INTO finished_goods_transactions (fg_stock_id, txn_date, txn_type, quantity, reference_no, packing_id, entered_by, remarks)
+           VALUES (?,?,'INWARD',?,?,?,?,'From packing')`, [fgId, r.packing_date, qty, r.batch_no, r.id, userId]);
+        packets += qty;
+      }
+      return { entries: rows.length, packets };
+    } finally {
+      await conn.query("SELECT RELEASE_LOCK('fg_sync_packing')");
+    }
+  });
+}
+
 /* ---------- opening stock (packets made before this system was used) ---------- */
 async function addOpening(body, userId, ip) {
   const rateId = v.toId(body.packing_rate_id, 'pack size');
@@ -360,4 +470,4 @@ async function addOpening(body, userId, ip) {
   });
 }
 
-module.exports = { list, ledger, availableByRate, demandByRate, pick, giveBack, restock, unRestock, addOpening, addLooseOpening, sellLoose, markLoosePaid, looseLedger };
+module.exports = { list, ledger, availableByRate, demandByRate, pick, giveBack, restock, unRestock, issueToStall, returnFromStall, addOpening, deleteOpening, syncPacking, sellLoose, markLoosePaid, looseLedger };

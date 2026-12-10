@@ -6,7 +6,8 @@ const port = process.env.PORT || 4000;
 // A failure in one of these is logged, and the server still starts (that module may then not work until it is fixed).
 async function ensure(label, file) {
   try { await require(file)(pool); }
-  catch (e) { console.error(`WARNING: ${label} could not be set up: ${e.message}`); }
+   catch (e) { console.error(`WARNING: ${label} could not be set up: ${e.message}`, { code: e.code, errno: e.errno, sqlMessage: e.sqlMessage, at: String(e.stack || '').split('\n').slice(1, 3).join(' | ').trim() }); }
+
 }
 
 (async () => {
@@ -15,6 +16,7 @@ async function ensure(label, file) {
   await require('./utils/ensureProcessWorkflow')(pool); // adds batch_master.process_mode + process_sessions (material cards) if missing
   await require('./utils/ensureRecipeProcessType')(pool); // adds recipe_details / batching_details.process_type + process_sessions.group_id (combined roasting) if missing
   await require('./utils/ensureBatchRoastingMode')(pool); // adds batch_master.roasting_mode (DIRECT / AFTER_FILTERING / PARALLEL) if missing
+  await ensure('product packing rates', './utils/ensurePackingRates'); // creates product_packing_rates only when it is missing (Sales / Stall / Packing all join it)
 
   await ensure('material units table', './utils/ensureMaterialUnits'); // creates material_units (the Unit dropdown list)
   await ensure('notification tables', './utils/ensureNotifications'); // creates notifications / phone alert tables
@@ -28,7 +30,11 @@ async function ensure(label, file) {
   await ensure('bundling', './utils/ensureBundling');
     await ensure('packing items', './utils/ensurePackingItems');
   await ensure('Purchase module', './utils/ensurePurchase'); // Indent -> Quotation -> PO -> GRN -> Vendor payment
+   await ensure('remaining (loose) masala', './utils/ensureLooseMasala'); // loose_masala + loose_masala_sales (Packing queue, Finished Goods, Sales dashboard / report read them)
+
   await ensure('Sales module', './utils/ensureSales'); // must run after Purchase (production requests raise indents)
+    await ensure('Stall management', './utils/ensureStalls'); // stalls / stall_* tables + finished_goods_transactions.stall_id (after Sales: reads finished goods + number series)
+
   await ensure('Lab testing', './utils/ensureLabTesting'); // lab_test_* tables + batch_master.fp_qc_status
   await ensure('user access tables', './utils/ensureAccess'); // users.custom_access + user_permissions
 require('./migrations/bundlingMigration')(require('./config/db').pool)

@@ -42,7 +42,7 @@ export default function FgStockCardModal({ sku, onDismiss }) {
           <>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -4, marginBottom: 10 }}>
               <Figure label="Opening" value={`${fmt(d.opening)} pkt`} />
-              <Figure label="Received" value={`${fmt(d.received)} pkt`} color={COLORS.ok} />
+              <Figure label="Available" value={`${fmt(d.received)} pkt`} color={COLORS.ok} />
               <Figure label="Issued" value={`${fmt(d.issued)} pkt`} color={COLORS.danger} />
               <Figure label="Closing" value={`${fmt(d.closing)} pkt`} />
             </View>
@@ -55,8 +55,8 @@ export default function FgStockCardModal({ sku, onDismiss }) {
                   <Text style={{ fontSize: 12, color: COLORS.grey, fontWeight: '500' }} numberOfLines={2}>{[isPhone && t.txn_date, t.reference_no, t.batch_no || 'Opening lot', t.entered_by_name].filter(Boolean).join(' · ')}</Text>
                 </View>
               ) },
+              { key: 'received_qty', label: 'Available', flex: 0.7, width: 80, align: 'right', render: (t) => (t.received_qty ? fmt(t.received_qty) : ''), color: () => COLORS.ok },
               { key: 'issue_qty', label: 'Issue', flex: 0.7, width: 70, align: 'right', render: (t) => (t.issue_qty ? fmt(t.issue_qty) : ''), color: () => COLORS.danger },
-              { key: 'received_qty', label: 'Received', flex: 0.7, width: 80, align: 'right', render: (t) => (t.received_qty ? fmt(t.received_qty) : ''), color: () => COLORS.ok },
               { key: 'balance', label: 'Balance', flex: 0.8, width: 80, align: 'right', bold: true, render: (t) => fmt(t.balance) },
             ]} />
             {d.total > d.items.length && <Text style={{ color: COLORS.grey, marginTop: 8 }}>{`Showing the first ${d.items.length} of ${d.total} movements. Narrow the dates to see the rest.`}</Text>}
