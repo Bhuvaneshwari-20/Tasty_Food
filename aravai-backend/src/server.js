@@ -26,6 +26,7 @@ async function ensure(label, file) {
   await ensure('packing codes', './utils/ensurePackingCodes');
 
   await ensure('bundling', './utils/ensureBundling');
+    await ensure('packing items', './utils/ensurePackingItems');
   await ensure('Purchase module', './utils/ensurePurchase'); // Indent -> Quotation -> PO -> GRN -> Vendor payment
   await ensure('Sales module', './utils/ensureSales'); // must run after Purchase (production requests raise indents)
   await ensure('Lab testing', './utils/ensureLabTesting'); // lab_test_* tables + batch_master.fp_qc_status

@@ -20,6 +20,8 @@ router.use('/machines', require('./machines'));
 router.use('/blending', require('./blending'));
 router.use('/packing', require('./packing'));
 router.use('/bundling', require('./bundling'));
+
+router.use('/packing-items', require('./packItemRoutes'));
 router.use('/grinding', require('./grinding'));
 router.use('/mesh', require('./mesh'));
 router.use('/notifications', require('./notifications'));

@@ -14,4 +14,5 @@ app.get('/api/v1/health', (req, res) => res.json({ success: true, status: 'ok' }
 app.use('/api/v1', require('./routes'));
 app.use((req, res) => res.status(404).json({ success: false, message: 'Route not found' }));
 app.use(errorHandler);
+
 module.exports = app;

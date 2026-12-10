@@ -24,6 +24,11 @@ export const MENU = [
   M('machine', 'Machines', 'MachineList'),
   M('packing', 'Packing', 'PackingList'),
   M('bundling', 'Bundling', 'BundlingList'),
+    M('pack_material', 'Packing Materials', 'PackMaterialList'),
+  M('seal_print', 'Seal Printing', 'SealPrintList'),
+  M('jw_issue', 'Job Work Issue', 'JobIssueList'),
+  M('jw_receipt', 'Job Work Receipt', 'JobReceiptList'),
+  M('jw_tracking', 'Vendor Tracking', 'JobTrackingList'),
       M('finished_goods', 'Finished Goods', 'FinishedGoods'),
   M('lab_config', 'Lab Test Configuration', 'LabConfigList'),
   M('lab_test','Lab Testing & QC','LabTestList'),
@@ -40,7 +45,6 @@ export const MENU = [
 
   M('sales_return', 'Sales Returns', 'ReturnList'),
   M('customer_receipt', 'Customer Receipts', 'ReceiptList'),
-  M('finished_goods', 'Finished Goods', 'FinishedGoods'),
   M('stock_flow', 'Stock Flow', 'StockFlowReport'),                   // follows the Business Report right
   M('profit_report', 'Business Report', 'BusinessReport'),
   M('factory_dashboard', 'Factory Dashboard', 'FactoryDashboard'),   // follows the Business Report right
@@ -54,7 +58,8 @@ export const GROUPS = [
   { title: 'Masters', icon: 'database-outline', color: '#A8670A',modules: ['material', 'recipe', 'product', 'vendor', 'machine', 'lab_config'] },
   { title: 'Purchase', icon: 'cart-outline', color: '#2459C9', modules: ['indent', 'quotation', 'purchase_order', 'grn', 'vendor_payment', 'purchase_report'] },
   { title: 'Production', icon: 'factory', color: '#B8261A', modules: ['batching', 'filtering', 'roasting', 'grinding', 'blending', 'lab_test', 'packing','bundling', 'finished_goods'] },
-  { title: 'Sales', icon: 'storefront-outline', color: '#0F7B63', modules: ['sales_dashboard', 'customer', 'sales_order', 'production_request', 'sales_invoice', 'sales_dispatch', 'sales_return', 'customer_receipt', 'finished_goods'] },
+   { title: 'Packing & Job Work', icon: 'package-variant-closed', color: '#0E7490', modules: ['pack_material', 'seal_print', 'jw_issue', 'jw_receipt', 'jw_tracking'] },
+  { title: 'Sales', icon: 'storefront-outline', color: '#0F7B63', modules: ['sales_dashboard', 'customer', 'sales_order', 'production_request', 'sales_invoice', 'sales_dispatch', 'sales_return', 'customer_receipt'] },
   { title: 'Stock & Reports', icon: 'chart-box-outline', color: '#6D4FA3', modules: ['factory_dashboard', 'stock', 'tracking', 'process_loss', 'profit_report', 'stock_flow', 'wastage'] },
   { title: 'Admin', icon: 'shield-account-outline', color: '#4A433D', modules: ['users'] },
 ];
@@ -82,8 +87,7 @@ export const ROLE_GROUPS = {
   'Super Admin': null,                              // null = all groups
   Admin: ['Masters', 'Purchase', 'Sales', 'Stock & Reports'],
 };
-export const USER_GROUPS = ['Production', 'Purchase', 'Sales'];
-
+export const USER_GROUPS = ['Production', 'Purchase', 'Sales', 'Packing & Job Work'];
 export const groupsForRole = (role) => {
   const allowed = role in ROLE_GROUPS ? ROLE_GROUPS[role] : USER_GROUPS;
   return allowed === null ? GROUPS : GROUPS.filter((g) => allowed.includes(g.title));

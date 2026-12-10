@@ -80,7 +80,9 @@ import LabConfigScreen from './src/screens/lab/LabConfigScreen';
 
 import BundlingListScreen from './src/screens/production/BundlingListScreen';
 import BundleSizeListScreen from './src/screens/production/BundleSizeListScreen';
+import PlaceholderScreen from './src/screens/jobwork/PlaceholderScreen';
 
+import PackMaterialListScreen from './src/screens/jobwork/PackMaterialListScreen';
 const Stack = createNativeStackNavigator();
 const navRef = createNavigationContainerRef();
 
@@ -192,6 +194,12 @@ function Root() {
 
 
 
+<Stack.Screen name="SealPrintList" component={PlaceholderScreen} options={{ title: 'Seal Printing' }} />
+<Stack.Screen name="JobIssueList" component={PlaceholderScreen} options={{ title: 'Job Work Issue' }} />
+<Stack.Screen name="JobReceiptList" component={PlaceholderScreen} options={{ title: 'Job Work Receipt' }} />
+<Stack.Screen name="JobTrackingList" component={PlaceholderScreen} options={{ title: 'Vendor Tracking' }} />
+
+<Stack.Screen name="PackMaterialList" component={PackMaterialListScreen} options={{ title: 'Packing Materials' }} />
       </Stack.Navigator>
     </NavigationContainer>
     </View>
