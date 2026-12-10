@@ -208,7 +208,7 @@ async function list(q) {
   const { page, limit, offset } = v.paging(q);
   const where = [];
   const args = [];
-  if (q.stage) { where.push('t.stage = ?'); args.push(P.enumOf(q.stage, STAGES, 'Stage')); }
+  if (q.stage) { where.push('t.stage = ?'); args.push(P.enumOf(q.stage, [...STAGES, 'PRE_BATCH'], 'Stage')); }
   if (q.result) { where.push('t.result = ?'); args.push(P.enumOf(q.result, RESULTS, 'Result')); }
   if (q.batch_id) { where.push('t.batch_id = ?'); args.push(v.toId(q.batch_id, 'batch')); }
   if (q.po_id) { where.push('t.po_id = ?'); args.push(v.toId(q.po_id, 'PO')); }
@@ -348,6 +348,10 @@ async function saveResults(idRaw, body, userId, ip) {
 
     if (['PASS', 'FAIL'].includes(result) && (!started || !ended)) throw new AppError('Enter the test start time and end time');
     if (result === 'PASS') {
+            if (t.stage === 'PRE_BATCH') {
+        const [[sm]] = await conn.query('SELECT id FROM prebatch_samples WHERE root_test_id = ? LIMIT 1', [t.root_test_id || t.id]);
+        if (!sm) throw new AppError('Confirm that the sample was collected (sample stock deduction) before marking PASS', 409);
+      }
       if (!(sample > 0)) throw new AppError('Enter the sample weight before marking PASS');
       if (rows.some((r) => r.actual_value == null)) throw new AppError('Enter the actual value of every parameter before marking PASS');
       const bad = rows.find((r) => Number(r.is_ok) === 0);
@@ -367,7 +371,27 @@ async function saveResults(idRaw, body, userId, ip) {
     return get(id, conn);
   });
 }
-
+// Pre-batching test of ONE stock lot. One current test per lot (active_key PB-<lot>); an existing one is returned.
+async function createForLot(conn, { lot_id, plan_id, qty, user_id }) {
+  const key = `PB-${lot_id}`;
+  const [ex] = await conn.query('SELECT id FROM lab_tests WHERE active_key = ? FOR UPDATE', [key]);
+  if (ex.length) return { id: ex[0].id, existing: true };
+  const [[lot]] = await conn.query('SELECT id, material_id FROM stock_lots WHERE id = ?', [lot_id]);
+  if (!lot) throw new AppError('Stock lot not found', 404);
+  const conf = await loadConfig(conn, 'RAW_MATERIAL', lot.material_id); // spec of the material (is_required = No is fine: it only holds the spec)
+  const no = await nextNumber(conn, 'LABTEST');
+  let id;
+  try {
+    const [r] = await conn.query(
+      `INSERT INTO lab_tests (test_no, stage, attempt_no, is_current, material_id, lot_id, plan_id, tested_qty, sample_weight_g, temperature_c, result, active_key, created_by)
+       VALUES (?, 'PRE_BATCH', 1, 1, ?,?,?,?,?,?, 'PENDING', ?, ?)`,
+      [no, lot.material_id, lot_id, plan_id || null, qty, conf ? conf.cfg.sample_weight_g : null, conf ? conf.cfg.temperature_c : null, key, user_id]);
+    id = r.insertId;
+  } catch (e) { dupMsg(e, 'A lab test for this lot is already open'); }
+  await conn.query('UPDATE lab_tests SET root_test_id = ? WHERE id = ?', [id, id]);
+  if (conf) await copyParams(conn, id, conf.params.map((p) => ({ parameter_id: p.id, ...p })));
+  return { id, test_no: no, existing: false };
+}
 /* =============================== Retest (new attempt) =============================== */
 async function retest(idRaw, body, userId, ip) {
   const id = v.toId(idRaw, 'lab test');
@@ -380,16 +404,16 @@ async function retest(idRaw, body, userId, ip) {
     if (!RETESTABLE.includes(t.result) && !qcRejected) throw new AppError(`A test with result ${t.result.replace(/_/g, ' ')} cannot be retested`);
     const [old] = await conn.query('SELECT * FROM lab_test_results WHERE test_id = ? ORDER BY id', [id]);
     const root = t.root_test_id || t.id;
-    const key = t.stage === 'FINISHED_PRODUCT' ? `FP-${t.batch_id}` : `RM-${t.po_detail_id}`;
+    const key = t.stage === 'FINISHED_PRODUCT' ? `FP-${t.batch_id}` : t.stage === 'PRE_BATCH' ? `PB-${t.lot_id}` : `RM-${t.po_detail_id}`;
     await conn.query('UPDATE lab_tests SET is_current = 0, active_key = NULL WHERE id = ?', [id]); // old attempt stays as it is
     const no = await nextNumber(conn, 'LABTEST');
     let nid;
     try {
-      const [r] = await conn.query(
-        `INSERT INTO lab_tests (test_no, stage, root_test_id, attempt_no, is_current, material_id, po_id, po_detail_id, product_id, batch_id, blending_id,
+        const [r] = await conn.query(
+        `INSERT INTO lab_tests (test_no, stage, root_test_id, attempt_no, is_current, material_id, po_id, po_detail_id, lot_id, plan_id, product_id, batch_id, blending_id,
            recipe_name, output_weight, tested_qty, sample_weight_g, temperature_c, result, active_key, created_by)
-         VALUES (?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?, 'PENDING', ?, ?)`,
-        [no, t.stage, root, t.attempt_no + 1, t.material_id, t.po_id, t.po_detail_id, t.product_id, t.batch_id, t.blending_id,
+         VALUES (?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?, 'PENDING', ?, ?)`,
+        [no, t.stage, root, t.attempt_no + 1, t.material_id, t.po_id, t.po_detail_id, t.lot_id, t.plan_id, t.product_id, t.batch_id, t.blending_id,
           t.recipe_name, t.output_weight, t.tested_qty, t.sample_weight_g, t.temperature_c, key, userId]);
       nid = r.insertId;
     } catch (e) { dupMsg(e, 'Another lab test for this item is already open. Finish it first'); }
@@ -447,4 +471,4 @@ async function qcReject(idRaw, body, userId, ip) {
 }
 
 module.exports = { lookups, listConfigs, getConfig, createConfig, updateConfig, list, get, createRawMaterial, createForBlending,
-  saveResults, retest, qcApprove, qcReject, requiresRawTest };
+  saveResults,createForLot, retest, qcApprove, qcReject, requiresRawTest};

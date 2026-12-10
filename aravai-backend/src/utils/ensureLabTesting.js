@@ -163,6 +163,178 @@ module.exports = async function ensureLabTesting(pool, log = console) {
   for (const [c, def] of [['qc_approved_qty', 'DECIMAL(14,3) NULL'], ['qc_by', 'INT UNSIGNED NULL'], ['qc_at', 'DATETIME NULL'], ['qc_remarks', 'VARCHAR(255) NULL']]) {
     if (!(await hasCol('grn_details', c))) { await q(`ALTER TABLE grn_details ADD COLUMN ${c} ${def}`); log.log(`Lab: added grn_details.${c}`); }
   }
+  
+    /* ---------- Pre-batching lab test: stock lots, plans, usage ---------- */
+  let lotsNew = false;
+  if (!(await hasTable('stock_lots'))) {
+    await q(`
+      CREATE TABLE stock_lots (
+        id            INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        material_id   INT UNSIGNED NOT NULL,
+        source        ENUM('GRN','OPENING','MANUAL') NOT NULL,
+        grn_detail_id INT UNSIGNED NULL,
+        lot_no        VARCHAR(40) NOT NULL,
+        initial_qty   DECIMAL(14,3) NOT NULL DEFAULT 0.000,
+        remaining_qty DECIMAL(14,3) NOT NULL DEFAULT 0.000,
+        status        ENUM('ACTIVE','CLOSED') NOT NULL DEFAULT 'ACTIVE',
+        po_approved   TINYINT(1) NOT NULL DEFAULT 0,
+        lab_test_id   INT UNSIGNED NULL,
+        invalid_reason VARCHAR(255) NULL,
+        created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_lot_no (lot_no),
+        UNIQUE KEY uq_lot_grn (grn_detail_id),
+        KEY idx_lot_mat (material_id, status, id),
+        CONSTRAINT fk_lot_material FOREIGN KEY (material_id) REFERENCES materials (id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+    lotsNew = true;
+    log.log('Lab: created stock_lots');
+  }
+  if (!(await hasTable('prebatch_plans'))) {
+    await q(`
+      CREATE TABLE prebatch_plans (
+        id          INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        plan_no     VARCHAR(25) NOT NULL,
+        product_id  INT UNSIGNED NOT NULL,
+        recipe_id   INT UNSIGNED NULL,
+        status      ENUM('OPEN','USED','CANCELLED') NOT NULL DEFAULT 'OPEN',
+        batch_id    INT UNSIGNED NULL,
+        notes       VARCHAR(255) NULL,
+        created_by  INT UNSIGNED NOT NULL,
+        created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_pbp_no (plan_no),
+        UNIQUE KEY uq_pbp_batch (batch_id),
+        KEY idx_pbp_status (status, id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+    await q(`
+      CREATE TABLE prebatch_plan_items (
+        id          INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        plan_id     INT UNSIGNED NOT NULL,
+        material_id INT UNSIGNED NOT NULL,
+        required_kg DECIMAL(14,3) NOT NULL,
+        UNIQUE KEY uq_pbi (plan_id, material_id),
+        CONSTRAINT fk_pbi_plan FOREIGN KEY (plan_id) REFERENCES prebatch_plans (id) ON DELETE CASCADE,
+        CONSTRAINT fk_pbi_material FOREIGN KEY (material_id) REFERENCES materials (id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+    await q(`
+      CREATE TABLE prebatch_allocations (
+        id      INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        item_id INT UNSIGNED NOT NULL,
+        lot_id  INT UNSIGNED NOT NULL,
+        qty     DECIMAL(14,3) NOT NULL,
+        UNIQUE KEY uq_pba (item_id, lot_id),
+        CONSTRAINT fk_pba_item FOREIGN KEY (item_id) REFERENCES prebatch_plan_items (id) ON DELETE CASCADE,
+        CONSTRAINT fk_pba_lot  FOREIGN KEY (lot_id)  REFERENCES stock_lots (id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+    log.log('Lab: created prebatch_plans / items / allocations');
+  }
+  if (!(await hasTable('batch_lot_usage'))) {
+    await q(`
+      CREATE TABLE batch_lot_usage (
+        id                INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        batch_id          INT UNSIGNED NOT NULL,
+        batching_detail_id INT UNSIGNED NULL,
+        material_id       INT UNSIGNED NOT NULL,
+        stock_lot_id      INT UNSIGNED NOT NULL,
+        qty               DECIMAL(14,3) NOT NULL,
+        returned_qty      DECIMAL(14,3) NOT NULL DEFAULT 0.000,
+        lab_test_id       INT UNSIGNED NULL,
+        approval_basis    ENUM('PO_TEST','PRE_BATCH') NOT NULL,
+        stock_txn_id      BIGINT UNSIGNED NULL,
+        created_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        KEY idx_blu_batch (batch_id, material_id),
+        KEY idx_blu_lot (stock_lot_id),
+        CONSTRAINT fk_blu_lot FOREIGN KEY (stock_lot_id) REFERENCES stock_lots (id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+    log.log('Lab: created batch_lot_usage');
+  }
+  // lab_tests: PRE_BATCH stage + lot / plan link
+  const stg = await one("SELECT COLUMN_TYPE AS ct FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'lab_tests' AND COLUMN_NAME = 'stage'", [db]);
+  if (stg && !String(stg.ct).includes("'PRE_BATCH'")) {
+    await q("ALTER TABLE lab_tests MODIFY COLUMN stage ENUM('RAW_MATERIAL','FINISHED_PRODUCT','PRE_BATCH') NOT NULL");
+    log.log('Lab: lab_tests.stage now allows PRE_BATCH');
+  }
+  if (!(await hasCol('lab_tests', 'lot_id'))) {
+    await q('ALTER TABLE lab_tests ADD COLUMN lot_id INT UNSIGNED NULL, ADD COLUMN plan_id INT UNSIGNED NULL, ADD KEY idx_labtest_lot (lot_id)');
+    await q('ALTER TABLE lab_tests ADD CONSTRAINT fk_labtest_lot FOREIGN KEY (lot_id) REFERENCES stock_lots (id)');
+    log.log('Lab: added lab_tests.lot_id / plan_id');
+  }
+  if (!(await hasCol('batch_master', 'prebatch_plan_id'))) {
+    await q('ALTER TABLE batch_master ADD COLUMN prebatch_plan_id INT UNSIGNED NULL');
+    log.log('Lab: added batch_master.prebatch_plan_id');
+  }
+  // Existing stock -> lots (only once). Newest GRN lines hold the stock still in hand (oldest was used first), the rest is OPENING.
+  if (lotsNew) {
+    const [mats] = await q('SELECT id, current_stock FROM materials WHERE current_stock > 0');
+    for (const m of mats) {
+      let left = Number(m.current_stock);
+      const [lines] = await q(
+        `SELECT d.id, d.accepted_qty, d.lab_test_id, d.raw_qc_status, g.grn_no FROM grn_details d JOIN grn_master g ON g.id = d.grn_id
+          WHERE d.material_id = ? AND g.status = 'POSTED' AND d.stock_txn_id IS NOT NULL ORDER BY d.id DESC`, [m.id]);
+      for (const l of lines) {
+        if (left <= 0.0005) break;
+        const take = Math.min(left, Number(l.accepted_qty));
+        const ok = l.lab_test_id && ['APPROVED', 'PARTIAL'].includes(l.raw_qc_status) ? 1 : 0;
+        await q("INSERT INTO stock_lots (material_id, source, grn_detail_id, lot_no, initial_qty, remaining_qty, po_approved, lab_test_id) VALUES (?, 'GRN', ?, ?, ?, ?, ?, ?)",
+          [m.id, l.id, `${l.grn_no}-${l.id}`, l.accepted_qty, take, ok, ok ? l.lab_test_id : null]);
+        left = Math.round((left - take) * 1000) / 1000;
+      }
+      if (left > 0.0005) {
+        await q("INSERT INTO stock_lots (material_id, source, lot_no, initial_qty, remaining_qty) VALUES (?, 'OPENING', ?, ?, ?)", [m.id, `OPEN-${m.id}`, left, left]);
+      }
+    }
+    log.log(`Lab: stock lots created for ${mats.length} materials`);
+  }
+  {
+    const [r2] = await q('INSERT IGNORE INTO document_sequences (series_code, prefix, year_scope, last_number, pad_length) VALUES (?,?,?,0,4)', ['PREBATCH', 'PBP-', new Date().getFullYear()]);
+    if (r2.affectedRows) log.log('Lab: number series PREBATCH');
+  }
+    /* ---------- Pre-batch lab sample consumption ---------- */
+  const addEnumValue = async (t, c, val) => {
+    const r = await one('SELECT COLUMN_TYPE AS ct, IS_NULLABLE AS nl, COLUMN_DEFAULT AS df FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?', [db, t, c]);
+    if (!r || !/^enum\(/i.test(r.ct) || r.ct.includes(`'${val}'`)) return;   // VARCHAR / already there: nothing to do
+    const vals = r.ct.slice(5, -1).split(',').map((x) => x.trim().replace(/^'|'$/g, ''));
+    vals.push(val);
+    const df = r.df == null ? null : String(r.df).replace(/^'|'$/g, '');
+    await q(`ALTER TABLE ${t} MODIFY COLUMN ${c} ENUM(${vals.map((x) => `'${x}'`).join(',')}) ${r.nl === 'NO' ? 'NOT NULL' : 'NULL'}${df != null && df !== 'NULL' ? ` DEFAULT '${df}'` : ''}`);
+    log.log(`Lab: ${t}.${c} now allows ${val}`);
+  };
+  await addEnumValue('material_stock_transactions', 'txn_type', 'LAB_SAMPLE_CONSUMPTION');
+  await addEnumValue('material_stock_transactions', 'reference_type', 'LAB_SAMPLE');
+  await addEnumValue('material_stock_transactions', 'issue_type', 'SAMPLE');
+
+  if (!(await hasCol('prebatch_plan_items', 'sample_qty'))) {
+    await q("ALTER TABLE prebatch_plan_items ADD COLUMN sample_qty DECIMAL(14,3) NULL, ADD COLUMN sample_unit ENUM('GRAM','KG') NULL");
+    log.log('Lab: added prebatch_plan_items.sample_qty / sample_unit');
+  }
+  if (!(await hasCol('prebatch_allocations', 'sample_qty'))) {
+    await q('ALTER TABLE prebatch_allocations ADD COLUMN sample_qty DECIMAL(14,3) NOT NULL DEFAULT 0.000'); // stock unit, already taken out of the lot as lab sample
+    log.log('Lab: added prebatch_allocations.sample_qty');
+  }
+  if (!(await hasTable('prebatch_samples'))) {
+    await q(`
+      CREATE TABLE prebatch_samples (
+        id            INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        plan_id       INT UNSIGNED NOT NULL,
+        item_id       INT UNSIGNED NOT NULL,
+        alloc_id      INT UNSIGNED NULL,
+        lot_id        INT UNSIGNED NOT NULL,
+        material_id   INT UNSIGNED NOT NULL,
+        root_test_id  INT UNSIGNED NOT NULL,            -- one sample per test chain: retests reuse it
+        lab_test_id   INT UNSIGNED NOT NULL,            -- test that was current when the sample was confirmed
+        sample_qty    DECIMAL(14,3) NOT NULL,           -- as entered
+        sample_unit   ENUM('GRAM','KG') NOT NULL,
+        stock_qty     DECIMAL(14,3) NOT NULL,           -- in the material stock unit
+        stock_txn_id  BIGINT UNSIGNED NULL,
+        status        ENUM('COLLECTED') NOT NULL DEFAULT 'COLLECTED',
+        collected_by  INT UNSIGNED NOT NULL,
+        collected_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_pbs_root (root_test_id),
+        KEY idx_pbs_plan (plan_id),
+        KEY idx_pbs_lot (lot_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+    log.log('Lab: created prebatch_samples');
+  }
+
   /* ---------- Number series ---------- */
   const year = new Date().getFullYear();
   const [r] = await q('INSERT IGNORE INTO document_sequences (series_code, prefix, year_scope, last_number, pad_length) VALUES (?,?,?,0,4)', ['LABTEST', 'LAB-', year]);

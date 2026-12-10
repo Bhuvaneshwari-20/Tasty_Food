@@ -45,6 +45,7 @@ export const ICON = {
     "bundle_size": "format-list-numbered",
 
     "lab_test": "flask-outline",
+       "prebatch": 'flask-outline',
       "lab_config": "flask-outline",
   "finished_goods": "warehouse",
   "reports": "chart-line",

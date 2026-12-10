@@ -80,6 +80,14 @@ async function mine(actor, id) {
   return { ...u, is_active: !!u.is_active, custom_access: Number(u.custom_access) === 1 ? 1 : 0 };
 }
 
+
+// GET /accounts/:id  ->  the account + the rights it works with now (its own rows when custom_access = 1, else its role's rights)
+async function getOne(actor, idRaw) {
+  const u = await mine(actor, Number(idRaw));
+  const permissions = actor.role_name === SUPER ? await userMatrix(u) : {};
+  return { ...u, permissions };
+}
+
 async function create(actor, body, ip) {
   const { full_name, username, password, mobile, email } = body || {};
   if (!String(full_name || '').trim() || !String(username || '').trim() || !password) throw new AppError('Name, username and password are required');
@@ -106,9 +114,20 @@ async function update(actor, idRaw, body, ip) {
     if (String(b.password).length < 6) throw new AppError('Password must be at least 6 characters');
     sets.push('password_hash = ?'); args.push(await bcrypt.hash(String(b.password), 10));
   }
-  if (!sets.length) throw new AppError('Nothing to change');
-  await pool.query(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, [...args, id]);
-  await audit({ userId: actor.id, action: 'UPDATE', table: 'users', recordId: id, oldValues: { full_name: u.full_name }, newValues: { changed: Object.keys(b).filter((k) => k !== 'password') }, ip });
+  // only Super Admin changes what a person may do; for an Admin the screen still sends access, it is simply ignored
+  const acc = actor.role_name === SUPER && b.access && typeof b.access === 'object' ? b.access : null;
+  if (!sets.length && !acc) throw new AppError('Nothing to change');
+  await withTransaction(async (conn) => {
+    if (sets.length) await conn.query(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, [...args, id]);
+    if (acc && acc.mode === 'CUSTOM') {
+      await writeUserMatrix(conn, id, clean(acc.permissions), actor.id);      // own access (also sets custom_access = 1)
+    } else if (acc && acc.mode === 'ROLE') {
+      await conn.query('DELETE FROM user_permissions WHERE user_id = ?', [id]);
+      await conn.query('UPDATE users SET custom_access = 0 WHERE id = ?', [id]); // follows the role again
+    }
+    await audit({ userId: actor.id, action: 'UPDATE', table: 'users', recordId: id, oldValues: { full_name: u.full_name },
+      newValues: { changed: Object.keys(b).filter((k) => k !== 'password' && k !== 'access'), access_mode: acc ? acc.mode : undefined }, ip }, conn);
+  });
   return mine(actor, id);
 }
 
@@ -120,6 +139,25 @@ async function setActive(actor, idRaw, isActive, ip) {
   await pool.query('UPDATE users SET is_active = ? WHERE id = ?', [on ? 1 : 0, id]);
   await audit({ userId: actor.id, action: 'STATUS_CHANGE', table: 'users', recordId: id, oldValues: { is_active: u.is_active }, newValues: { is_active: on }, ip });
   return mine(actor, id);
+}
+
+
+// DELETE /accounts/:id  (Super Admin). A person who already has entries in the app cannot be deleted: deactivate instead.
+async function remove(actor, idRaw, ip) {
+  superOnly(actor);
+  const id = Number(idRaw);
+  const u = await mine(actor, id);
+  if (id === actor.id) throw new AppError('You cannot delete your own account');
+  try {
+    await pool.query('DELETE FROM users WHERE id = ?', [id]);   // user_permissions rows go with it (ON DELETE CASCADE)
+  } catch (e) {
+    if (e && (e.errno === 1451 || e.errno === 1217 || e.code === 'ER_ROW_IS_REFERENCED_2' || e.code === 'ER_ROW_IS_REFERENCED')) {
+      throw new AppError(`${u.full_name} already has entries in the app and cannot be deleted. Deactivate the account instead`, 409);
+    }
+    throw e;
+  }
+  await audit({ userId: actor.id, action: 'DELETE', table: 'users', recordId: id, oldValues: { username: u.username, full_name: u.full_name }, ip });
+  return { id };
 }
 
 /* ---------- Own access: a person's rights in user_permissions ---------- */
@@ -235,4 +273,4 @@ async function deleteRole(actor, idRaw, ip) {
   });
 }
 
-module.exports = { list, summary, staffRoles, roles, create, update, setActive, setPermission, approvals, catalog, createRole, updateRole, deleteRole };
+module.exports = { list, summary, getOne, remove, staffRoles, roles, create, update, setActive, setPermission, approvals, catalog, createRole, updateRole, deleteRole };

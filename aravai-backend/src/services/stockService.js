@@ -37,7 +37,9 @@ async function postTxn(conn, t) {
     [m.id, t.txn_date, t.txn_type, opening, isIn ? qty : 0, isIn ? closing : opening, isIn ? 0 : qty, t.issue_type || null, closing,
       t.agency_supplier || null, t.vendor_id || null, t.purpose || null, t.reference_type || 'MANUAL', t.reference_no || null,
       t.po_id || null, t.batch_id || null, t.entered_by, t.remarks || null]);
-
+  if (!t.skip_lot_sync) {   // keeps stock_lots in step (GRN / batching pass skip_lot_sync and handle their lots themselves)
+    await require('./stockLotService').onStockMove(conn, { material_id: m.id, direction: t.direction, qty, grn_detail_id: t.grn_detail_id || null, txn_id: r.insertId });
+  }
   const level = await lowLevelOf(conn, m.id); // 10% of the biggest stock on the stock card (this row included)
   const low = closing <= level;
   return {
@@ -157,6 +159,7 @@ async function updateReceipt(idRaw, body, userId, ip) {
            SET opening_stock = opening_stock + ?, closing_stock = closing_stock + ?, total_qty = total_qty + ?
            WHERE material_id = ? AND id > ?`, [delta, delta, delta, old.material_id, id]);
       }
+      await require('./stockLotService').onStockMove(conn, { material_id: old.material_id, direction: delta > 0 ? 'IN' : 'OUT', qty: Math.abs(delta), txn_id: id });
       await conn.query('UPDATE materials SET current_stock = ? WHERE id = ?', [newCurrent, old.material_id]);
     }
 

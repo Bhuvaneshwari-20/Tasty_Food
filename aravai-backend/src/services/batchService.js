@@ -4,6 +4,9 @@ const { audit } = require('../utils/audit');
 const AppError = require('../utils/AppError');
 const v = require('../utils/validate');
 const stock = require('./stockService');
+const lots = require('./stockLotService');
+const prebatch = require('./prebatchService');
+const PREBATCH_REQUIRED = String(process.env.PREBATCH_REQUIRED ?? 'true').toLowerCase() !== 'false';
 // Weight photo is OPTIONAL by default. It is mandatory only when .env explicitly says REQUIRE_WEIGHT_PHOTO=true (keep the frontend config.js flag the same).
 // A photo that IS sent is always checked: it must be a MATCH with the entered weight.
 const REQUIRE_WEIGHT_PHOTO = String(process.env.REQUIRE_WEIGHT_PHOTO || '').toLowerCase() === 'true';
@@ -202,7 +205,8 @@ async function start(body, userId, ip) {
   const checkedBy = body.checked_by ? v.toId(body.checked_by, 'checked by') : null;
   if (checkedBy && doneBy === checkedBy) throw new AppError('Checked by must be a different person from Done by');
   const machineId = body.weighing_machine_id ? v.toId(body.weighing_machine_id, 'weighing machine') : null;
-
+  const planId = body.prebatch_plan_id ? v.toId(body.prebatch_plan_id, 'pre-batch plan') : null;
+  if (!planId && PREBATCH_REQUIRED) throw new AppError('Pre-batching lab testing is required. Create a pre-batch plan, get every raw material approved by the lab, then start batching', 409);
   // Filtering per material comes from the recipe (recipe rows are never edited after they are saved, so reading them here is safe).
   const [recFlags] = await pool.query('SELECT material_id, needs_filtering, process_type FROM recipe_details WHERE recipe_id = ?', [recipeId]);
   // processing of each material (Filtering Only / Filtering + Roasting / Roasting Only) is read from the recipe; needs_filtering follows it
@@ -239,8 +243,10 @@ async function start(body, userId, ip) {
       const bags = lines ? lines.reduce((a, l) => a + l.bags, 0) : (blank(i.no_of_bags) ? 1 : v.intRange(i.no_of_bags, 'No of bags', 1, 100000));
       const perBag = lines ? r3(weighed / bags) : (blank(i.weight_per_bag) ? r3(weighed / bags) : v.positive(i.weight_per_bag, 'Weight per bag (kg)', { max: 100000 }));
       const mid = v.toId(i.material_id, 'material');
-      return { material_id: mid, bags, perBag, lines, quantity_kg: weighed, filter: !!recipeFilter.get(mid), ptype: recipeProc.get(mid) || 'ROAST_ONLY',
-        image_id: i.weight_image_id ? v.toId(i.weight_image_id, 'weight photo') : null };
+      return {
+        material_id: mid, bags, perBag, lines, quantity_kg: weighed, filter: !!recipeFilter.get(mid), ptype: recipeProc.get(mid) || 'ROAST_ONLY',
+        image_id: i.weight_image_id ? v.toId(i.weight_image_id, 'weight photo') : null
+      };
     });
   if (!items.length) throw new AppError('Enter the quantity for at least one material');
   if (new Set(items.map((i) => i.material_id)).size !== items.length) throw new AppError('A material is added twice');
@@ -279,6 +285,10 @@ async function start(body, userId, ip) {
       const [mc] = await conn.query("SELECT id FROM machine_master WHERE id = ? AND machine_type = 'WEIGHING' AND status IN ('ACTIVE','IDLE')", [machineId]);
       if (!mc.length) throw new AppError('Selected weighing machine is not available');
     }
+    const gate = planId ? await prebatch.authorizeBatchStart(conn, {
+      plan_id: planId, product_id: productId, recipe_id: recipeId,
+      items: items.map((i) => ({ material_id: i.material_id, quantity_kg: i.quantity_kg }))
+    }) : null;
 
     // (No cross-batch machine lock any more: the same weighing machine can be chosen for any number of batches.)
     // Weighing machine photo of every weighed material: the OCR weight must be a MATCH with the entered weight (same material + same weight). Any photo that is sent must be a MATCH.
@@ -306,22 +316,33 @@ async function start(body, userId, ip) {
       const st = await stock.postTxn(conn, {
         material_id: i.material_id, direction: 'OUT', txn_type: 'ISSUE', qty: r3(i.quantity_kg * unitFactor(byId.get(i.material_id).unit)), txn_date: v.date(),
         issue_type: 'PRODUCTION', purpose: `Batch ${batchNo} - batching`, reference_type: 'BATCH', reference_no: batchNo,
-        batch_id: id, entered_by: userId,
+        batch_id: id, entered_by: userId, skip_lot_sync: !!gate,
       });
       if (st.low_stock_alert) alerts.push(st.low_stock_alert);
       const [bd] = await conn.query(
         `INSERT INTO batching_details (batch_id, entry_date, material_id, no_of_bags, weight_per_bag, weighed_qty, weighing_machine_id, stock_txn_id, done_by, checked_by, needs_filtering, process_type, status)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'COMPLETED')`, [id, date, i.material_id, i.bags, i.perBag, i.quantity_kg, machineId, st.txn_id, doneBy, checkedBy, i.filter ? 1 : 0, i.ptype]);
+      if (gate) {
+        await lots.consume(conn, {
+          allocations: gate.byMaterial.get(i.material_id),
+          batch_id: id,
+          batching_detail_id: bd.insertId,
+          material_id: i.material_id,
+          stock_txn_id: st.txn_id
+        });
+      }
       if (i.lines) {
         await conn.query('INSERT INTO batching_detail_bags (batching_detail_id, bags, weight_per_bag, qty_kg, sort_order) VALUES ?',
           [i.lines.map((l, n) => [bd.insertId, l.bags, l.perBag, l.qty, n])]);
       }
       if (i.image_id) await wimg.link(conn, i.image_id, bd.insertId, id); // photo is now stored against this batch + material
     }
-
+    if (gate) await prebatch.markUsed(conn, planId, id);
     const created = await getById(id, conn);
-    await audit({ userId, action: 'CREATE', table: 'batch_master', recordId: id,
-      newValues: { batch_no: batchNo, product_id: productId, recipe_id: recipeId, total_kg: total, stage: nextStage, roasting_mode: roastingMode, process_mode: processMode, needs_filtering: needsFiltering, materials: items, doneBy, checkedBy }, ip }, conn);
+    await audit({
+      userId, action: 'CREATE', table: 'batch_master', recordId: id,
+      newValues: { batch_no: batchNo, product_id: productId, recipe_id: recipeId, total_kg: total, stage: nextStage, roasting_mode: roastingMode, process_mode: processMode, needs_filtering: needsFiltering, materials: items, doneBy, checkedBy }, ip
+    }, conn);
     return { ...created, low_stock_alerts: alerts };
   });
 }
@@ -396,12 +417,25 @@ async function addBatching(batchIdRaw, body, user, ip) {
         if (!(weighed > 0)) throw new AppError('No weight was read from this photo. Enter the weighed quantity');
       }
     }
+    const needStock = r3(weighed * factor);
 
+    const picks = PREBATCH_REQUIRED
+      ? await lots.pickValid(conn, materialId, needStock, ing[0].material_name)
+      : null;
     // raw stock goes down here, in the same transaction as the batching row
     const st = await stock.postTxn(conn, {
-      material_id: materialId, direction: 'OUT', txn_type: 'ISSUE', qty: r3(weighed * factor), txn_date: v.date(),
-      issue_type: 'PRODUCTION', purpose: `Batch ${b.batch_no} - batching`, reference_type: 'BATCH', reference_no: b.batch_no,
-      batch_id: batchId, entered_by: user.id,
+      material_id: materialId,
+      direction: 'OUT',
+      txn_type: 'ISSUE',
+      qty: needStock,
+      txn_date: v.date(),
+      issue_type: 'PRODUCTION',
+      purpose: `Batch ${b.batch_no} - batching`,
+      reference_type: 'BATCH',
+      reference_no: b.batch_no,
+      batch_id: batchId,
+      entered_by: user.id,
+      skip_lot_sync: !!picks,
     });
 
     let entryId;
@@ -410,6 +444,15 @@ async function addBatching(batchIdRaw, body, user, ip) {
         `INSERT INTO batching_details (batch_id, entry_date, material_id, no_of_bags, weight_per_bag, weighed_qty, weighing_machine_id,
            stock_txn_id, done_by, checked_by, status) VALUES (?,CURDATE(),?,?,?,?,?,?,?,?,'COMPLETED')`,
         [batchId, materialId, bags, perBag, weighed, machineId, st.txn_id, doneBy, checkedBy]);
+      if (picks) {
+        await lots.consume(conn, {
+          allocations: picks,
+          batch_id: batchId,
+          batching_detail_id: r.insertId,
+          material_id: materialId,
+          stock_txn_id: st.txn_id
+        });
+      }
       entryId = r.insertId;
     } catch (e) {
       if (e.code === 'ER_DUP_ENTRY') throw new AppError(`${ing[0].material_name} is already weighed for this batch`, 409);
@@ -419,13 +462,19 @@ async function addBatching(batchIdRaw, body, user, ip) {
     if (machineId && !b.weighing_machine_id) {            // first weighing locks the machine to the batch
       await conn.query('UPDATE batch_master SET weighing_machine_id = ?, machine_locked_at = NOW() WHERE id = ? AND weighing_machine_id IS NULL', [machineId, batchId]);
     }
-    await audit({ userId: user.id, action: 'CREATE', table: 'batching_details', recordId: entryId,
-      newValues: { batch_id: batchId, material_id: materialId, bags, perBag, weighed, doneBy, checkedBy, stock_txn_id: st.txn_id, weighing_machine_id: machineId, weight_image_id: imageId }, ip }, conn);
+    await audit({
+      userId: user.id, action: 'CREATE', table: 'batching_details', recordId: entryId,
+      newValues: { batch_id: batchId, material_id: materialId, bags, perBag, weighed, doneBy, checkedBy, stock_txn_id: st.txn_id, weighing_machine_id: machineId, weight_image_id: imageId }, ip
+    }, conn);
 
     const fresh = await loadBatch(conn, batchId);
     const plan = await buildPlan(conn, fresh);
-    return { entry_id: entryId, stock: st, progress: { done: plan.done_count, pending: plan.pending_count, can_complete: plan.can_complete,
-      total_weighed_kg: plan.total_weighed_kg } };
+    return {
+      entry_id: entryId, stock: st, progress: {
+        done: plan.done_count, pending: plan.pending_count, can_complete: plan.can_complete,
+        total_weighed_kg: plan.total_weighed_kg
+      }
+    };
   });
 }
 
@@ -445,8 +494,10 @@ async function completeBatching(batchIdRaw, userId, ip) {
     await conn.query(
       `UPDATE batch_master SET current_stage = ?, current_output_kg = ?, batching_completed_at = NOW() WHERE id = ?`,
       [nextStage, plan.total_weighed_kg, batchId]);
-    await audit({ userId, action: 'UPDATE', table: 'batch_master', recordId: batchId,
-      oldValues: { current_stage: 'BATCHING' }, newValues: { current_stage: nextStage, current_output_kg: plan.total_weighed_kg }, ip }, conn);
+    await audit({
+      userId, action: 'UPDATE', table: 'batch_master', recordId: batchId,
+      oldValues: { current_stage: 'BATCHING' }, newValues: { current_stage: nextStage, current_output_kg: plan.total_weighed_kg }, ip
+    }, conn);
     return getById(batchId, conn);
   });
 }
@@ -481,21 +532,46 @@ async function addExtraMaterial(batchIdRaw, body, user, ip) {
     if (dup.length) throw new AppError(`${m[0].material_name} is already in this batch`, 409);
 
     // raw stock goes down here, in the same transaction (short stock is rejected by stock.postTxn)
+    const needStock = r3(weighed * factor);
+
+    const picks = PREBATCH_REQUIRED
+      ? await lots.pickValid(conn, materialId, needStock, m[0].material_name)
+      : null;
+
     const st = await stock.postTxn(conn, {
-      material_id: materialId, direction: 'OUT', txn_type: 'ISSUE', qty: r3(weighed * factor), txn_date: v.date(),
-      issue_type: 'PRODUCTION', purpose: `Batch ${b.batch_no} - extra material`, reference_type: 'BATCH', reference_no: b.batch_no,
-      batch_id: batchId, entered_by: user.id,
+      material_id: materialId,
+      direction: 'OUT',
+      txn_type: 'ISSUE',
+      qty: needStock,
+      txn_date: v.date(),
+      issue_type: 'PRODUCTION',
+      purpose: `Batch ${b.batch_no} - extra material`,
+      reference_type: 'BATCH',
+      reference_no: b.batch_no,
+      batch_id: batchId,
+      entered_by: user.id,
+      skip_lot_sync: !!picks,
     });
     const [r] = await conn.query(
       `INSERT INTO batching_details (batch_id, entry_date, material_id, no_of_bags, weight_per_bag, weighed_qty, weighing_machine_id, stock_txn_id, done_by, checked_by, needs_filtering, status)
        VALUES (?,CURDATE(),?,?,?,?,?,?,?,NULL,0,'COMPLETED')`, [batchId, materialId, bags, perBag, weighed, b.weighing_machine_id || null, st.txn_id, user.id]);
-
+    if (picks) {
+      await lots.consume(conn, {
+        allocations: picks,
+        batch_id: batchId,
+        batching_detail_id: r.insertId,
+        material_id: materialId,
+        stock_txn_id: st.txn_id,
+      });
+    }
     // the batch now holds more weight (Roasting reads current_output_kg as "what the batch holds")
     await conn.query(
       `UPDATE batch_master SET planned_qty_kg = planned_qty_kg + ?, current_output_kg = IF(current_stage = 'BATCHING', current_output_kg, current_output_kg + ?) WHERE id = ?`,
       [weighed, weighed, batchId]);
-    await audit({ userId: user.id, action: 'CREATE', table: 'batching_details', recordId: r.insertId,
-      newValues: { batch_id: batchId, material_id: materialId, extra_material: true, bags, perBag, weighed, stock_txn_id: st.txn_id }, ip }, conn);
+    await audit({
+      userId: user.id, action: 'CREATE', table: 'batching_details', recordId: r.insertId,
+      newValues: { batch_id: batchId, material_id: materialId, extra_material: true, bags, perBag, weighed, stock_txn_id: st.txn_id }, ip
+    }, conn);
     const updated = await getById(batchId, conn);
     return { ...updated, low_stock_alerts: st.low_stock_alert ? [st.low_stock_alert] : [] };
   });
@@ -554,11 +630,33 @@ async function updateMaterial(batchIdRaw, materialIdRaw, body, user, ip) {
       if (Math.abs(delta) > 0.0005) {
         // the photo of the machine display showed the OLD quantity: it is released, and a new verified photo is needed when photos are compulsory
         if (!imageId && REQUIRE_WEIGHT_PHOTO) throw new AppError('The quantity changed: take a photo of the weighing machine display and verify the new weight (MATCH needed)');
+        const qStock = await stockQtyOf(conn, materialId, Math.abs(delta));
+
+        const picks = delta > 0 && PREBATCH_REQUIRED
+          ? await lots.pickValid(conn, materialId, qStock, bd.material_name)
+          : null;
         const st = await stock.postTxn(conn, {
           material_id: materialId, direction: delta > 0 ? 'OUT' : 'IN', txn_type: delta > 0 ? 'ISSUE' : 'ADJUSTMENT_IN', qty: await stockQtyOf(conn, materialId, Math.abs(delta)), txn_date: v.date(),
           issue_type: delta > 0 ? 'PRODUCTION' : null, purpose: `Batch ${b.batch_no} - ${bd.material_name} quantity corrected (${old} kg to ${weighed} kg)`,
-          reference_type: 'BATCH', reference_no: b.batch_no, batch_id: batchId, entered_by: user.id,
+          reference_type: 'BATCH', reference_no: b.batch_no, batch_id: batchId, entered_by: user.id, qty: qStock, skip_lot_sync: delta < 0 || !!picks,
         });
+        if (picks) {
+          await lots.consume(conn, {
+            allocations: picks,
+            batch_id: batchId,
+            batching_detail_id: bd.id,
+            material_id: materialId,
+            stock_txn_id: st.txn_id
+          });
+        }
+
+        if (delta < 0) {
+          await lots.restoreForBatch(conn, {
+            batch_id: batchId,
+            material_id: materialId,
+            qty: qStock
+          });
+        }
         if (st.low_stock_alert) alerts.push(st.low_stock_alert);
         await conn.query('UPDATE batch_weight_images SET batching_detail_id = NULL WHERE batching_detail_id = ?', [bd.id]);
         if (imageId) {
@@ -579,9 +677,11 @@ async function updateMaterial(batchIdRaw, materialIdRaw, body, user, ip) {
     await conn.query(`UPDATE batching_details SET ${sets.join(', ')} WHERE id = ?`, [...args, bd.id]);
 
     const moved = await ms.syncBatchStage(conn, batchId); // the batch stage follows its materials
-    await audit({ userId: user.id, action: 'UPDATE', table: 'batching_details', recordId: bd.id,
+    await audit({
+      userId: user.id, action: 'UPDATE', table: 'batching_details', recordId: bd.id,
       oldValues: { weighed_qty: old, no_of_bags: bd.no_of_bags, weight_per_bag: bd.weight_per_bag, needs_filtering: bd.needs_filtering },
-      newValues: { weighed_qty: qtyGiven ? weighed : old, no_of_bags: qtyGiven ? bags : bd.no_of_bags, weight_per_bag: qtyGiven ? perBag : bd.weight_per_bag, needs_filtering: flagGiven ? (flag ? 1 : 0) : bd.needs_filtering, stage: moved && moved.stage, roasting_mode: moved && moved.mode }, ip }, conn);
+      newValues: { weighed_qty: qtyGiven ? weighed : old, no_of_bags: qtyGiven ? bags : bd.no_of_bags, weight_per_bag: qtyGiven ? perBag : bd.weight_per_bag, needs_filtering: flagGiven ? (flag ? 1 : 0) : bd.needs_filtering, stage: moved && moved.stage, roasting_mode: moved && moved.mode }, ip
+    }, conn);
     return { ...(await getById(batchId, conn)), low_stock_alerts: alerts };
   });
 }
@@ -594,12 +694,17 @@ async function removeMaterial(batchIdRaw, materialIdRaw, user, ip) {
     const [[{ n }]] = await conn.query('SELECT COUNT(*) AS n FROM batching_details WHERE batch_id = ?', [batchId]);
     if (Number(n) <= 1) throw new AppError('A batch needs at least one material. This is the only material of the batch');
     const qty = Number(bd.weighed_qty);
-
+    const qStock = await stockQtyOf(conn, materialId, qty);
     // the weighed quantity goes back to stock (one ledger line, so the Material Stock Card still balances)
     await stock.postTxn(conn, {
       material_id: materialId, direction: 'IN', txn_type: 'ADJUSTMENT_IN', qty: await stockQtyOf(conn, materialId, qty), txn_date: v.date(),
       purpose: `Batch ${b.batch_no} - ${bd.material_name} removed from the batch`, reference_type: 'BATCH', reference_no: b.batch_no,
-      batch_id: batchId, entered_by: user.id,
+      batch_id: batchId, entered_by: user.id, qty: qStock, skip_lot_sync: true,
+    });
+    await lots.restoreForBatch(conn, {
+      batch_id: batchId,
+      material_id: materialId,
+      qty: qStock
     });
     try { await conn.query('DELETE FROM batching_detail_bags WHERE batching_detail_id = ?', [bd.id]); }
     catch (e) { if (e.code !== 'ER_NO_SUCH_TABLE') throw e; }
@@ -610,9 +715,11 @@ async function removeMaterial(batchIdRaw, materialIdRaw, user, ip) {
          current_output_kg = IF(current_stage = 'BATCHING', current_output_kg, GREATEST(current_output_kg - ?, 0)) WHERE id = ?`, [qty, qty, batchId]);
 
     const moved = await ms.syncBatchStage(conn, batchId);
-    await audit({ userId: user.id, action: 'DELETE', table: 'batching_details', recordId: bd.id,
+    await audit({
+      userId: user.id, action: 'DELETE', table: 'batching_details', recordId: bd.id,
       oldValues: { batch_id: batchId, material_id: materialId, weighed_qty: qty, needs_filtering: bd.needs_filtering },
-      newValues: { stage: moved && moved.stage, roasting_mode: moved && moved.mode }, ip }, conn);
+      newValues: { stage: moved && moved.stage, roasting_mode: moved && moved.mode }, ip
+    }, conn);
     return getById(batchId, conn);
   });
 }
@@ -625,8 +732,10 @@ async function hold(batchIdRaw, body, userId, ip) {
     const b = await loadBatch(conn, batchId, true);
     if (b.status !== 'IN_PROGRESS') throw new AppError(`Only a running batch can be put on hold (this one is ${b.status.toLowerCase().replace('_', ' ')})`);
     await conn.query("UPDATE batch_master SET status = 'ON_HOLD', hold_reason = ? WHERE id = ?", [reason, batchId]);
-    await audit({ userId, action: 'STATUS_CHANGE', table: 'batch_master', recordId: batchId,
-      oldValues: { status: 'IN_PROGRESS' }, newValues: { status: 'ON_HOLD', reason }, ip }, conn);
+    await audit({
+      userId, action: 'STATUS_CHANGE', table: 'batch_master', recordId: batchId,
+      oldValues: { status: 'IN_PROGRESS' }, newValues: { status: 'ON_HOLD', reason }, ip
+    }, conn);
     return getById(batchId, conn);
   });
 }
@@ -637,8 +746,10 @@ async function resume(batchIdRaw, userId, ip) {
     const b = await loadBatch(conn, batchId, true);
     if (b.status !== 'ON_HOLD') throw new AppError('This batch is not on hold');
     await conn.query("UPDATE batch_master SET status = 'IN_PROGRESS', hold_reason = NULL WHERE id = ?", [batchId]);
-    await audit({ userId, action: 'STATUS_CHANGE', table: 'batch_master', recordId: batchId,
-      oldValues: { status: 'ON_HOLD' }, newValues: { status: 'IN_PROGRESS' }, ip }, conn);
+    await audit({
+      userId, action: 'STATUS_CHANGE', table: 'batch_master', recordId: batchId,
+      oldValues: { status: 'ON_HOLD' }, newValues: { status: 'IN_PROGRESS' }, ip
+    }, conn);
     return getById(batchId, conn);
   });
 }

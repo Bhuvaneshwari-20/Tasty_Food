@@ -31,5 +31,5 @@ router.use('/sales', require('./sales'));
 router.use('/stalls', require('./stalls'));
 router.use('/wastage', require('./wastage'));
 router.use('/dashboard', require('./dashboard'));
-
+router.use('/prebatch', require('./prebatch'));
 module.exports = router;

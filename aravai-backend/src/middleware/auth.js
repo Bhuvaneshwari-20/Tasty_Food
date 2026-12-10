@@ -1,9 +1,9 @@
 const jwt = require('jsonwebtoken');
 const { pool } = require('../config/db');
 const AppError = require('../utils/AppError');
-const { roleDecision } = require('../utils/roles');
+const { allowedAny } = require('../utils/access');
 
-// 1) Verify JWT and load the user
+// 1) Verify JWT and load the user (custom_access is needed to decide per-person rights)
 async function authenticate(req, res, next) {
   try {
     const h = req.headers.authorization || '';
@@ -13,7 +13,7 @@ async function authenticate(req, res, next) {
     try { payload = jwt.verify(token, process.env.JWT_SECRET); }
     catch { throw new AppError('Invalid or expired token', 401); }
     const [rows] = await pool.query(
-      'SELECT u.id, u.full_name, u.username, u.role_id, r.role_name FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ? AND u.is_active = TRUE', [payload.id]);
+      'SELECT u.id, u.full_name, u.username, u.role_id, u.custom_access, r.role_name FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ? AND u.is_active = TRUE', [payload.id]);
     if (!rows.length) throw new AppError('User inactive or not found', 401);
     req.user = rows[0];
     next();
@@ -21,20 +21,12 @@ async function authenticate(req, res, next) {
 }
 
 // 2) Module permission check: authorize('indent', 'create')
+//    Decision order (utils/access.js): Super Admin > own access (user_permissions) > Admin (ADMIN_ACCESS) > role_permissions
 const ACTIONS = ['view', 'create', 'edit', 'delete', 'approve'];
+const DENIED = 'You do not have permission for this action';
+
 function authorize(module, action = 'view') {
-  if (!ACTIONS.includes(action)) throw new Error(`Bad action ${action}`);
-  return async (req, res, next) => {
-    try {
-      const d = roleDecision(req.user.role_name, module, action);   // Super Admin / Admin decided by role
-      if (d === true) return next();
-      if (d === false) throw new AppError('You do not have permission for this action', 403);
-      const [rows] = await pool.query(
-        `SELECT can_${action} AS ok FROM role_permissions WHERE role_id = ? AND module = ?`, [req.user.role_id, module]);
-      if (!rows.length || !rows[0].ok) throw new AppError('You do not have permission for this action', 403);
-      next();
-    } catch (e) { next(e); }
-  };
+  return authorizeAny([module], action);
 }
 // authorizeAny(['indent','quotation'], 'view') -> passes if ANY of the modules allows the action
 function authorizeAny(modules, action = 'view') {
@@ -42,16 +34,8 @@ function authorizeAny(modules, action = 'view') {
   const list = Array.isArray(modules) ? modules : [modules];
   return async (req, res, next) => {
     try {
-      for (const module of list) {
-        const d = roleDecision(req.user.role_name, module, action);
-        if (d === true) return next();
-        if (d === false) continue;
-        const [rows] = await pool.query(
-          `SELECT can_${action} AS ok FROM role_permissions WHERE role_id = ? AND module = ?`,
-          [req.user.role_id, module]);
-        if (rows.length && rows[0].ok) return next();
-      }
-      throw new AppError('You do not have permission for this action', 403);
+      if (!(await allowedAny(req.user, list, action))) throw new AppError(DENIED, 403);
+      next();
     } catch (e) { next(e); }
   };
 }

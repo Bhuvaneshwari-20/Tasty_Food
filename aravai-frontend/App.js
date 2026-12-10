@@ -90,6 +90,10 @@ import BundleSizeListScreen from './src/screens/production/BundleSizeListScreen'
 import PlaceholderScreen from './src/screens/jobwork/PlaceholderScreen';
 
 import PackMaterialListScreen from './src/screens/jobwork/PackMaterialListScreen';
+
+import PreBatchScreen from './src/screens/production/PreBatchScreen';
+
+
 const Stack = createNativeStackNavigator();
 const navRef = createNavigationContainerRef();
 
@@ -214,6 +218,10 @@ function Root() {
 <Stack.Screen name="JobTrackingList" component={PlaceholderScreen} options={{ title: 'Vendor Tracking' }} />
 
 <Stack.Screen name="PackMaterialList" component={PackMaterialListScreen} options={{ title: 'Packing Materials' }} />
+
+<Stack.Screen name="PreBatchList" component={PreBatchScreen} options={{ title: 'Pre-Batch Lab Test' }} />
+
+
       </Stack.Navigator>
     </NavigationContainer>
     </View>

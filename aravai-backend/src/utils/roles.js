@@ -22,6 +22,7 @@ const ADMIN_ACCESS = {
     lab_config: '*',
   lab_test: ['view'],
   qc: ['view'],
+  rebatch: ['view'],
 };
 
 const adminAllows = (module, action) => {

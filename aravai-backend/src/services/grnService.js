@@ -13,6 +13,8 @@ const stock = require('./stockService');
 const orders = require('./purchaseOrderService');
 const purchaseAlerts = require('./purchaseNotifyService');
 const lab = require('./labTestService');
+const lots = require('./stockLotService');
+
 // QC result of a GRN: everything accepted / part rejected / everything rejected
 const QC = ['ACCEPTED', 'PARTIAL', 'REJECTED'];
 const QTY = `(SELECT COALESCE(SUM(d.received_qty), 0) FROM grn_details d WHERE d.grn_id = g.id) AS received_qty,
@@ -231,12 +233,13 @@ async function create(body, userId, ip) {
         if (dupStock.length) throw new AppError(`${m.material_name}: invoice / challan ${ref} was already entered by hand in Material Stock. Remove or correct that receipt first`, 409);
         // stock cost = PO taxable value per unit (GST is input credit, so it is not part of the material cost)
         const taxableUnit = l.pl.ordered_qty > 0 ? (Number(l.pl.line_total) - Number(l.pl.gst_amount || 0)) / l.pl.ordered_qty : 0;
-        const res = await stock.postTxn(conn, {
-          material_id: m.id, direction: 'IN', txn_type: 'INWARD', qty: l.accepted, txn_date: grnDate,
-          vendor_id: po.vendor_id, agency_supplier: po.vendor_name, purpose: `GRN ${no} (PO ${po.po_number})`,
-          reference_type: 'PO', reference_no: ref, po_id: poId, indent_id: po.indent_id, grn_no: no, entered_by: userId, remarks: l.remarks,
-          unit_cost: Math.max(taxableUnit, 0),
-        });
+       const res = await stock.postTxn(conn, {
+  material_id: m.id, direction: 'IN', txn_type: 'INWARD', qty: l.accepted, txn_date: grnDate,
+  vendor_id: po.vendor_id, agency_supplier: po.vendor_name, purpose: `GRN ${no} (PO ${po.po_number})`,
+  reference_type: 'PO', reference_no: ref, po_id: poId, indent_id: po.indent_id, grn_no: no, entered_by: userId, remarks: l.remarks,
+  unit_cost: Math.max(taxableUnit, 0),
+  skip_lot_sync: true,
+});
         txnId = res.txn_id;
         if (res.low_stock_alert) alerts.push(res.low_stock_alert);
       }
@@ -246,11 +249,19 @@ async function create(body, userId, ip) {
         [r.insertId, l.pl.id, l.pl.material_id, l.received, l.accepted, l.rejected, l.pl.unit_cost, P.r2(l.accepted * l.pl.unit_cost), txnId, l.remarks]);
 
       if (l.lab) {
-        // Stock is posted later, at QC approval
-        await conn.query(
-          `UPDATE grn_details SET lab_test_id = ?, raw_qc_status = 'PENDING' WHERE id = ?`,
-          [l.lab.id, gd.insertId]);
-      }
+  // Stock is posted later, at QC approval
+  await conn.query(
+    `UPDATE grn_details SET lab_test_id = ?, raw_qc_status = 'PENDING' WHERE id = ?`,
+    [l.lab.id, gd.insertId]);
+}
+if (txnId) {
+  await lots.createGrnLot(conn, {
+    material_id: l.pl.material_id,
+    grn_detail_id: gd.insertId,
+    lot_no: `${no}-${gd.insertId}`,
+    qty: l.accepted
+  });
+}
     }
     const poStatus = await orders.refreshReceipt(conn, poId);
     await audit({ userId, action: 'CREATE', table: 'grn_master', recordId: r.insertId,
@@ -274,13 +285,23 @@ async function cancel(idRaw, body, userId, ip) {
     const [lines] = await conn.query('SELECT * FROM grn_details WHERE grn_id = ?', [id]);
     for (const l of lines) {
       if (l.lab_test_id) await conn.query('UPDATE lab_tests SET consumed_qty = GREATEST(consumed_qty - ?, 0) WHERE id = ?', [Number(l.accepted_qty), l.lab_test_id]);
+      const lot = await lots.lotOfGrnLine(conn, l.id);
+
+if (
+  lot &&
+  Number(lot.remaining_qty) < Number(l.accepted_qty) - 0.0005
+) {
+  throw new AppError(
+    `Cannot cancel ${g.grn_no}: part of its stock was already used in a batch`
+  );
+}
       if (!l.stock_txn_id) continue;
       const [[inTxn]] = await conn.query('SELECT unit_cost FROM material_stock_transactions WHERE id = ?', [l.stock_txn_id]);
       try {
         await stock.postTxn(conn, {
           material_id: l.material_id, direction: 'OUT', txn_type: 'ADJUSTMENT_OUT', qty: Number(l.accepted_qty), txn_date: v.date(null),
           vendor_id: g.vendor_id, purpose: `GRN ${g.grn_no} cancelled: ${reason}`, reference_type: 'PO', reference_no: g.invoice_no || g.challan_no,
-          po_id: g.po_id, indent_id: po.indent_id, grn_no: g.grn_no, entered_by: userId, remarks: reason,
+          po_id: g.po_id, indent_id: po.indent_id, grn_no: g.grn_no,grn_detail_id: l.id, entered_by: userId, remarks: reason,
           unit_cost: inTxn && inTxn.unit_cost != null ? Number(inTxn.unit_cost) : undefined, // takes the same value back out of the average
         });
       } catch (e) {
@@ -344,7 +365,7 @@ async function qcDecide(lineIdRaw, body, userId, ip, approve) {
         material_id: m.id, direction: 'IN', txn_type: 'INWARD', qty, txn_date: v.date(null),
         vendor_id: l.vendor_id, agency_supplier: vn.vendor_name, purpose: `GRN ${l.grn_no} QC approved (PO ${po.po_number})`,
         reference_type: 'PO', reference_no: l.invoice_no || l.challan_no, po_id: l.po_id, indent_id: po.indent_id, grn_no: l.grn_no, entered_by: userId, remarks: remarks,
-        unit_cost: Math.max(taxableUnit, 0),
+        unit_cost: Math.max(taxableUnit, 0),skip_lot_sync: true,
       });
       txnId = res.txn_id;
     }
@@ -354,7 +375,17 @@ async function qcDecide(lineIdRaw, body, userId, ip, approve) {
       `UPDATE grn_details SET accepted_qty = ?, rejected_qty = ?, line_value = ?, stock_txn_id = ?, raw_qc_status = ?,
               qc_approved_qty = ?, qc_by = ?, qc_at = NOW(), qc_remarks = ? WHERE id = ?`,
       [qty, P.r3(Number(l.received_qty) - qty), P.r2(qty * Number(l.unit_cost)), txnId, status, qty, userId, remarks, lineId]);
-    await conn.query('UPDATE grn_master SET grn_value = (SELECT COALESCE(SUM(line_value), 0) FROM grn_details WHERE grn_id = ?) WHERE id = ?', [l.grn_id, l.grn_id]);
+    if (txnId) {
+  await lots.createGrnLot(conn, {
+    material_id: l.material_id,
+    grn_detail_id: lineId,
+    lot_no: `${l.grn_no}-${lineId}`,
+    qty,
+    lab_test_id: l.lab_test_id,
+    po_approved: 1
+  });
+}
+      await conn.query('UPDATE grn_master SET grn_value = (SELECT COALESCE(SUM(line_value), 0) FROM grn_details WHERE grn_id = ?) WHERE id = ?', [l.grn_id, l.grn_id]);
     await orders.refreshReceipt(conn, l.po_id);
     await audit({ userId, action: approve ? 'APPROVE' : 'REJECT', table: 'grn_details', recordId: lineId,
       oldValues: { raw_qc_status: 'PENDING', accepted_qty: before }, newValues: { raw_qc_status: status, approved_qty: qty, stock_txn_id: txnId, remarks }, ip }, conn);

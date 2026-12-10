@@ -15,6 +15,8 @@ router.post('/roles', c.createRole);
 router.put('/roles/:id', c.updateRole);
 router.delete('/roles/:id', c.deleteRole);
 router.post('/', c.create);
+router.get('/:id', c.getOne);          // must stay after /summary /roles /approvals /catalog
+router.delete('/:id', c.remove);
 router.put('/:id', c.update);
 router.patch('/:id/active', c.setActive);
 router.patch('/:id/permission', c.setPermission);

@@ -12,9 +12,11 @@ import useOptions from '../hooks/useOptions';
 import useLayout from '../hooks/useLayout';
 import WeightImageVerify from './WeightImageVerify';
 import RoastPlanSection, { cleanPairs, pairError, suggestPairs } from './RoastPlanSection';
+import PreBatchPlanModal from './PreBatchPlanModal';
+import { PlanStatusBox, PLAN_TEXT } from './LabStateBadge';
 import { ErrorBox, InfoBox, ModalFooter } from './FormBits';
 import { COLORS, fmt } from '../theme';
-import { REQUIRE_WEIGHT_PHOTO } from '../config';
+import { REQUIRE_WEIGHT_PHOTO, REQUIRE_PREBATCH } from '../config';
 
 const r3 = (n) => Math.round(n * 1000) / 1000;
 const lineQty = (b, w) => (Number(b) || 0) * (Number(w) || 0);
@@ -207,17 +209,22 @@ export default function StartBatchModal({ visible, onDismiss, onSaved, preset })
   const [addOpen, setAddOpen] = useState(false); // "Add Material" popup
   const [processMode, setProcessMode] = useState('SEQUENTIAL');   // Sequential / Simultaneous (asked only when a material is filtered)
   const [pairs, setPairs] = useState([]);                         // roasting partner pairs [{ a, b }] saved with the batch
-
+  const [plans, setPlans] = useState([]);        // OPEN pre-batch plans of this product
+  const [planId, setPlanId] = useState(null);
+  const [plan, setPlan] = useState(null);        // selected plan with lot-wise lab status
+  const [planOpen, setPlanOpen] = useState(false);
+  const [planTick, setPlanTick] = useState(0);   // bump to reload plan status
   useEffect(() => {
     if (visible) {
       setAddOpen(false);
       setDate(today()); setProductId(preset ? preset.productId : null); setRecipe(null); setRows({}); setPhotos({}); setPanels({}); setErrors({}); setErr(''); setSaving(false); savingRef.current = false;
       setMachineId(null); setRemoved({}); setProcessMode('SEQUENTIAL'); setPairs([]);
+      setPlanId(null);setPlan(null); setPlans([]); setPlanOpen(false);
     }
   }, [visible]); // eslint-disable-line
 
   useEffect(() => {
-    setRecipe(null); setRows({}); setPhotos({}); setPanels({}); setErrors({}); setRemoved({}); setPairs([]); setProcessMode('SEQUENTIAL');
+    setRecipe(null); setRows({}); setPhotos({});setPlanId(null); setPlan(null); setPlans([]); setPanels({}); setErrors({}); setRemoved({}); setPairs([]); setProcessMode('SEQUENTIAL');
     setLoadingRecipe(false); // a cancelled request never clears the spinner itself
     if (!visible || !productId) return undefined;
     let live = true;
@@ -232,7 +239,36 @@ export default function StartBatchModal({ visible, onDismiss, onSaved, preset })
     })();
     return () => { live = false; };
   }, [productId, visible]);
+    // open plans of this product (for the current recipe version)
+  useEffect(() => {
+    if (!visible || !productId) return undefined;
+    let live = true;
+    (async () => {
+      try {
+        const r = (await api.get('/prebatch', { params: { status: 'OPEN', limit: 50 } })).data.data.items;
+        if (live) setPlans(r.filter((p) => p.product_id === productId));
+      } catch (e) { if (live) setErr(errMsg(e)); }
+    })();
+    return () => { live = false; };
+  }, [productId, visible, planTick]);
 
+  // selected plan: fresh lab status
+  useEffect(() => {
+    if (!planId) { setPlan(null); return undefined; }
+    let live = true;
+    (async () => {
+      try { const p = (await api.get(`/prebatch/${planId}`)).data.data; if (live) setPlan(p); }
+      catch (e) { if (live) setErr(errMsg(e)); }
+    })();
+    return () => { live = false; };
+  }, [planId, planTick]);
+
+  // the batch uses exactly the plan's materials and kg: leave out the other recipe materials, fill the plan qty
+  useEffect(() => {
+    if (!plan || !recipe) return;
+    const inPlan = new Set(plan.items.map((i) => i.material_id));
+    setRemoved(Object.fromEntries(recipe.ingredients.filter((i) => !inPlan.has(i.material_id)).map((i) => [i.material_id, true])));
+  }, [plan, recipe]);
   // bags x weight fills "weighed qty" until the user types a weighed qty by hand
   const change = (id) => (k, t) => setRows((p) => {
     const cur = { ...(p[id] || {}), [k]: t };
@@ -300,7 +336,8 @@ export default function StartBatchModal({ visible, onDismiss, onSaved, preset })
   });
   // Save Batch stays clickable for the other fields so that every empty / wrong one is highlighted when it is pressed,
   // but it is locked until QR and weight verification have passed for the materials above.
-  const canSave = !!recipe && active.length > 0 && photoPending.length === 0;
+  const planOk = plan ? plan.ready : !REQUIRE_PREBATCH;
+  const canSave = !!recipe && active.length > 0 && photoPending.length === 0 && planOk;
 
   const save = async () => {
     if (savingRef.current) return; // already saving: ignore the second tap
@@ -310,6 +347,15 @@ export default function StartBatchModal({ visible, onDismiss, onSaved, preset })
     if (!machineId) e.machine = 'Select the weighing machine';
     if (recipe) {
       if (!active.length) e.total = 'A batch needs at least one material';
+            if (REQUIRE_PREBATCH && !planId) e.plan = 'Select the pre-batch plan (lab-approved raw materials)';
+      if (plan) {
+        if (!plan.ready) e.plan = `${PLAN_TEXT[plan.lab_state] || 'Lab testing not approved'}. Batching cannot start`;
+            plan.items.forEach((i) => {
+          if (removed[i.material_id]) return;
+          const q = Number((rows[i.material_id] || {}).qty) || 0;
+          if (q > Number(i.max_batch_kg) + 0.0005) e[`m${i.material_id}qty`] = `Only ${fmt(i.max_batch_kg)} kg is available (planned ${fmt(i.planned_kg)} kg, lab sample ${fmt(i.sample_consumed_kg)} kg)`;
+        });
+      }
       // every material of the batch must be completely filled: bags, kg/bag and weighed qty
       active.forEach((i) => {
         const x = rows[i.material_id] || {};
@@ -341,7 +387,7 @@ export default function StartBatchModal({ visible, onDismiss, onSaved, preset })
     savingRef.current = true; setSaving(true); setErr('');
     try {
       const r = await api.post('/batches', { product_id: productId, recipe_id: recipe.id, production_date: date, weighing_machine_id: machineId,
-        roasting_mode: finalMode, production_request_id: preset ? preset.requestId : undefined,
+        roasting_mode: finalMode, production_request_id: preset ? preset.requestId : undefined,prebatch_plan_id: planId || undefined,
         process_mode: needsFiltering ? processMode : 'SEQUENTIAL', roast_pairs: cleanPairs(pairs),   // saved with the batch, validated again by the server
         ingredients: active.map((i) => {
           const x = rows[i.material_id] || {};
@@ -367,6 +413,28 @@ export default function StartBatchModal({ visible, onDismiss, onSaved, preset })
           <SelectField label="Product *" value={productId} options={products} onChange={setProductId} error={errors.product} disabled={!!preset} />
           <SelectField label="Weighing machine *" value={machineId} options={machines} onChange={setMachineId} error={errors.machine} />
         </FormRow>
+                {!!productId && (
+          <View style={{ marginBottom: 6 }}>
+            <SelectField label="Pre-batch plan (lab-tested raw materials) *" value={planId} error={errors.plan}
+              options={plans.filter((p) => !recipe || p.recipe_id === recipe.id).map((p) => ({ value: p.id, label: `${p.plan_no} · ${PLAN_TEXT[p.lab_state] || p.lab_state}` }))}
+              onChange={setPlanId} />
+            <View style={{ flexDirection: 'row', marginTop: 2 }}>
+              <Pressable onPress={() => setPlanOpen(true)} hitSlop={6} style={t.addLine}>
+                <MCI name="plus" size={14} color={COLORS.green} /><Text style={t.addLineText}>New pre-batch plan</Text>
+              </Pressable>
+              <Pressable onPress={() => setPlanTick((x) => x + 1)} hitSlop={6} style={[t.addLine, { marginLeft: 18 }]}>
+                <MCI name="refresh" size={14} color={COLORS.green} /><Text style={t.addLineText}>Refresh lab status</Text>
+              </Pressable>
+            </View>
+            {!plans.length && <InfoBox text="No open pre-batch plan for this product. Create one and get every raw material approved by the lab." />}
+            <PlanStatusBox plan={plan} />
+            {!!plan && plan.status === 'OPEN' && plan.items.map((i) => (
+  <Text key={i.id} style={{ fontSize: 12.5, fontWeight: '700', color: COLORS.textSoft, marginTop: 4 }}>
+    {`${i.material_name}: planned ${fmt(i.planned_kg)} kg · lab sample ${fmt(i.sample_consumed_kg)} kg · available ${fmt(i.max_batch_kg)} kg`}
+  </Text>
+))}
+          </View>
+        )}
         {!!preset && !!recipe && (
           <InfoBox tone="ok" text={`For production request ${preset.requestNo}: ${fmt(preset.plannedKg)} kg still to make (this batch may be smaller; make the rest in another batch). For ${fmt(preset.plannedKg)} kg the recipe needs: ${active
             .map((i) => `${i.material_name} ${preset.required && preset.required[i.material_id] != null ? fmt(preset.required[i.material_id]) : '-'} kg`).join(', ')}. Weigh and enter the actual quantities below.`} />
@@ -383,7 +451,7 @@ export default function StartBatchModal({ visible, onDismiss, onSaved, preset })
               const k = `m${i.material_id}`;
               return <SheetRow key={i.material_id} item={i} row={rows[i.material_id] || {}} wide={isWide} onChange={change(i.material_id)}
                 onLine={changeLine(i.material_id)} onAddLine={addLine(i.material_id)} onRemoveLine={removeLine(i.material_id)}
-                onRemoveMaterial={removeMaterial(i.material_id)} canRemove={active.length > 1}
+                onRemoveMaterial={removeMaterial(i.material_id)} canRemove={active.length > 1 && !plan}
                 errors={{ bags: errors[`${k}bags`], wt: errors[`${k}wt`], qty: errors[`${k}qty`], lines: errors[`${k}lines`], photo: errors[`${k}photo`] }}
                 photo={photos[i.material_id]} panel={panels[i.material_id]} onTogglePhoto={togglePhoto(i.material_id)} onPhoto={onPhoto(i.material_id)} />;
             })}
@@ -392,7 +460,7 @@ export default function StartBatchModal({ visible, onDismiss, onSaved, preset })
               <MCI name="plus-circle-outline" size={20} color={COLORS.green} />
               <Text style={t.addMatText}>Add Material</Text>
             </Pressable>
-            {removedItems.length > 0 && (
+            {removedItems.length > 0 && !plan && (
               <View style={t.removed}>
                 <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.grey, marginRight: 6, marginTop: 4 }}>Left out of this batch:</Text>
                 {removedItems.map((i) => (
@@ -430,6 +498,8 @@ export default function StartBatchModal({ visible, onDismiss, onSaved, preset })
     </ModalShell>
     <AddMaterialModal visible={visible && addOpen} productId={productId} productName={(products.find((o) => o.value === productId) || {}).label}
       onDismiss={() => setAddOpen(false)} onAdded={onMaterialAdded} />
+          <PreBatchPlanModal visible={visible && planOpen} productId={productId} required={preset ? preset.required : undefined}
+      onDismiss={() => setPlanOpen(false)} onSaved={(p) => { setPlanOpen(false); setPlanTick((x) => x + 1); setPlanId(p.id); }} />
     </View>
   );
 }
