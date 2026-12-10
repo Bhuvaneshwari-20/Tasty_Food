@@ -63,6 +63,12 @@ async function receipt(body, userId, ip) {
 const [req] = await conn.query("SELECT 1 FROM lab_test_configs WHERE stage = 'RAW_MATERIAL' AND ref_id = ? AND is_required = 1 AND is_active = 1 LIMIT 1", [materialId]);
 if (req.length) throw new AppError('This material must pass a lab test before it is received. Use Purchase Order > Lab Test > GRN > QC', 409);
   return withTransaction(async (conn) => {
+
+     // a material with a required lab test must come in through Purchase Order > Lab Test > GRN > QC
+    const [req] = await conn.query("SELECT 1 FROM lab_test_configs WHERE stage = 'RAW_MATERIAL' AND ref_id = ? AND is_required = 1 AND is_active = 1 LIMIT 1", [materialId]);
+    if (req.length) throw new AppError('This material must pass a lab test before it is received. Use Purchase Order > Lab Test > GRN > QC', 409);
+
+
     const [ven] = await conn.query('SELECT id, vendor_name, status FROM vendors WHERE id = ?', [vendorId]);
     if (!ven.length) throw new AppError('Vendor not found', 404);
     if (ven[0].status !== 'ACTIVE') throw new AppError(`Vendor ${ven[0].vendor_name} is ${ven[0].status.toLowerCase()}`);

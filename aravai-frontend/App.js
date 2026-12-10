@@ -92,6 +92,8 @@ import PlaceholderScreen from './src/screens/jobwork/PlaceholderScreen';
 import PackMaterialListScreen from './src/screens/jobwork/PackMaterialListScreen';
 
 import PreBatchScreen from './src/screens/production/PreBatchScreen';
+import JobWorkHubScreen from './src/screens/jobwork/JobWorkHubScreen'
+
 
 
 const Stack = createNativeStackNavigator();
@@ -220,6 +222,7 @@ function Root() {
 <Stack.Screen name="PackMaterialList" component={PackMaterialListScreen} options={{ title: 'Packing Materials' }} />
 
 <Stack.Screen name="PreBatchList" component={PreBatchScreen} options={{ title: 'Pre-Batch Lab Test' }} />
+<Stack.Screen name="JobWorkHub" component={JobWorkHubScreen} options={{ title: 'Packing & Job Work' }} />
 
 
       </Stack.Navigator>

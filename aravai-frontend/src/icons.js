@@ -41,6 +41,9 @@ export const ICON = {
   "blending": "blender",
   "machine": "cogs",
   "packing": "package-variant-closed",
+   "job_work": "stamper",
+
+
    "bundling": "package-variant",
     "bundle_size": "format-list-numbered",
 

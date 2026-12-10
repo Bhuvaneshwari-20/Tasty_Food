@@ -29,6 +29,10 @@ async function ensure(label, file) {
 
   await ensure('bundling', './utils/ensureBundling');
     await ensure('packing items', './utils/ensurePackingItems');
+
+      await ensure('packing & job work', './utils/ensureJobWork'); // jw_seal / jw_issue / jw_receipt
+  await ensure('job work links', './utils/ensureJobWorkLinks'); // product_master.product_type + packing_items.product_id / packing_rate_id (runs after packing items)
+
   await ensure('Purchase module', './utils/ensurePurchase'); // Indent -> Quotation -> PO -> GRN -> Vendor payment
    await ensure('remaining (loose) masala', './utils/ensureLooseMasala'); // loose_masala + loose_masala_sales (Packing queue, Finished Goods, Sales dashboard / report read them)
 

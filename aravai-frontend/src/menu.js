@@ -24,11 +24,8 @@ export const MENU = [
   M('machine', 'Machines', 'MachineList'),
   M('packing', 'Packing', 'PackingList'),
   M('bundling', 'Bundling', 'BundlingList'),
-    M('pack_material', 'Packing Materials', 'PackMaterialList'),
-  M('seal_print', 'Seal Printing', 'SealPrintList'),
-  M('jw_issue', 'Job Work Issue', 'JobIssueList'),
-  M('jw_receipt', 'Job Work Receipt', 'JobReceiptList'),
-  M('jw_tracking', 'Vendor Tracking', 'JobTrackingList'),
+  M('job_work', 'Packing & Job Work', 'JobWorkHub'),   // one screen with tabs: Seal Printing | Send to Vendor | Receive Goods
+
       M('finished_goods', 'Finished Goods', 'FinishedGoods'),
   M('lab_config', 'Lab Test Configuration', 'LabConfigList'),
   M('lab_test','Lab Testing & QC','LabTestList'),

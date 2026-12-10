@@ -29,6 +29,13 @@ import { COLORS, FONT, SHADOW, money, fmt } from '../../theme';
  * Same API as before: /products, /products/:id/packs, /recipes, /grams, /materials.
  * ===================================================================================================== */
 
+const TYPE_LABEL = { MANUFACTURED: 'Manufactured', JOB_WORK: 'Job Work', BOUGHT_OUT: 'Bought-out' };
+const TYPE_TONE = { MANUFACTURED: 'grey', JOB_WORK: 'info', BOUGHT_OUT: 'accent' };
+const NEW_TYPE_OPTIONS = [
+  { value: 'JOB_WORK', label: 'Job Work (our cover to vendor, filled packets back)' },
+  { value: 'BOUGHT_OUT', label: 'Bought-out (finished box bought from vendor)' },
+];
+
 const nice = (d) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d || ''));
   return m ? `${m[3]} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(m[2]) - 1]} ${m[1]}` : String(d || '');
@@ -103,11 +110,12 @@ export default function ProductsRecipesView({ mode = 'product' }) {
 
   const load = useCallback(async () => {
     try {
-      const d = (await api.get('/products', { params: { limit: 100, include: canViewRecipe ? 'recipe' : undefined } })).data.data;
+      // Product & MRP shows every product (type=ALL); Ingredients shows only manufactured products (they are the ones with recipes)
+      const d = (await api.get('/products', { params: { limit: 100, type: mode === 'product' ? 'ALL' : undefined, include: canViewRecipe ? 'recipe' : undefined } })).data.data;
       setProducts(d.items || []); setLoadErr('');
     } catch (e) { setLoadErr(errMsg(e)); }
     setLoading(false);
-  }, [canViewRecipe]);
+  }, [canViewRecipe, mode]);
   useEffect(() => { load(); }, [load]);
   const first = useRef(true);
   useFocusEffect(useCallback(() => { if (first.current) { first.current = false; return; } load(); }, [load]));
@@ -247,6 +255,46 @@ export default function ProductsRecipesView({ mode = 'product' }) {
   const openAddProduct = () => { resetProductForm(); setPModal(true); };
   const closeProduct = () => { if (pBusy) return; setPModal(false); resetProductForm(); };
 
+  /* ---- new Job Work / Bought-out product (no recipe, no batches) ---- */
+  const [jwModal, setJwModal] = useState(false);
+  const [jwName, setJwName] = useState('');
+  const [jwType, setJwType] = useState('JOB_WORK');
+  const [jwSize, setJwSize] = useState('');
+  const [jwUnit, setJwUnit] = useState('g');
+  const [jwMrp, setJwMrp] = useState('');
+  const [jwFrom, setJwFrom] = useState(todayStr());
+  const [jwErr, setJwErr] = useState({});
+  const [jwBusy, setJwBusy] = useState(false);
+  const jwWeight = () => { const n = Number(jwSize); return jwUnit === 'kg' ? Math.round(n * 1000 * 100) / 100 : Math.round(n * 100) / 100; };
+  const openJw = () => { setJwName(''); setJwType('JOB_WORK'); setJwSize(''); setJwUnit('g'); setJwMrp(''); setJwFrom(todayStr()); setJwErr({}); setJwModal(true); };
+  const closeJw = () => { if (!jwBusy) setJwModal(false); };
+  const saveJw = async () => {
+    const e = {};
+    const n = jwName.trim();
+    const w = jwWeight();
+    if (!n) e.name = 'Enter the product name';
+    else if (products.some((p) => p.product_name.trim().toLowerCase() === n.toLowerCase())) e.name = 'A product with this name already exists';
+    if (!jwSize || !(w > 0)) e.size = 'Enter the size';
+    if (!jwMrp || Number(jwMrp) <= 0) e.mrp = 'Enter the MRP';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(jwFrom)) e.from = 'Select the date';
+    setJwErr(e);
+    if (Object.keys(e).length) return;
+    setJwBusy(true);
+    try {
+      // the size must exist in the sizes list (grams master) - add it silently when it is new
+      if (!grams.some((g) => Number(g.value) === w)) {
+        try { await api.post('/grams', { weight_grams: w }); } catch (x) {
+          const st = x.response && x.response.status;
+          if (st !== 409 && st !== 403) throw x;
+        }
+      }
+      await api.post('/products', { product_name: n, product_type: jwType, packs: [{ weight_grams: w, mrp: jwMrp, effective_from: jwFrom }] });
+      toast(`${n} added`);
+      setJwModal(false); await load();
+    } catch (x) { toast(x.response ? errMsg(x) : x.message); }
+    setJwBusy(false);
+  };
+
   const wide = contentWidth >= 900;
   const twoCols = contentWidth >= 1000;
   const canWriteRecipe = rec ? canEditRecipe : canCreateRecipe;
@@ -275,6 +323,7 @@ export default function ProductsRecipesView({ mode = 'product' }) {
   const productColumns = [
     { key: 'product_name', title: 'Product', flex: 1.4, render: (p) => <CellMain title={p.product_name} sub={p.product_code} letter={p.product_name.trim().charAt(0).toUpperCase()} color={tint(p.id)} /> },
     { key: 'packs', title: 'Sizes & MRP', flex: 3, sort: (p) => (p.packs || []).length, render: sizeChips },
+    { key: 'type', title: 'Type', flex: 0.8, render: (p) => <Badge tone={TYPE_TONE[p.product_type] || 'grey'} text={TYPE_LABEL[p.product_type] || 'Manufactured'} /> },
     { key: 'n', title: 'Sizes', flex: 0.5, align: 'right', sort: (p) => (p.packs || []).length, render: (p) => String((p.packs || []).length) },
     ...(canViewRecipe ? [{ key: 'recipe', title: 'Recipe', flex: 0.9, render: (p) => <Badge tone={p.current_recipe ? 'ok' : 'warn'} text={p.current_recipe ? 'Recipe added' : 'No recipe'} /> }] : []),
   ];
@@ -285,7 +334,8 @@ export default function ProductsRecipesView({ mode = 'product' }) {
         <PageToolbar icon="tag-multiple-outline" title="Product & MRP"
           desc={`${products.length} products · ${sizeCount} sizes${canEditProduct ? ' · click a size to change its MRP' : ''}`}
           search={q} onSearch={setQ} placeholder="Search products"
-          addLabel="Add Size & MRP" onAdd={canCreateProduct ? openAddProduct : null} />
+          addLabel="Add Size & MRP" onAdd={canCreateProduct ? openAddProduct : null}
+          actions={canCreateProduct ? <Btn kind="soft" icon="package-variant-closed" label="Job Work / Bought-out Product" onPress={openJw} /> : null} />
         <DataTable columns={productColumns} data={shown} noun="product" loading={loading} error={loadErr} onRetry={load}
           emptyIcon="tag-multiple-outline" emptyTitle={q ? 'No match' : 'No products yet'}
           emptyMessage={q ? 'Try another name.' : 'Add a product in Ingredients first, then add its size and MRP here.'}
@@ -421,6 +471,44 @@ export default function ProductsRecipesView({ mode = 'product' }) {
               ))}
             </View>
           )}
+        </View>
+      </ModalShell>
+
+      {/* ---------- New Job Work / Bought-out product popup ---------- */}
+      <ModalShell visible={jwModal && mode === 'product'} onDismiss={closeJw} busy={jwBusy} icon="package-variant-closed" maxWidth={480}
+        title="Add Job Work / Bought-out Product" subtitle="No recipe or batching. Goods come in through Packing & Job Work > Receive Goods"
+        footer={(
+          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+            <View style={{ flex: 1 }} />
+            <Btn kind="ghost" label="Cancel" onPress={closeJw} disabled={jwBusy} />
+            <View style={{ marginLeft: 10 }}><Btn label="Save" icon="check" onPress={saveJw} busy={jwBusy} /></View>
+          </View>
+        )}>
+        <View>
+          <Text style={s.secLabel}>PRODUCT</Text>
+          <Input label="Product name *" value={jwName} onChangeText={setJwName} error={jwErr.name} />
+          <SelectField label="Type *" value={jwType} options={NEW_TYPE_OPTIONS} onChange={setJwType} />
+
+          <Text style={[s.secLabel, { marginTop: 8 }]}>FIRST PACK SIZE</Text>
+          <View style={s.sizeRow}>
+            <Input label="Size *" value={jwSize} onChangeText={setJwSize} numeric error={jwErr.size} style={{ flex: 1, marginRight: 12 }} />
+            <View style={s.unitSwitch}>
+              {['g', 'kg'].map((u) => (
+                <Pressable key={u} onPress={() => setJwUnit(u)} accessibilityRole="button" style={[s.unitOpt, jwUnit === u && s.unitOptOn]}>
+                  <Text style={[s.unitOptText, jwUnit === u && { color: '#fff' }]}>{u}</Text>
+                </Pressable>
+              ))}
+            </View>
+          </View>
+
+          <Text style={[s.secLabel, { marginTop: 8 }]}>PRICE</Text>
+          <View style={s.sizeRow}>
+            <Input label="MRP (₹) *" value={jwMrp} onChangeText={setJwMrp} numeric error={jwErr.mrp} style={{ flex: 1, marginRight: 12 }} />
+            <View style={{ flex: 1 }}>
+              <DateField label="Applies from *" value={jwFrom} onChangeText={setJwFrom} error={jwErr.from} />
+            </View>
+          </View>
+          <Text style={{ color: COLORS.grey, fontSize: 12.5, marginTop: 4 }}>Other sizes can be added later with Add Size & MRP.</Text>
         </View>
       </ModalShell>
 

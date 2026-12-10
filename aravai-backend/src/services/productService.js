@@ -4,6 +4,7 @@ const { audit } = require('../utils/audit');
 const AppError = require('../utils/AppError');
 const v = require('../utils/validate');
 
+const PRODUCT_TYPES = ['MANUFACTURED', 'JOB_WORK', 'BOUGHT_OUT'];
 const label = (g) => (g >= 1000 ? `${Number((g / 1000).toFixed(3))} KG` : `${Number(g)} GM`);
 const shapeProduct = (r) => ({ ...r, is_active: !!r.is_active });
 const shapePack = (r) => ({ ...r, is_active: !!r.is_active });
@@ -110,6 +111,14 @@ async function list(q) {
   if (search) { where.push('(p.product_name LIKE ? OR p.product_code LIKE ?)'); args.push(`%${search}%`, `%${search}%`); }
   if (q.active === 'true') where.push('p.is_active = 1');
   else if (q.active === 'false') where.push('p.is_active = 0');
+  // Job Work / Bought-out products have no recipe or batches, so every screen that does not ask for them sees only MANUFACTURED products.
+  // ?type=ALL (Product & MRP screen) returns every product, ?type=JOB_WORK or ?type=BOUGHT_OUT only that kind.
+  const tq = String(v.clean(q.type) || '').toUpperCase();
+  if (!tq) where.push("p.product_type = 'MANUFACTURED'");
+  else if (tq !== 'ALL') {
+    if (!PRODUCT_TYPES.includes(tq)) throw new AppError('Invalid product type');
+    where.push('p.product_type = ?'); args.push(tq);
+  }
   const base = where.length ? `WHERE ${where.join(' AND ')}` : '';
 
   const withRecipe = q.include === 'recipe';
@@ -147,6 +156,9 @@ async function create(body, userId, ip) {
   const packsIn = body.packs === undefined || body.packs === null ? [] : body.packs;
   if (!Array.isArray(packsIn)) throw new AppError('Pack sizes must be a list');
   if (packsIn.length > 20) throw new AppError('Too many pack sizes');
+  const ptype = String(body.product_type || 'MANUFACTURED').toUpperCase();
+  if (!PRODUCT_TYPES.includes(ptype)) throw new AppError('Select a valid product type');
+  if (ptype !== 'MANUFACTURED' && !packsIn.length) throw new AppError('Add the pack size and MRP for a Job Work / Bought-out product');
 
   return withTransaction(async (conn) => {
     const [dup] = await conn.query('SELECT id FROM product_master WHERE product_name = ?', [name]);
@@ -159,7 +171,7 @@ async function create(body, userId, ip) {
       if (weights.has(p.weight_grams)) throw new AppError(`Pack size ${p.packing_size_label} is repeated`);
       weights.add(p.weight_grams);
     }
-    const [r] = await conn.query('INSERT INTO product_master (product_code, product_name, category) VALUES (?,?,?)', [code, name, category]);
+    const [r] = await conn.query('INSERT INTO product_master (product_code, product_name, category, product_type) VALUES (?,?,?,?)', [code, name, category, ptype]);
     for (const p of packs) await insertPack(conn, r.insertId, p, userId);
     const created = await getById(r.insertId, conn);
     await audit({ userId, action: 'CREATE', table: 'product_master', recordId: r.insertId, newValues: created, ip }, conn);
@@ -257,6 +269,7 @@ async function removePack(productIdRaw, packIdRaw, userId, ip) {
     const uses = [
       ['packing entry', 'packing entries', 'SELECT COUNT(*) AS c FROM packing_details WHERE packing_rate_id = ?'],
       ['finished stock record', 'finished stock records', 'SELECT COUNT(*) AS c FROM finished_goods_stock WHERE packing_rate_id = ?'],
+      ['linked packing item', 'linked packing items', 'SELECT COUNT(*) AS c FROM packing_items WHERE packing_rate_id = ? AND is_active = 1'],
     ];
     for (const [one, many, sql] of uses) {
       let c = 0;

@@ -34,6 +34,9 @@ const GROUPS = [
     { module: 'grinding', label: 'Grinding', actions: [V, C], needs: ['machine'] },
     { module: 'blending', label: 'Blending', actions: [V, C], needs: ['machine', 'recipe'] },
     { module: 'packing', label: 'Packing', actions: [V, C], needs: ['product', 'gram', 'machine'] },
+
+        { module: 'job_work', label: 'Packing & Job Work', actions: [V, C], needs: ['material', 'vendor', 'product'], labels: { create: 'Seal printing, send to vendor, receive goods' } },
+
      { module: 'prebatch', label: 'Pre-Batching Lab Test', actions: [V, C, E], needs: ['material', 'recipe', 'lab_test'],
       labels: { create: 'Create pre-batch plan', edit: 'Change stock lot / cancel plan' } },
     { module: 'lab_test', label: 'Lab Testing', actions: [V, C, E], needs: ['material', 'product'], also: 'Test history',
