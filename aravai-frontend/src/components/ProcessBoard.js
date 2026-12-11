@@ -193,8 +193,8 @@ function MaterialCard({ card, label, machines, canAct, fetchedAt, draft, setDraf
   const choice = d.roast_choice;                 // Roast Individually | Wait (Combine opens its own dialog)
   const gnames = card.is_group ? [] : (card.group_names || []);   // other materials roasted together with this one
   const managed = isRoast && !!card.pair_managed;   // partner saved with the batch: a pair starts together, an unpaired material roasts alone, the worker chooses nothing
-  const askChoice = pending && isRoast && !managed && (!choice || choice === 'WAIT');
-  const showForm = pending && (!isRoast || managed || choice === 'INDIVIDUAL');
+const askChoice = false;      // Roasting always starts directly (Roast Individually / Combine / Wait are removed)
+const showForm = pending;
   const qtyStat = <Stat label="QUANTITY" value={card.quantity == null ? '–' : `${fmt(card.quantity)} kg`} strong wide />;
 
   return (
@@ -273,8 +273,7 @@ function MaterialCard({ card, label, machines, canAct, fetchedAt, draft, setDraf
             <Button mode="contained" icon="play" buttonColor={COLORS.green} style={s.btn} contentStyle={s.btnContent} labelStyle={s.btnLabel}
               loading={busy} disabled={busy || !machines.length} onPress={onStart}>{card.is_group ? 'Start Pair' : 'Start'}</Button>
           )}
-          {isRoast && !managed && canAct && <Button mode="text" compact textColor={COLORS.grey} onPress={() => setDraft({ roast_choice: undefined })}>Change roasting option</Button>}
-        </View>
+{isRoast && !managed && canAct && <Button mode="text" compact textColor={COLORS.grey} onPress={() => setDraft({ roast_choice: undefined })}>Change roasting option</Button>}        </View>
       )}
 
       {/* ----- waiting: only the quantity ----- */}

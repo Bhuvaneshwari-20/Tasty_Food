@@ -19,6 +19,28 @@ async function flaggedMaterials(db, batchIds) {
   return rows.map((r) => ({ ...r, input_weight: Number(r.input_weight) }));
 }
 
+
+// After Filtering, the next stage depends on the Roasting option of each material in the recipe:
+//   Filtering + Roasting (Only Roasting / Roasting with Partner)  -> ROASTING -> Grinding -> Blending -> Packing
+//   Filtering + Roasting "None"                                   -> GRINDING (Roasting is skipped) -> Blending -> Packing
+//   Only Filtering                                                -> PACKING (Roasting, Grinding and Blending are skipped)
+// A batch takes the longest path any of its materials needs: ROASTING, else GRINDING, else PACKING.
+const FILTER_ONLY_NEXT = 'PACKING';   // must be the same stage name that Blending writes when it finishes (see blendingService)
+const NO_ROAST_NEXT = 'GRINDING';     // must be the stage name the Grinding screen/service looks for
+async function nextStageAfterFiltering(db, batch) {
+  if (!batch.recipe_id) return 'ROASTING';
+  const [[r]] = await db.query(
+    `SELECT COUNT(*) AS total,
+            COALESCE(SUM(rd.id IS NOT NULL AND rd.needs_filtering = 1 AND rd.roast_type = 'FILTER_ONLY'), 0) AS only_filter,
+            COALESCE(SUM(rd.id IS NOT NULL AND rd.needs_filtering = 1 AND rd.roast_type IS NULL AND rd.process_type = 'FILTER_ONLY'), 0) AS no_roast
+       FROM (SELECT DISTINCT material_id FROM batching_details WHERE batch_id = ?) bm
+       LEFT JOIN recipe_details rd ON rd.material_id = bm.material_id AND rd.recipe_id = ?`, [batch.id, batch.recipe_id]);
+  const total = Number(r.total);
+  if (!total) return 'ROASTING';
+  if (Number(r.only_filter) === total) return FILTER_ONLY_NEXT;
+  if (Number(r.only_filter) + Number(r.no_roast) === total) return NO_ROAST_NEXT;
+  return 'ROASTING';
+}
 // Materials that already have a saved (locked) filtering entry: Map(batch_id -> Set(material_id))
 async function doneMaterialIds(db, batchIds) {
   const map = new Map();
@@ -150,18 +172,19 @@ async function create(body, user, ip) {
       if (outputOld > input) throw new AppError(`O/P weight cannot be more than I/P weight (${input} kg)`);
       const wastage = r3(input - outputOld);
       const loss = r2((wastage / input) * 100);
+            const next = await nextStageAfterFiltering(conn, b);
       const [r] = await conn.query(
         `INSERT INTO filtering_details (batch_id, filter_date, stages, input_weight, output_weight, wastage_weight, loss_percent,
            start_time, end_time, done_by, checked_by, remarks) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
         [batchId, date, stages, input, outputOld, wastage, loss, dateTimeStr(date, startOld), dateTimeStr(date, endOld), doneBy, checkedBy, remarks ?? null]);
       await conn.query(
-        `UPDATE batch_master SET current_stage = 'ROASTING', current_output_kg = ?, total_wastage_kg = total_wastage_kg + ? WHERE id = ?`,
-        [outputOld, wastage, batchId]);
+        `UPDATE batch_master SET current_stage = ?, current_output_kg = ?, total_wastage_kg = total_wastage_kg + ? WHERE id = ?`,
+        [next, outputOld, wastage, batchId]);
       await audit({ userId: user.id, action: 'CREATE', table: 'filtering_details', recordId: r.insertId,
-        newValues: { batch_no: b.batch_no, stages, input, output: outputOld, wastage, loss, next_stage: 'ROASTING' }, ip }, conn);
+        newValues: { batch_no: b.batch_no, stages, input, output: outputOld, wastage, loss, next_stage: next }, ip }, conn);
       return { id: r.insertId, batch_id: batchId, batch_no: b.batch_no, input_weight: input, output_weight: outputOld,
-        wastage_weight: wastage, loss_percent: loss, batch_moved: true, next_stage: 'ROASTING', materials: [] };
-    }
+        wastage_weight: wastage, loss_percent: loss, batch_moved: true, next_stage: next, materials: [] };
+          }
 
     // ---------- per-material way ----------
     if (!flagged.length) throw new AppError('No material of this batch is marked for filtering');
@@ -212,26 +235,26 @@ async function create(body, user, ip) {
 
     // is every ticked material filtered now?
     const pending = flagged.filter((m) => !doneSet.has(m.material_id) && !given.has(m.material_id));
-    let moved = false; let batchOutput = null;
-    if (!pending.length) {
+    let moved = false; let batchOutput = null; let next = 'ROASTING';
+        if (!pending.length) {
       const [[tw]] = await conn.query(
         `SELECT COALESCE(SUM(fm.wastage_weight), 0) AS w FROM filtering_materials fm
            JOIN filtering_details f ON f.id = fm.filtering_id WHERE f.batch_id = ?`, [batchId]);
       const totalWaste = r3(Number(tw.w));
       batchOutput = r3(input - totalWaste); // unfiltered materials go on as they are
+            next = await nextStageAfterFiltering(conn, b);
       await conn.query(
-        `UPDATE batch_master SET current_stage = 'ROASTING', current_output_kg = ?, total_wastage_kg = total_wastage_kg + ? WHERE id = ?`,
-        [batchOutput, totalWaste, batchId]);
-      moved = true;
+        `UPDATE batch_master SET current_stage = ?, current_output_kg = ?, total_wastage_kg = total_wastage_kg + ? WHERE id = ?`,
+        [next, batchOutput, totalWaste, batchId]);
+              moved = true;
     }
 
     await audit({ userId: user.id, action: 'CREATE', table: 'filtering_details', recordId: id,
       newValues: { batch_no: b.batch_no, stages, input: sumIn, output: sumOut, wastage: sumWaste, loss, doneBy, checkedBy, materials: mats,
-        next_stage: moved ? 'ROASTING' : 'FILTERING', batch_output: batchOutput }, ip }, conn);
+        next_stage: moved ? next : 'FILTERING', batch_output: batchOutput }, ip }, conn);
     return { id, batch_id: batchId, batch_no: b.batch_no, input_weight: sumIn, output_weight: sumOut, wastage_weight: sumWaste, loss_percent: loss,
-      batch_moved: moved, next_stage: moved ? 'ROASTING' : 'FILTERING', materials: mats,
-      pending_materials: pending.map((m) => m.material_name) };
-  });
+      batch_moved: moved, next_stage: moved ? next : 'FILTERING', materials: mats,
+      pending_materials: pending.map((m) => m.material_name) };  });
 }
 
 module.exports = { list, staff, create };

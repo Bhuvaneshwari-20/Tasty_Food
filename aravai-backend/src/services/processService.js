@@ -13,7 +13,7 @@ const v = require('../utils/validate');
 const { r2, r3, reqTime } = require('../utils/productionHelpers');
 const { resolveDuration } = require('../utils/durationHelper');
 const rp = require('../utils/roastPairs');   // saved roasting pairs + Sequential / Simultaneous eligibility
-const batchLab = require('./batchLabService');
+
 const TYPES = {
   FILTERING: { label: 'Filtering', machine: 'FILTERING', stages: ['FILTERING', 'ROASTING'] },
   ROASTING: { label: 'Roasting', machine: 'ROASTING', stages: ['FILTERING', 'ROASTING'] },
@@ -67,7 +67,7 @@ async function loadContext(db, batchIds) {
   const out = new Map();
   if (!batchIds.length) return out;
   const [bs] = await db.query(
-    `SELECT b.id, b.batch_no, b.status, b.hold_reason, b.current_stage, b.process_mode, b.current_output_kg, b.lab_gate, p.product_name, r.recipe_no
+    `SELECT b.id, b.batch_no, b.status, b.hold_reason, b.current_stage, b.process_mode, b.current_output_kg, p.product_name, r.recipe_no
        FROM batch_master b JOIN product_master p ON p.id = b.product_id LEFT JOIN recipe_master r ON r.id = b.recipe_id WHERE b.id IN (?)`, [batchIds]);
   bs.forEach((b) => out.set(b.id, { ...b, materials: [] }));
   const [mats] = await db.query(
@@ -78,7 +78,7 @@ async function loadContext(db, batchIds) {
        FROM batching_details bd JOIN materials m ON m.id = bd.material_id WHERE bd.batch_id IN (?)
       GROUP BY bd.batch_id, bd.material_id, m.material_code, m.material_name ORDER BY MIN(bd.id)`, [batchIds]);
 
-  // Roasting option (Only Roasting / Roasting with Partner) of each material, from the recipe version the batch was made with.
+  // Roasting option (Only Roasting / Only Filtering) of each material, from the recipe version the batch was made with.
   const roastOpt = new Map();
   try {
     const [ro] = await db.query(
@@ -86,28 +86,34 @@ async function loadContext(db, batchIds) {
     ro.forEach((x) => roastOpt.set(`${x.batch_id}:${x.material_id}`, x.roast_type || null));
   } catch (e) { if (e.code !== 'ER_BAD_FIELD_ERROR') throw e; } // roast_type column not created yet
 
+  // Process path ticked in Recipe Management (needs_roasting / needs_grinding / needs_blending / needs_packing) of the recipe the batch was made with.
+  // NULL = recipe saved before the path was explicit: old rules (Grinding, Blending and Packing follow unless "Only Filtering").
+  const flowOpt = new Map();
+  try {
+    const [fo] = await db.query(
+      `SELECT b.id AS batch_id, d.material_id, d.needs_filtering, d.needs_roasting, d.needs_grinding, d.needs_blending, d.needs_packing
+         FROM batch_master b JOIN recipe_details d ON d.recipe_id = b.recipe_id WHERE b.id IN (?) AND d.needs_packing IS NOT NULL`, [batchIds]);
+    fo.forEach((x) => flowOpt.set(`${x.batch_id}:${x.material_id}`, { F: Number(x.needs_filtering) === 1, R: Number(x.needs_roasting) === 1, G: Number(x.needs_grinding) === 1, B: Number(x.needs_blending) === 1, P: Number(x.needs_packing) === 1 }));
+  } catch (e) { if (e.code !== 'ER_BAD_FIELD_ERROR') throw e; } // columns not created yet
+
   const byKey = new Map();
   mats.forEach((x) => {
     const m = {
       material_id: x.material_id, material_code: x.material_code, material_name: x.material_name, weighed: Number(x.weighed), needs: Number(x.needs) === 1,
-      roast: x.ptype !== 'FILTER_ONLY', roast_type: roastOpt.get(`${x.batch_id}:${x.material_id}`) || null, s: {},
-      // configured durations (seconds). Roasting: the time used in this batch, else the one in Material Master
+      roast: x.ptype !== 'FILTER_ONLY',
+      roast_type: (() => { const t = roastOpt.get(`${x.batch_id}:${x.material_id}`) || null; return t === 'ROAST_PARTNER' ? 'ROAST_ONLY' : t; })(),   // partner roasting is removed: old partner materials roast alone
+      s: {},      // configured durations (seconds). Roasting: the time used in this batch, else the one in Material Master
       roast_seconds: Number(x.batch_roast_sec) > 0 ? Number(x.batch_roast_sec) : (Number(x.mat_roast_sec) > 0 ? Number(x.mat_roast_sec) : null),
       filter_seconds: Number(x.mat_filter_sec) > 0 ? Number(x.mat_filter_sec) : null,
       grind_seconds: Number(x.mat_grind_sec) > 0 ? Number(x.mat_grind_sec) : null,
     };
+    const fl = flowOpt.get(`${x.batch_id}:${x.material_id}`);
+    if (fl) { m.needs = fl.F; m.roast = fl.R; m.grind = fl.G; m.blend = fl.B; m.pack = fl.P; m.explicit = true; if (!fl.R) m.roast_type = null; }
+    else { m.grind = !packDirect(m); m.blend = !packDirect(m); m.pack = true; }   // old recipe: old rules
     byKey.set(`${x.batch_id}:${x.material_id}`, m);
     if (out.has(x.batch_id)) out.get(x.batch_id).materials.push(m);
   });
-    // post-batching lab sample taken from each batched material + whether its lab test is PASS and approved
-  try {
-    const [sl] = await db.query('SELECT batch_id, material_id, SUM(sample_kg) AS s FROM batch_sample_ledger WHERE batch_id IN (?) GROUP BY batch_id, material_id', [batchIds]);
-    sl.forEach((x) => { const m = byKey.get(`${x.batch_id}:${x.material_id}`); if (m) m.sample_kg = Number(x.s); });
-    const [lt] = await db.query(
-      "SELECT batch_id, material_id, result, approved_at, qc_approved_qty FROM lab_tests WHERE stage = 'POST_BATCH' AND is_current = 1 AND batch_id IN (?)", [batchIds]);
-    lt.forEach((x) => { const m = byKey.get(`${x.batch_id}:${x.material_id}`); if (m) m.lab_ok = x.result === 'PASS' && !!x.approved_at && Number(x.qc_approved_qty) > 0; });
-  } catch (e) { if (e.code !== 'ER_NO_SUCH_TABLE' && e.code !== 'ER_BAD_FIELD_ERROR') throw e; }
- // Saved roasting partners (batching_details.roast_partner_of): NULL = old batch -> old rules, 0 = partner material left unpaired, >0 = partner
+  // Saved roasting partners (batching_details.roast_partner_of): NULL = old batch -> old rules, 0 = partner material left unpaired, >0 = partner
   try {
     const [pr] = await db.query('SELECT batch_id, material_id, roast_partner_of FROM batching_details WHERE batch_id IN (?) AND roast_partner_of IS NOT NULL', [batchIds]);
     pr.forEach((x) => { const m = byKey.get(`${x.batch_id}:${x.material_id}`); if (m) m.partner_ref = Number(x.roast_partner_of); });
@@ -129,6 +135,10 @@ async function loadContext(db, batchIds) {
 }
 
 const done = (m, t) => !!(m.s[t] && m.s[t].status === 'COMPLETED');
+// "Only Filtering" material (Filtering -> Packing): filtered, never roasted, never ground.
+const packDirect = (m) => !!(m.needs && !m.roast && m.roast_type === 'FILTER_ONLY');
+// does this material still go through Grinding? (ticked in Recipe Management; old recipes: everything except "Only Filtering")
+const goesGrinding = (m) => (m.grind === undefined ? !packDirect(m) : !!m.grind);
 // configured duration (seconds) of this material for the process, or null when none is set
 const plannedFor = (m, type) => (type === 'ROASTING' ? m.roast_seconds : type === 'FILTERING' ? m.filter_seconds : m.grind_seconds) || null;
 // Roasting with Partner: other materials of the batch that this material could still be roasted together with.
@@ -143,22 +153,27 @@ const partnerRequired = (b, m) => m.roast_type === 'ROAST_PARTNER' && !rp.isMana
 //   SIMULTANEOUS : Filtering (materials ticked "Filter") and Roasting (direct materials) run at the same time. A filtered material joins
 //                  Roasting as soon as ITS OWN Filtering is completed, so one material is never filtered and roasted at the same moment.
 //   BOTH         : Grinding of a batch starts only when every required Filtering AND every Roasting of the batch is completed.
+//   "Only Filtering" materials get a Filtering card only (no Roasting, no Grinding): they go straight to Packing.
 function evalCard(b, m, type) {
+  // cards that do not exist for this material
+  if (type === 'FILTERING' && !m.needs) return null;     // only materials ticked "Filter" get a Filtering card
+  if (type === 'ROASTING' && !m.roast) return null;      // Filtering Only: no Roasting card
+  if (type === 'GRINDING' && !goesGrinding(m)) return null; // Grinding not ticked for this material: no Grinding card
+
   const seq = b.process_mode !== 'SIMULTANEOUS';
   const s = m.s[type];
   const fs = m.s.FILTERING; const rs = m.s.ROASTING;
   const filterPending = b.materials.some((x) => x.needs && !done(x, 'FILTERING'));
   const upstreamPending = b.materials.some((x) => (x.roast && !done(x, 'ROASTING')) || (x.needs && !done(x, 'FILTERING')));
 
-    let input = r3(m.weighed - (m.sample_kg || 0));   // the lab sample was taken out of the batched quantity: only the rest is processed
+  let input = m.weighed;
   if (type === 'ROASTING' && m.needs && done(m, 'FILTERING')) input = Number(fs.output_weight);           // roast what Filtering handed over
-  if (type === 'GRINDING') input = done(m, 'ROASTING') ? Number(rs.output_weight) : (!m.roast && done(m, 'FILTERING') ? Number(fs.output_weight) : null);
-  if (type === 'FILTERING' && !m.needs) return null;                                                      // only materials ticked "Filter" get a Filtering card
-  if (type === 'ROASTING' && !m.roast) return null;                                                       // Filtering Only: no Roasting card
+  if (type === 'GRINDING') input = done(m, 'ROASTING') ? Number(rs.output_weight) : (!m.roast && done(m, 'FILTERING') ? Number(fs.output_weight) : (!m.roast && !m.needs ? m.weighed : null));   // grind what the last earlier step handed over (or the weighed qty when Grinding is the first step)
 
   if (s && s.status === 'RUNNING') return { status: 'RUNNING', input, session: s };
   if (s && s.status === 'COMPLETED') {
-    const awaiting = type === 'FILTERING' && seq && !s.legacy && !s.proceeded && !(m.s.ROASTING) && m.roast;   // Filtering Only materials are never asked "Proceed to Roasting?"
+    // a material that goes to Roasting is asked "Proceed to Roasting?"; Filtering Only materials never are
+    const awaiting = type === 'FILTERING' && seq && !s.legacy && !s.proceeded && !(m.s.ROASTING) && m.roast;
     return { status: 'COMPLETED', input: s.input_weight, session: s.legacy ? null : s, awaiting_proceed: awaiting };
   }
   let status = 'PENDING'; let reason = '';
@@ -176,9 +191,6 @@ function evalCard(b, m, type) {
   }
   if (type === 'GRINDING' && upstreamPending) {
     status = 'WAITING'; reason = 'Grinding starts only after all Filtering and Roasting of this batch are completed';
-  }
-    if (status === 'PENDING' && ['FILTERING', 'ROASTING'].includes(type) && Number(b.lab_gate) === 1 && b.materials.some((x) => !x.lab_ok)) {
-    status = 'WAITING'; reason = 'Lab sample and lab test (PASS + approval) of every material are needed before Filtering / Roasting';
   }
   if (status === 'PENDING' && b.status === 'ON_HOLD') { status = 'WAITING'; reason = `Batch is on hold${b.hold_reason ? ` (${b.hold_reason})` : ''}`; }
   return { status, reason, input, session: null };
@@ -263,12 +275,12 @@ async function queue(type, q) {
   const counts = { ALL: items.length, PENDING: 0, WAITING: 0, RUNNING: 0, COMPLETED: 0, DELAYED: 0 };
   items.forEach((i) => { counts[i.status] += 1; if (i.delayed) counts.DELAYED += 1; });
 
-const [mach] = await pool.query(
-  `SELECT m.id, m.machine_code, m.machine_name, r.batch_no, r.material_name
-     FROM machine_master m
-     LEFT JOIN (SELECT s.machine_id, b.batch_no, GROUP_CONCAT(mt.material_name ORDER BY s.id SEPARATOR ' + ') AS material_name FROM process_sessions s JOIN batch_master b ON b.id = s.batch_id
-                  JOIN materials mt ON mt.id = s.material_id WHERE s.status = 'RUNNING' GROUP BY s.machine_id, b.batch_no) r ON r.machine_id = m.id
-    WHERE m.machine_type = ? AND m.status IN ('ACTIVE','IDLE') ORDER BY m.machine_code`, [cfg.machine]);
+  const [mach] = await pool.query(
+    `SELECT m.id, m.machine_code, m.machine_name, r.batch_no, r.material_name
+       FROM machine_master m
+       LEFT JOIN (SELECT s.machine_id, b.batch_no, GROUP_CONCAT(mt.material_name ORDER BY s.id SEPARATOR ' + ') AS material_name FROM process_sessions s JOIN batch_master b ON b.id = s.batch_id
+                    JOIN materials mt ON mt.id = s.material_id WHERE s.status = 'RUNNING' GROUP BY s.machine_id, b.batch_no) r ON r.machine_id = m.id
+      WHERE m.machine_type = ? AND m.status IN ('ACTIVE','IDLE') ORDER BY m.machine_code`, [cfg.machine]);
   return {
     process_type: type, label: cfg.label, items, counts,
     machines: mach.filter((m) => !m.batch_no).map((m) => ({ id: m.id, machine_code: m.machine_code, machine_name: m.machine_name })),
@@ -305,7 +317,6 @@ async function start(type, body, user, ip) {
     if (!cfg.stages.includes(bm.current_stage)) throw new AppError(`Batch ${bm.batch_no} is at the ${bm.current_stage} stage`, 409);
     // Grinding is a batch-level gate: not even one required Filtering / Roasting may be pending
     if (type === 'GRINDING' && bm.current_stage !== 'GRINDING') throw new AppError(`Batch ${bm.batch_no}: Grinding starts only after all Filtering and Roasting are completed`, 409);
-    if (type !== 'GRINDING') await batchLab.assertReady(conn, batchId);
     const b = (await loadContext(conn, [batchId])).get(batchId);
     const m = b.materials.find((x) => x.material_id === materialId);
     if (!m) throw new AppError('This material is not part of the batch', 404);
@@ -343,7 +354,7 @@ async function start(type, body, user, ip) {
           dur.configuredSec, dur.manualSec, dur.effectiveSec, dur.reason]);
       id = r.insertId;
     } catch (e) {
-       if (e.code === 'ER_DUP_ENTRY') {
+      if (e.code === 'ER_DUP_ENTRY') {
         console.error('start duplicate:', e.sqlMessage);   // names the key: uq_ps_machine = machine key, uq_ps_material = material key
         throw new AppError('This machine or one of the materials was just started by someone else. Reload and try again', 409);
       }
@@ -397,7 +408,7 @@ async function stop(type, body, user, ip, conn0 = null, endAt = null) {   // end
     await conn.query(
       `UPDATE process_sessions SET actual_end = GREATEST(COALESCE(?, NOW()), start_time),
         actual_seconds = TIMESTAMPDIFF(SECOND, start_time, GREATEST(COALESCE(?, NOW()), start_time)),
-         actual_minutes = ROUND(TIMESTAMPDIFF(SECOND, start_time, GREATEST(COALESCE(?, NOW()), start_time)) / 60, 2),
+        actual_minutes = ROUND(TIMESTAMPDIFF(SECOND, start_time, GREATEST(COALESCE(?, NOW()), start_time)) / 60, 2),
         output_weight = ?, status = 'COMPLETED', completed_by = ?, remarks = ? WHERE id = ?`, [endAt, endAt, endAt, output, user.id, remarks, sessionId]);
     const s = await getSession(conn, sessionId);
     const secs = Math.max(Math.round((new Date(s.actual_end.replace(' ', 'T')) - new Date(s.start_time.replace(' ', 'T'))) / 1000), 0);
@@ -443,32 +454,54 @@ async function stop(type, body, user, ip, conn0 = null, endAt = null) {   // end
 }
 
 // The batch follows its materials: Filtering done -> Roasting, all roasted -> Grinding, all ground -> Blending.
+// "Only Filtering" materials (Filtering -> Packing) have no Roasting / Grinding card. They never hold the batch back,
+// and their filtered weight is carried through (counted in the batch weight, not as loss).
 async function advanceBatch(conn, batchId, user, ip) {
   const b = (await loadContext(conn, [batchId])).get(batchId);
   let stage = b.current_stage; let moved = null;
   const mats = b.materials;
   if (!mats.length) return null;
+  const grindable = mats.filter(goesGrinding);   // materials ticked for Grinding
+  const goesOn = (m) => !!(m.blend || m.pack);   // materials that continue to Blending / Packing. The others finish at their last ticked process
+  const w = (m, t) => Number(m.s[t].output_weight);
+  const afterFR = (m) => (m.roast && done(m, 'ROASTING') ? w(m, 'ROASTING') : (m.needs && done(m, 'FILTERING') ? w(m, 'FILTERING') : m.weighed));   // weight after Filtering / Roasting
+  const finalOf = (m) => (goesGrinding(m) && done(m, 'GRINDING') ? w(m, 'GRINDING') : afterFR(m));                                               // final weight of the material
   if (stage === 'FILTERING' && !mats.some((m) => m.needs && !done(m, 'FILTERING'))) {
     await conn.query("UPDATE batch_master SET current_stage = 'ROASTING' WHERE id = ?", [batchId]);
     stage = 'ROASTING'; moved = { to: 'ROASTING' };
   }
-  const sumOut = (t) => r3(mats.reduce((a, m) => a + (done(m, t) ? Number(m.s[t].output_weight) : 0), 0));
+  // Every material is finished: it goes to Blending when ticked, else Packing when ticked, and a batch whose materials end earlier is completed.
+  const finish = async (held, from) => {
+    const totalKg = r3(mats.reduce((a, m) => a + finalOf(m), 0));
+    const goKg = r3(mats.filter(goesOn).reduce((a, m) => a + finalOf(m), 0));
+    const sideKg = r3(totalKg - goKg);                       // materials that end here (no Blending / Packing ticked)
+    const loss = Math.max(r3(held - totalKg), 0);
+    const next = mats.some((m) => m.blend) ? 'BLENDING' : (mats.some((m) => m.pack) ? 'PACKING' : 'COMPLETED');
+    const keepKg = next === 'COMPLETED' ? sideKg : goKg;
+    await conn.query('UPDATE batch_master SET current_stage = ?, current_output_kg = ?, total_wastage_kg = total_wastage_kg + ? WHERE id = ?', [next, keepKg, loss, batchId]);
+    if (next === 'PACKING') {
+      const lab = require('./labTestService');
+      if (typeof lab.createForFilterOnly === 'function') await lab.createForFilterOnly(conn, { batch_id: batchId, user_id: user.id });   // Packing without Blending: the finished-product lab test is created here
+    }
+    await audit({ userId: user.id, action: 'UPDATE', table: 'batch_master', recordId: batchId, oldValues: { current_stage: from, current_output_kg: held },
+      newValues: { current_stage: next, current_output_kg: keepKg }, ip }, conn);
+    stage = next; moved = { to: next, weight_kg: keepKg };
+  };
   if (['FILTERING', 'ROASTING'].includes(stage) && mats.every((m) => (!m.roast || done(m, 'ROASTING')) && (!m.needs || done(m, 'FILTERING')))) {
     const held = Number(b.current_output_kg);
-    const outKg = r3(mats.reduce((a, m) => a + (m.roast ? Number(m.s.ROASTING.output_weight) : Number(m.s.FILTERING.output_weight)), 0));
-    const loss = Math.max(r3(held - outKg), 0);
-    await conn.query("UPDATE batch_master SET current_stage = 'GRINDING', current_output_kg = ?, total_wastage_kg = total_wastage_kg + ? WHERE id = ?", [outKg, loss, batchId]);
-    await audit({ userId: user.id, action: 'UPDATE', table: 'batch_master', recordId: batchId, oldValues: { current_stage: stage, current_output_kg: held },
-      newValues: { current_stage: 'GRINDING', current_output_kg: outKg }, ip }, conn);
-    stage = 'GRINDING'; moved = { to: 'GRINDING', weight_kg: outKg };
+    if (grindable.length === 0) await finish(held, stage);   // nothing to grind: straight to the next ticked process
+    else {
+      const outKg = r3(mats.reduce((a, m) => a + afterFR(m), 0));
+      const loss = Math.max(r3(held - outKg), 0);
+      await conn.query("UPDATE batch_master SET current_stage = 'GRINDING', current_output_kg = ?, total_wastage_kg = total_wastage_kg + ? WHERE id = ?", [outKg, loss, batchId]);
+      await audit({ userId: user.id, action: 'UPDATE', table: 'batch_master', recordId: batchId, oldValues: { current_stage: stage, current_output_kg: held },
+        newValues: { current_stage: 'GRINDING', current_output_kg: outKg }, ip }, conn);
+      stage = 'GRINDING'; moved = { to: 'GRINDING', weight_kg: outKg };
+    }
   }
-  if (stage === 'GRINDING' && mats.every((m) => done(m, 'GRINDING'))) {
+  if (stage === 'GRINDING' && grindable.length > 0 && grindable.every((m) => done(m, 'GRINDING'))) {
     const [[cur]] = await conn.query('SELECT current_output_kg FROM batch_master WHERE id = ?', [batchId]);
-    const held = Number(cur.current_output_kg); const outKg = sumOut('GRINDING'); const loss = Math.max(r3(held - outKg), 0);
-    await conn.query("UPDATE batch_master SET current_stage = 'BLENDING', current_output_kg = ?, total_wastage_kg = total_wastage_kg + ? WHERE id = ?", [outKg, loss, batchId]);
-    await audit({ userId: user.id, action: 'UPDATE', table: 'batch_master', recordId: batchId, oldValues: { current_stage: 'GRINDING', current_output_kg: held },
-      newValues: { current_stage: 'BLENDING', current_output_kg: outKg }, ip }, conn);
-    moved = { to: 'BLENDING', weight_kg: outKg };
+    await finish(Number(cur.current_output_kg), 'GRINDING');
   }
   return moved;
 }
@@ -526,7 +559,6 @@ async function startGroup(body, user, ip) {
     if (!cfg.stages.includes(bm.current_stage)) throw new AppError(`Batch ${bm.batch_no} is at the ${bm.current_stage} stage`, 409);
     const b = (await loadContext(conn, [batchId])).get(batchId);
     if (type === 'GRINDING' && bm.current_stage !== 'GRINDING') throw new AppError(`Batch ${bm.batch_no}: Grinding starts only after all Filtering and Roasting are completed`, 409);
-    if (type !== 'GRINDING') await batchLab.assertReady(conn, batchId);
     const grp = rp.resolveStartGroup(b, ids, derive);  // batch with saved pairs: exactly the saved pair, a different partner is rejected
     if (type === 'GRINDING' && !grp.managed) throw new AppError('Only saved partner pairs are ground together. Grind this material individually', 409);
     if (!grp.managed && ids.length < 2) throw new AppError('Select at least two materials to combine. To roast one material, choose Roast Individually');
@@ -534,7 +566,7 @@ async function startGroup(body, user, ip) {
       // (m comes from the resolved group)
       if (!m) throw new AppError('One of the materials is not part of this batch', 404);
       const ev = evalCard(b, m, type);
-      if (!ev) throw new AppError(`${m.material_name} is Filtering Only and is not roasted`, 409);
+      if (!ev) throw new AppError(`${m.material_name} is Filtering Only and is not ${type === 'GRINDING' ? 'ground' : 'roasted'}`, 409);
       if (m.roast_type === 'ROAST_ONLY') throw new AppError(`${m.material_name} is set to Only Roasting and cannot be roasted together with other materials`, 409);
       if (ev.status !== 'PENDING') throw new AppError(`${m.material_name} is not ready for ${cfg.label} yet${ev.reason ? `: ${ev.reason}` : ''}`, 409);
       if (!(ev.input > 0)) throw new AppError(`There is no quantity to roast for ${m.material_name}`);
@@ -595,11 +627,11 @@ async function stopGroup(body, user, ip) {
     const [[{ endAt }]] = await conn.query("SELECT DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s') AS endAt");   // ONE end time for the whole pair
     const miss = rows.filter((r) => !(Number(want.get(r.id)) > 0));
     if (miss.length) throw new AppError(`Enter the O/P weight for: ${miss.map((r) => r.material_name).join(', ')}`);
-   const note = `Combined ${type === 'GRINDING' ? 'grind' : 'roast'}: ${rows.map((r) => r.material_name).join(' + ')}`;
+    const note = `Combined ${type === 'GRINDING' ? 'grind' : 'roast'}: ${rows.map((r) => r.material_name).join(' + ')}`;
     const remarks = [note, body.remarks ? String(body.remarks).trim() : ''].filter(Boolean).join(' - ').slice(0, 255);
     let last = null;
     for (const r of rows) {
-     last = await stop(type, { session_id: r.id, output_weight: want.get(r.id), remarks, temp_before: body.temp_before, std_temp: body.std_temp, temp_after: body.temp_after, mesh_id: body.mesh_id, sieved: body.sieved }, user, ip, conn,endAt);
+      last = await stop(type, { session_id: r.id, output_weight: want.get(r.id), remarks, temp_before: body.temp_before, std_temp: body.std_temp, temp_after: body.temp_after, mesh_id: body.mesh_id, sieved: body.sieved }, user, ip, conn, endAt);
     }
     return { group_id: gid, count: rows.length, batch_moved: last ? last.batch_moved : null };
   });

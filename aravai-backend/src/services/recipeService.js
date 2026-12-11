@@ -18,7 +18,92 @@ const PROC = ['FILTER_ONLY', 'FILTER_ROAST', 'ROAST_ONLY'];
 const PROC_LABEL = { FILTER_ONLY: 'Filtering Only', FILTER_ROAST: 'Filtering + Roasting', ROAST_ONLY: 'Roasting Only' };
 const asFlag = (x) => [true, 'true', 1, '1'].includes(x);
 const procFrom = (row) => (PROC.includes(row.process_type) ? row.process_type : (Number(row.needs_filtering) === 1 ? 'FILTER_ROAST' : 'ROAST_ONLY'));
-const withFlag = (i) => { const p = procFrom(i); return { ...i, process_type: p, needs_filtering: p !== 'ROAST_ONLY' }; };
+// needs_blending: 1 = Blending ticked (default, old behaviour: Blending follows Grinding), 0 = not ticked
+const blendFlag = (i) => Number(i.needs_blending) !== 0;
+const withFlag = (i) => { const p = procFrom(i); return { ...i, process_type: p, needs_filtering: p !== 'ROAST_ONLY', needs_blending: blendFlag(i), flow: flowFrom(i) }; };
+
+/*
+ * Process path of a material = exactly the steps that are ticked in Recipe Management, nothing else:
+ *   F Filtering, R Roasting, G Grinding, B Blending, P Packing. Any combination is allowed and nothing is added automatically.
+ * Stored in recipe_details: needs_filtering (F), needs_roasting (R), needs_grinding (G), needs_blending (B), needs_packing (P).
+ * Rows saved before this change have needs_roasting / needs_grinding / needs_packing = NULL: their path is worked out from the old fields
+ * (old rule: Grinding follows unless "Only Filtering", and Packing is always last).
+ * process_type / roast_type are still written (derived from the path) so older code that reads them keeps working.
+ */
+const flagOf = (x) => (x === null || x === undefined ? null : (x === true || Number(x) === 1));
+function flowFrom(row) {
+  const p = procFrom(row);
+  const roastOld = row.roast_type || (p === 'FILTER_ONLY' ? null : 'ROAST_ONLY');   // old rule
+  if (row.needs_packing !== null && row.needs_packing !== undefined) {              // saved with an explicit path
+    return { F: p !== 'ROAST_ONLY', R: !!flagOf(row.needs_roasting), G: !!flagOf(row.needs_grinding), B: blendFlag(row), P: !!flagOf(row.needs_packing) };
+  }
+  return { F: p !== 'ROAST_ONLY', R: !!roastOld && roastOld !== 'FILTER_ONLY', G: roastOld !== 'FILTER_ONLY', B: blendFlag(row), P: true };
+}
+const FLOW_LABEL = { F: 'Filtering', R: 'Roasting', G: 'Grinding', B: 'Blending', P: 'Packing' };
+const flowText = (f) => ['F', 'R', 'G', 'B', 'P'].filter((k) => f[k]).map((k) => FLOW_LABEL[k]).join(' > ') || 'None';
+const flowOf = (i) => i.flow || flowFrom(i);
+
+// One incoming ingredient -> everything that is stored for it. `old` = the same material in the version it is changed from.
+function normItem(x, old) {
+  const obj = x && typeof x === 'object';
+  const sent = (k) => obj && x[k] !== undefined;
+  const hasFlags = ['needs_roasting', 'needs_grinding', 'needs_packing'].some(sent);
+  const hasOld = ['process_type', 'needs_filtering', 'roast_type', 'needs_blending'].some(sent);
+  if (hasFlags) {
+    const o = old ? flowOf(old) : { F: false, R: false, G: false, B: false, P: false };
+    const pick = (k, key, dflt) => (sent(key) ? asFlag(x[key]) : dflt);
+    const f = { F: pick('F', 'needs_filtering', o.F), R: pick('R', 'needs_roasting', o.R), G: pick('G', 'needs_grinding', o.G),
+      B: pick('B', 'needs_blending', o.B), P: pick('P', 'needs_packing', o.P) };
+    if (!f.F && !f.R && !f.G && !f.B && !f.P) throw new AppError('Select at least one process for every material');
+    return {
+      process_type: f.F ? (f.R ? 'FILTER_ROAST' : 'FILTER_ONLY') : 'ROAST_ONLY',
+      roast_type: f.R ? 'ROAST_ONLY' : (f.F && !f.G && !f.B && f.P ? 'FILTER_ONLY' : null),   // FILTER_ONLY only for the old "Filtering -> Packing" path
+      needs_blending: f.B ? 1 : 0, flow: f,
+    };
+  }
+  if (old && !hasOld) {   // nothing about the path sent: keep what the material had
+    return { process_type: procFrom(old), roast_type: old.roast_type || null, needs_blending: blendFlag(old) ? 1 : 0, flow: flowOf(old) };
+  }
+  const proc = readProc(x, old);   // old client: the old fields decide
+  const roast = readRoast(x, old);
+  checkRoast(proc, roast);
+  const blend = fixBlend(roast, readBlend(x, old));
+  return { process_type: proc, roast_type: roast, needs_blending: blend,
+    flow: flowFrom({ process_type: proc, roast_type: roast, needs_blending: blend, needs_filtering: proc !== 'ROAST_ONLY' ? 1 : 0 }) };
+}
+
+/*
+ * Roasting option of a filtered material (roast_type), chosen in Recipe Management. It decides where the batch goes after Filtering:
+ *   ROAST_ONLY / ROAST_PARTNER = roast it            -> Roasting -> Grinding -> (Blending) -> Packing
+ *   NULL (None)                = no roasting         -> Grinding -> (Blending) -> Packing
+ *   FILTER_ONLY (Only Filtering)                     -> straight to Packing
+ * Blending is optional (needs_blending) and only possible when the material is ground.
+ */
+const ROAST_TYPES = ['ROAST_ONLY', 'ROAST_PARTNER', 'FILTER_ONLY'];
+const ROAST_LABEL = { ROAST_ONLY: 'Only Roasting', ROAST_PARTNER: 'Roasting with Partner', FILTER_ONLY: 'Only Filtering' };
+const roastName = (r) => ROAST_LABEL[r] || 'None';
+// roast_type of one incoming ingredient: the sent value (null = None), else the old value, else None
+function readRoast(x, old) {
+  if (x && typeof x === 'object' && x.roast_type !== undefined) {
+    if (x.roast_type === null || x.roast_type === '') return null;
+    if (!ROAST_TYPES.includes(x.roast_type)) throw new AppError('Invalid roasting option. Use ROAST_ONLY, ROAST_PARTNER or FILTER_ONLY');
+    return x.roast_type;
+  }
+  return old ? (old.roast_type || null) : null;
+}
+// Only Filtering needs Filtering to be ticked
+const checkRoast = (proc, roast) => {
+  if (roast === 'FILTER_ONLY' && proc !== 'FILTER_ONLY') throw new AppError('Only Filtering needs Filtering to be ticked and no roasting');
+};
+
+
+// Blending checkbox of one incoming ingredient: the sent value, else the old value, else ticked (1)
+function readBlend(x, old) {
+  if (x && typeof x === 'object' && x.needs_blending !== undefined) return asFlag(x.needs_blending) ? 1 : 0;
+  return old ? (blendFlag(old) ? 1 : 0) : 1;
+}
+// Only Filtering goes straight to Packing, so it has no Blending. Its flag is simply stored as 0.
+const fixBlend = (roast, blend) => (roast === 'FILTER_ONLY' ? 0 : blend);
 
 // process of one incoming ingredient: process_type, else the old needs_filtering flag, else the old value, else Roasting Only
 function readProc(x, old) {
@@ -39,8 +124,8 @@ async function getById(idRaw, db = pool) {
      FROM recipe_master r JOIN product_master p ON p.id = r.product_id LEFT JOIN users u ON u.id = r.created_by WHERE r.id = ?`, [id]);
   if (!rows.length) throw new AppError('Recipe not found', 404);
   const [ing] = await db.query(
-    `SELECT d.id, d.material_id, m.material_code, m.material_name, m.unit, d.quantity_kg, d.percentage, d.needs_filtering, d.process_type,
-            m.current_stock, m.default_filter_stages
+    `SELECT d.id, d.material_id, m.material_code, m.material_name, m.unit, d.quantity_kg, d.percentage, d.needs_filtering, d.process_type, d.roast_type, d.needs_blending,
+            d.needs_roasting, d.needs_grinding, d.needs_packing, m.current_stock, m.default_filter_stages
      FROM recipe_details d JOIN materials m ON m.id = d.material_id WHERE d.recipe_id = ? ORDER BY d.id`, [id]);
   return { ...shape(rows[0]), ingredients: ing.map(withFlag) };
 }
@@ -80,18 +165,24 @@ const rootNo = (no) => String(no).replace(/-V\d+$/, '');
 function diffIngredients(before, after) {
   const b = new Map(before.map((i) => [i.material_id, i]));
   const a = new Map(after.map((i) => [i.material_id, i]));
-  const added = []; const removed = []; const qty = []; const process = [];
+  const added = []; const removed = []; const qty = []; const process = []; const roast = []; const blend = []; const flow = [];
   a.forEach((i, id) => {
     const o = b.get(id);
     if (!o) added.push(i.material_name);
     else {
       if (Number(o.quantity_kg || 0) !== Number(i.quantity_kg || 0)) qty.push(`${i.material_name} ${Number(o.quantity_kg || 0)} -> ${Number(i.quantity_kg || 0)} kg`);
-      const op = procFrom(o); const np = procFrom(i);
-      if (op !== np) process.push(`${i.material_name} ${PROC_LABEL[op]} -> ${PROC_LABEL[np]}`);
+      const ofl = flowText(flowOf(o)); const nfl = flowText(flowOf(i));
+      if (ofl !== nfl) flow.push(`${i.material_name} ${ofl} -> ${nfl}`);
+      else {
+        const op = procFrom(o); const np = procFrom(i);
+        if (op !== np) process.push(`${i.material_name} ${PROC_LABEL[op]} -> ${PROC_LABEL[np]}`);
+        if ((o.roast_type || null) !== (i.roast_type || null)) roast.push(`${i.material_name} ${roastName(o.roast_type)} -> ${roastName(i.roast_type)}`);
+        if (blendFlag(o) !== blendFlag(i)) blend.push(`${i.material_name} ${blendFlag(o) ? 'Yes' : 'No'} -> ${blendFlag(i) ? 'Yes' : 'No'}`);
+      }
     }
   });
   b.forEach((i, id) => { if (!a.has(id)) removed.push(i.material_name); });
-  return { added, removed, qty, process };
+  return { added, removed, qty, process, roast, blend, flow };
 }
 
 const summary = (d) => {
@@ -99,12 +190,15 @@ const summary = (d) => {
   if (d.added.length) parts.push(`Added: ${d.added.join(', ')}`);
   if (d.removed.length) parts.push(`Removed: ${d.removed.join(', ')}`);
   if (d.qty.length) parts.push(`Qty: ${d.qty.join(', ')}`);
+  if (d.flow.length) parts.push(`Path: ${d.flow.join(', ')}`);
   if (d.process.length) parts.push(`Processing: ${d.process.join(', ')}`);
+  if (d.roast.length) parts.push(`Roasting: ${d.roast.join(', ')}`);
+  if (d.blend.length) parts.push(`Blending: ${d.blend.join(', ')}`);
   const t = parts.join(' | ');
   return t.length > 255 ? `${t.slice(0, 252)}...` : t;
 };
 
-// Saves `ingredients` ([{ material_id, quantity_kg, percentage, process_type }]) as the next version of the product.
+// Saves `ingredients` ([{ material_id, quantity_kg, percentage, process_type, roast_type, needs_blending }]) as the next version of the product.
 // `base` = the version it is made from (full recipe from getById). Runs inside the caller's transaction.
 async function saveNewVersion(conn, base, ingredients, userId, ip, extraRemark) {
   const productId = base.product_id;
@@ -123,8 +217,8 @@ async function saveNewVersion(conn, base, ingredients, userId, ip, extraRemark) 
   const [r] = await conn.query(
     `INSERT INTO recipe_master (recipe_no, product_id, version_no, base_quantity_kg, default_filter_stages, is_active, remarks, created_by)
      VALUES (?,?,?,?,?,1,?,?)`, [recipeNo, productId, versionNo, base.base_quantity_kg || 0, base.default_filter_stages || 0, remarks, userId]);
-  await conn.query('INSERT INTO recipe_details (recipe_id, material_id, quantity_kg, percentage, needs_filtering, process_type) VALUES ?',
-    [ingredients.map((i) => { const p = procFrom(i); return [r.insertId, i.material_id, i.quantity_kg || 0, i.percentage || 0, p !== 'ROAST_ONLY' ? 1 : 0, p]; })]);
+  await conn.query('INSERT INTO recipe_details (recipe_id, material_id, quantity_kg, percentage, needs_filtering, process_type, roast_type, needs_blending, needs_roasting, needs_grinding, needs_packing) VALUES ?',
+    [ingredients.map((i) => { const p = procFrom(i); const fl = flowOf(i); return [r.insertId, i.material_id, i.quantity_kg || 0, i.percentage || 0, p !== 'ROAST_ONLY' ? 1 : 0, p, i.roast_type || null, blendFlag(i) ? 1 : 0, fl.R ? 1 : 0, fl.G ? 1 : 0, fl.P ? 1 : 0]; })]);
   const created = await getById(r.insertId, conn);
   await audit({ userId, action: 'CREATE', table: 'recipe_master', recordId: r.insertId, oldValues: base, newValues: { ...created, changes: d }, ip }, conn);
   return created;
@@ -151,8 +245,8 @@ async function create(body, userId, ip) {
   // accepts [{ material_id, process_type? | needs_filtering? }] (or plain ids)
   const ids = body.ingredients.map((i) => v.toId(i && typeof i === 'object' ? i.material_id : i, 'material'));
   if (new Set(ids).size !== ids.length) throw new AppError('A material is added twice in this recipe');
-  // processing per material (defaults to Roasting Only)
-  const procOf = new Map(body.ingredients.map((x, n) => [ids[n], readProc(x, null)]));
+  // process path per material (exactly the ticked steps; a material added without any choice defaults to Roasting + Grinding + Blending + Packing)
+  const itemOf = new Map(body.ingredients.map((x, n) => [ids[n], normItem(x, null)]));
 
   return withTransaction(async (conn) => {
     const [prod] = await conn.query('SELECT id, is_active FROM product_master WHERE id = ? FOR UPDATE', [productId]);
@@ -168,8 +262,8 @@ async function create(body, userId, ip) {
       const fresh = ids.filter((id) => !have.has(id));
       if (!fresh.length) throw new AppError('These materials are already in this product\'s recipe', 409);
       await checkMaterials(conn, fresh);
-      const next = [...before.ingredients.map((i) => ({ material_id: i.material_id, quantity_kg: i.quantity_kg, percentage: i.percentage, process_type: i.process_type })),
-        ...fresh.map((id) => ({ material_id: id, quantity_kg: 0, percentage: 0, process_type: procOf.get(id) }))];
+      const next = [...before.ingredients.map((i) => ({ material_id: i.material_id, quantity_kg: i.quantity_kg, percentage: i.percentage, process_type: i.process_type, roast_type: i.roast_type || null, needs_blending: blendFlag(i) ? 1 : 0, flow: flowOf(i) })),
+        ...fresh.map((id) => ({ material_id: id, quantity_kg: 0, percentage: 0, ...itemOf.get(id) }))];
       return saveNewVersion(conn, before, next, userId, ip, remarks);
     }
 
@@ -179,8 +273,8 @@ async function create(body, userId, ip) {
     const [r] = await conn.query(
       `INSERT INTO recipe_master (recipe_no, product_id, version_no, base_quantity_kg, default_filter_stages, remarks, created_by)
        VALUES (?,?,1,0,0,?,?)`, [no, productId, remarks, userId]);
-    await conn.query('INSERT INTO recipe_details (recipe_id, material_id, quantity_kg, percentage, needs_filtering, process_type) VALUES ?',
-      [ids.map((id) => { const p = procOf.get(id); return [r.insertId, id, 0, 0, p !== 'ROAST_ONLY' ? 1 : 0, p]; })]);
+    await conn.query('INSERT INTO recipe_details (recipe_id, material_id, quantity_kg, percentage, needs_filtering, process_type, roast_type, needs_blending, needs_roasting, needs_grinding, needs_packing) VALUES ?',
+      [ids.map((id) => { const it = itemOf.get(id); return [r.insertId, id, 0, 0, it.process_type !== 'ROAST_ONLY' ? 1 : 0, it.process_type, it.roast_type || null, it.needs_blending, it.flow.R ? 1 : 0, it.flow.G ? 1 : 0, it.flow.P ? 1 : 0]; })]);
     const created = await getById(r.insertId, conn);
     await audit({ userId, action: 'CREATE', table: 'recipe_master', recordId: r.insertId, newValues: created, ip }, conn);
     return created;
@@ -188,7 +282,7 @@ async function create(body, userId, ip) {
 }
 
 // Change the materials / quantities / processing of a recipe.
-// Body: { ingredients: [{ material_id, quantity_kg?, process_type? | needs_filtering? }], remarks? } = the FULL new list.
+// Body: { ingredients: [{ material_id, quantity_kg?, process_type? | needs_filtering?, roast_type?, needs_blending? }], remarks? } = the FULL new list.
 // A value that is not sent keeps its old value. Only the latest version can be changed; the result is always a new version.
 async function update(idRaw, body, userId, ip) {
   const id = v.toId(idRaw, 'recipe id');
@@ -211,10 +305,10 @@ async function update(idRaw, body, userId, ip) {
     const next = body.ingredients.map((i, n) => {
       const o = old.get(ids[n]);
       const q = i && typeof i === 'object' && i.quantity_kg !== undefined && i.quantity_kg !== '' ? v.num(i.quantity_kg, 'Quantity', SCHEMA_QTY) : (o ? o.quantity_kg : 0);
-      return { material_id: ids[n], quantity_kg: q, percentage: o ? o.percentage : 0, process_type: readProc(i, o) };
+      return { material_id: ids[n], quantity_kg: q, percentage: o ? o.percentage : 0, ...normItem(i, o) };
     });
     const d = diffIngredients(before.ingredients, next.map((i) => ({ ...i, material_name: '' })));
-    if (!d.added.length && !d.removed.length && !d.qty.length && !d.process.length) throw new AppError('No changes to save', 409);
+    if (!d.added.length && !d.removed.length && !d.qty.length && !d.process.length && !d.roast.length && !d.blend.length && !d.flow.length) throw new AppError('No changes to save', 409);
     return saveNewVersion(conn, before, next, userId, ip, remarks);
   });
 }
@@ -263,7 +357,8 @@ async function loadIngredients(db, recipeIds) {
   const map = new Map(recipeIds.map((id) => [id, []]));
   if (!recipeIds.length) return map;
   const [rows] = await db.query(
-    `SELECT d.id, d.recipe_id, d.material_id, m.material_code, m.material_name, m.unit, d.quantity_kg, d.percentage, d.needs_filtering, d.process_type
+    `SELECT d.id, d.recipe_id, d.material_id, m.material_code, m.material_name, m.unit, d.quantity_kg, d.percentage, d.needs_filtering, d.process_type, d.roast_type, d.needs_blending,
+            d.needs_roasting, d.needs_grinding, d.needs_packing
      FROM recipe_details d JOIN materials m ON m.id = d.material_id WHERE d.recipe_id IN (?) ORDER BY d.id`, [recipeIds]);
   rows.forEach((r) => map.get(r.recipe_id).push(withFlag(r)));
   return map;

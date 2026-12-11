@@ -26,15 +26,22 @@ export const procShort = (k) => (PROCESS.find((p) => p.key === k) || PROCESS[2])
 export const ROAST = [
   { key: 'ROAST_ONLY', label: 'Only Roasting', short: 'Roast' },
   { key: 'ROAST_PARTNER', label: 'Roasting with Partner', short: 'Roast + Partner' },
+  // Only Filtering: no roasting, grinding or blending for this material. After Filtering the batch goes straight to Packing.
+  { key: 'FILTER_ONLY', label: 'Only Filtering', short: 'Filter only' },
 ];
 export const roastLabel = (k) => (ROAST.find((r) => r.key === k) || {}).label || 'No roasting';
 export const filterOf = (i) => (i.process_type ? i.process_type !== 'ROAST_ONLY' : !!i.needs_filtering);
 // effective roasting option shown on screen: old recipes (roast_type empty) roast alone unless they are "Filtering Only"
 export const roastOf = (i) => (i.roast_type ? i.roast_type : (procOf(i) === 'FILTER_ONLY' ? null : 'ROAST_ONLY'));
-export const processOf = (filter, roast) => (filter ? (roast ? 'FILTER_ROAST' : 'FILTER_ONLY') : 'ROAST_ONLY');
+export const processOf = (filter, roast) => (filter ? (roast && roast !== 'FILTER_ONLY' ? 'FILTER_ROAST' : 'FILTER_ONLY') : 'ROAST_ONLY');
+// ticked process path of a recipe line (the backend sends `flow`)
+export const flowText = (i) => (i.flow ? ['F', 'R', 'G', 'B', 'P'].filter((k) => i.flow[k]).map((k) => ({ F: 'Filter', R: 'Roast', G: 'Grind', B: 'Blend', P: 'Pack' }[k])).join(' → ') : '');
 export const modeShort = (i) => {
+  if (i.flow) return flowText(i) || 'No process';
   const r = roastOf(i);
-  return [filterOf(i) ? 'Filter' : '', r ? (ROAST.find((x) => x.key === r) || {}).short : ''].filter(Boolean).join(' + ') || '-';
+  if (r === 'FILTER_ONLY') return 'Filter → Pack';
+  if (filterOf(i)) return r ? 'From filtering' : 'Filter → Grind';
+  return 'From roasting';
 };
 
 // ---- Recipe history as a vertical timeline -------------------------------------------------------
@@ -57,18 +64,21 @@ export const timeOf = (v) => { const d = parse(v); return d ? d.toLocaleTimeStri
 export const diffVersions = (prev, cur) => {
   const before = new Map((prev?.ingredients || []).map((i) => [i.material_id, i]));
   const after = new Map((cur.ingredients || []).map((i) => [i.material_id, i]));
-  const added = []; const removed = []; const qty = []; const process = []; const roast = [];
+  const added = []; const removed = []; const qty = []; const process = []; const roast = []; const flow = [];
   after.forEach((i, id) => {
     const o = before.get(id);
     if (!o) added.push(i);
     else {
       if (Number(o.quantity_kg || 0) !== Number(i.quantity_kg || 0)) qty.push({ name: i.material_name, from: Number(o.quantity_kg || 0), to: Number(i.quantity_kg || 0) });
+      if (o.flow && i.flow && flowText(o) !== flowText(i)) flow.push({ name: i.material_name, from: flowText(o), to: flowText(i) });
+      else if (!(o.flow && i.flow)) {
       if (procOf(o) !== procOf(i)) process.push({ name: i.material_name, from: procOf(o), to: procOf(i) });
       if ((o.roast_type || null) !== (i.roast_type || null)) roast.push({ name: i.material_name, from: o.roast_type || null, to: i.roast_type || null, fromItem: o, toItem: i });
+      }
     }
   });
   before.forEach((i, id) => { if (!after.has(id)) removed.push(i); });
-  return { added, removed, qty, process, roast };
+  return { added, removed, qty, process, roast, flow };
 };
 
 function Pills({ items, color, bg, sign }) {
@@ -104,7 +114,7 @@ function Dot({ latest, pulse = true }) {
 
 function Item({ v, change, latest, first, last, index, pulse, viewable }) {
   const [showAll, setShowAll] = useState(false); // read-only look at the full material list of this version
-  const none = !first && !change.added.length && !change.removed.length && !change.qty.length && !change.process.length && !change.roast.length;
+  const none = !first && !change.added.length && !change.removed.length && !change.qty.length && !change.process.length && !change.roast.length && !change.flow.length;
   const count = v.ingredients.length;
   return (
     <FadeIn delay={Math.min(index, 8) * 70} from={12} style={s.row}>
@@ -142,6 +152,12 @@ function Item({ v, change, latest, first, last, index, pulse, viewable }) {
             <View style={s.chg}>
               <Text style={[s.chgHead, { color: COLORS.warn }]}>QUANTITY CHANGED</Text>
               {change.qty.map((q) => <Text key={q.name} style={s.qty}>{`${q.name}: ${fmt(q.from)} kg → ${fmt(q.to)} kg`}</Text>)}
+            </View>
+          )}
+          {change.flow.length > 0 && (
+            <View style={s.chg}>
+              <Text style={[s.chgHead, { color: COLORS.primary }]}>PROCESS PATH CHANGED</Text>
+              {change.flow.map((c) => <Text key={c.name} style={s.qty}>{`${c.name}: ${c.from || 'None'} → ${c.to || 'None'}`}</Text>)}
             </View>
           )}
           {change.process.length > 0 && (

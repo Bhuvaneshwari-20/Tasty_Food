@@ -12,34 +12,28 @@ import useOptions from '../../hooks/useOptions';
 import useLayout from '../../hooks/useLayout';
 import ModalShell from '../../components/ModalShell';
 import FormField from '../../components/FormField';
-import Container from '../../components/Container';
-import FadeIn from '../../components/FadeIn';
 import ConfirmDialog from '../../components/ConfirmDialog';
 import RecipeHistoryDrawer from '../../components/RecipeHistoryDrawer';
-import { ROAST, filterOf, roastOf, processOf, modeShort } from '../../components/RecipeTimeline';
+import { filterOf, roastOf, processOf, modeShort } from '../../components/RecipeTimeline';
 import PageToolbar from '../../components/PageToolbar';
 import Badge from '../../components/Badge';
 import DataTable, { CellMain } from '../../components/ui/DataTable';
-import { COLORS, SHADOW } from '../../theme';
+import { COLORS } from '../../theme';
 
 /* =====================================================================================================
- * Ingredients / Recipe (product-wise)
- *   The product is CREATED here (just the name). Its size + MRP are added later in Product & MRP (product dropdown).
- *   Product  = e.g. "Chicken Masala"
- *   Ingredients of that product = the raw materials it is made from (Red Chilli, Cumin Seeds, Salt ...)
- *   PROCESSING of each material is chosen here (it used to be chosen in New Batch). Two independent choices per material:
- *     Filtering Required (checkbox)  +  Roasting: Only Roasting | Roasting with Partner (partners are picked when Roasting is started)
- *   A new batch reads it from the recipe. Every change is saved as a new recipe version (see Recipe history).
- * Quantity = kg of the material for 1 kg of finished product (Sales > Product Preparation checks ingredient stock with it).
- * The actual quantities of a batch are still weighed in Batching.
- * APIs:
- *   GET  /products?include=recipe        products with their current ingredient list
- *   GET  /recipes?product_id=  /recipes/:id
- *   GET  /recipes/product/:id/history    all versions (Recipe history)
- *   POST /products {product_name}        new product (name only)
- *   POST /recipes                        first ingredient list of a product ({ material_id, process_type })
- *   PUT  /recipes/:id                    full new list (saved as a new version, old version is kept)
- *   GET  /materials                      ingredients can ONLY be picked from Material Master (KG materials) - none are created here
+ * Recipe Management (product-wise)
+ *   The product is CREATED here (just the name). Its size + MRP are added later in Product & MRP.
+ *   Every material of a product has a PROCESSES dropdown (checkboxes). Packing is always the last step.
+ *   Blending is its own checkbox. It needs Grinding: ticking Blending ticks Grinding, unticking Grinding unticks Blending.
+ *   Ticking Grinding ticks Blending by default (the old behaviour); untick it to skip Blending for that material.
+ *   Supported combinations (they are saved with the same fields the backend already uses + needs_blending):
+ *     Filtering + Roasting + Grinding : Filtering > Roasting > Grinding > (Blending) > Packing   (filter ticked, roast_type ROAST_ONLY)
+ *     Roasting + Grinding             : Roasting > Grinding > (Blending) > Packing               (no filtering, roast_type ROAST_ONLY)
+ *     Filtering only                  : Filtering > Packing                                      (roast_type FILTER_ONLY, no blending)
+ *     Filtering + Grinding            : Filtering > Grinding > (Blending) > Packing              (filter ticked, no roasting)
+ *   Every change is saved as a new recipe version. KG PER 1 KG = kg of the material for 1 kg of finished product.
+ * APIs: GET /products?include=recipe, GET /recipes?product_id=, GET /recipes/:id, POST /products, POST /recipes, PUT /recipes/:id,
+ *       DELETE /products/:id?with_recipe=true, GET /materials
  * ===================================================================================================== */
 const TINTS = ['#B8261A', '#A8670A', '#0F7B63', '#6D4FA3', '#2459C9', '#0E7490'];
 const tint = (id) => TINTS[Number(id) % TINTS.length];
@@ -47,18 +41,43 @@ const norm = (t) => String(t || '').trim().replace(/\s+/g, ' ');
 const usable = (m) => m.unit === 'KG' || m.unit === 'GRAM'; // materials a recipe can use
 const same = (a, b) => norm(a).toLowerCase() === norm(b).toLowerCase();
 const SHOW = 8; // ingredient chips shown on a product card
-// colours of the ingredient picker (colour-coded: blue = Filtering, amber = Only Roasting, teal = Roasting with Partner)
-const PAL = { filter: COLORS.info, filterSoft: COLORS.infoBg, roast: COLORS.accentDeep, roastSoft: COLORS.accentSoft, partner: '#0E7490', partnerSoft: '#E1F1F4',
+const PAL = { filter: COLORS.info, filterSoft: COLORS.infoBg, roast: COLORS.accentDeep, roastSoft: COLORS.accentSoft, partner: '#0E7490', blend: '#6D4FA3',
   line: COLORS.border, ink: COLORS.text, mute: COLORS.grey, bg: COLORS.surface2 };
-const ROAST_UI = { ROAST_ONLY: { c: PAL.roast, soft: PAL.roastSoft, icon: 'fire' }, ROAST_PARTNER: { c: PAL.partner, soft: PAL.partnerSoft, icon: 'layers-plus' } };
+
+// processes a material can go through (Packing is always the last step and is not a choice)
+const STEPS = [
+  { key: 'F', label: 'Filtering', icon: 'filter-variant', c: PAL.filter },
+  { key: 'R', label: 'Roasting', icon: 'fire', c: PAL.roast },
+  { key: 'G', label: 'Grinding', icon: 'grain', c: PAL.partner },
+  { key: 'B', label: 'Blending', icon: 'blender', c: PAL.blend },
+];
+// selected processes -> the fields the backend saves. null = a combination that is not supported
+// (Blending without Grinding is not possible; Filtering only never has Blending)
+const deriveFR = (st) => {
+  if (st.B && !st.G) return null;
+  const blend = !!(st.G && st.B);
+  if (st.F && !st.R && !st.G) return { filter: true, roast: 'FILTER_ONLY', blend: false };
+  if (st.F && st.R && st.G) return { filter: true, roast: 'ROAST_ONLY', blend };
+  if (!st.F && st.R && st.G) return { filter: false, roast: 'ROAST_ONLY', blend };
+  if (st.F && !st.R && st.G) return { filter: true, roast: null, blend };
+  return null;
+};
+// saved fields -> selected processes (blend defaults to ticked, like old recipes)
+const stepsFrom = (filter, roast, blend = true) => {
+  if (filter && roast === 'FILTER_ONLY') return { F: true, R: false, G: false, B: false };
+  if (filter && roast) return { F: true, R: true, G: true, B: blend };
+  if (!filter && roast) return { F: false, R: true, G: true, B: blend };
+  return { F: true, R: false, G: true, B: blend };
+};
+const stepsText = (st) => [st.F && 'Filtering', st.R && 'Roasting', st.G && 'Grinding', st.B && 'Blending'].filter(Boolean).join(', ') || 'Select processes';
+const pathOf = (st) => [st.F && 'Filtering', st.R && 'Roasting', st.G && 'Grinding', st.B && st.G && 'Blending', 'Packing'].filter(Boolean).join(' → ');
+const PROC_W = 380; // width of the Processes column
 
 export default function IngredientListScreen() {
   const { can } = useAuth();
   const { toast } = useUi();
-  const { pad, contentWidth, width: winW, height: winH } = useLayout();
+  const { width: winW, height: winH } = useLayout();
   const navigation = useNavigation();
-  // 'recipe' is in the Masters menu group, so the role check passes. (The old 'ingredient' module is in no group any more,
-  // which is why Add Recipe / Edit ingredients disappeared.)
   const canCreate = can('recipe', 'create');
   const canEdit = can('recipe', 'edit');
   const canDelete = can('product', 'delete') && can('recipe', 'delete'); // deleting removes the product AND its recipe
@@ -76,7 +95,7 @@ export default function IngredientListScreen() {
   const [rev, setRev] = useState(0);        // bumped after a save so an open drawer reloads
 
   /* ---------- delete product (with its whole recipe) ---------- */
-  const [del, setDel] = useState(null);          // product about to be deleted
+  const [del, setDel] = useState(null);
   const [delBusy, setDelBusy] = useState(false);
   const removeProduct = async () => {
     setDelBusy(true);
@@ -91,10 +110,11 @@ export default function IngredientListScreen() {
   const [pname, setPname] = useState('');          // product name typed (or fixed when opened from a card)
   const [rec, setRec] = useState(null);            // current (latest) recipe of the chosen product
   const [loadingRec, setLoadingRec] = useState(false);
-  const [items, setItems] = useState([]);          // [{ material_id, name, filter, roast, roast0, rtouched }]
+  const [items, setItems] = useState([]);          // [{ material_id, name, filter, roast, blend, steps, roast0, rtouched, qty }]
   const [txt, setTxt] = useState('');
   const [materials, setMaterials] = useState([]);  // all active materials [{ id, name, unit, stock }]
   const [matsLoaded, setMatsLoaded] = useState(false);
+  const [openRow, setOpenRow] = useState(null);    // material whose Processes dropdown is open
   const [errs, setErrs] = useState({});
   const [busy, setBusy] = useState(false);
 
@@ -105,7 +125,7 @@ export default function IngredientListScreen() {
 
   const open = (p) => {
     setPresetProduct(p ? p.id : null); setPname(p ? p.product_name : '');
-    setRec(null); setItems([]); setTxt(''); setErrs({}); setBusy(false);
+    setRec(null); setItems([]); setTxt(''); setErrs({}); setBusy(false); setOpenRow(null);
     setModal(true);
   };
   const close = () => { if (!busy) setModal(false); };
@@ -136,7 +156,18 @@ export default function IngredientListScreen() {
         const l = (await api.get('/recipes', { params: { product_id: productId, limit: 20 } })).data.data.items || [];
         if (l.length) { // newest version first
           const full = (await api.get(`/recipes/${l[0].id}`)).data.data;
-          if (live) { setRec(full); setItems(full.ingredients.map((i) => ({ material_id: i.material_id, name: i.material_name, filter: filterOf(i), roast: roastOf(i), roast0: i.roast_type || null, rtouched: false, qty: Number(i.quantity_kg) ? String(Number(i.quantity_kg)) : '' }))); }
+          if (live) {
+            setRec(full);
+            setItems(full.ingredients.map((i) => {
+              const r = roastOf(i);
+              const old = r === 'ROAST_PARTNER';   // partner roasting was removed: such materials roast alone
+              const roast = old ? 'ROAST_ONLY' : r;
+              const blend = i.needs_blending !== false && Number(i.needs_blending) !== 0;   // old recipes: ticked
+              const steps = stepsFrom(filterOf(i), roast, blend);
+              return { material_id: i.material_id, name: i.material_name, filter: filterOf(i), roast, blend: steps.B, steps,
+                roast0: i.roast_type || null, rtouched: old, qty: Number(i.quantity_kg) ? String(Number(i.quantity_kg)) : '' };
+            }));
+          }
         }
       } catch (e) { if (live) setErrs({ top: errMsg(e) }); }
       if (live) setLoadingRec(false);
@@ -147,19 +178,29 @@ export default function IngredientListScreen() {
   const pick = (m) => {
     if (!usable(m)) { setErrs((e) => ({ ...e, list: `${m.name} is in ${m.unit}. Only GRAM or KG materials can be used in a recipe.` })); return; }
     if (items.some((i) => i.material_id === m.id)) return;
-    setItems((l) => [...l, { material_id: m.id, name: m.name, filter: false, roast: 'ROAST_ONLY', roast0: null, rtouched: true, qty: '' }]); // same default as before (no filtering, roasting only)
+    // new material starts with nothing ticked: choose its processes in the dropdown
+    setItems((l) => [...l, { material_id: m.id, name: m.name, filter: false, roast: null, blend: false, steps: { F: false, R: false, G: false, B: false }, roast0: null, rtouched: true, qty: '' }]);
+    setOpenRow(m.id);
     setErrs((e) => ({ ...e, list: '' }));
   };
-  // Filtering and Roasting are chosen per material here (Recipe Management); New Batch and Roasting read them from the recipe
-  const toggleFilter = (k) => setItems((l) => l.map((x, j) => (j === k ? { ...x, filter: !x.filter } : x)));
+  // tick / untick one process of a material; the saved fields follow when the combination is supported
+  //   Grinding ticked   -> Blending ticked too (default); Grinding unticked -> Blending unticked
+  //   Blending ticked   -> Grinding ticked too (nothing to blend without Grinding)
+// tick / untick one process of a material; the saved fields follow when the combination is supported
+//   Grinding ticked   -> Blending is NOT ticked automatically (tick it yourself if needed)
+//   Grinding unticked -> Blending is unticked too (nothing to blend without Grinding)
+//   Blending ticked   -> Grinding is ticked too
+const toggleStep = (k, key) => setItems((l) => l.map((x, j) => {
+  if (j !== k) return x;
+  const steps = { ...x.steps, [key]: !x.steps[key] };
+  if (key === 'G' && !steps.G) steps.B = false;   // unticking Grinding also clears Blending
+  return { ...x, steps, ...(deriveFR(steps) || {}), rtouched: true };
+}));
   // kg of the material for 1 kg of finished product (used by Sales > Product Preparation to check ingredient stock)
   const setQty = (k, t) => setItems((l) => l.map((x, j) => (j === k ? { ...x, qty: t.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1') } : x)));
-  // roasting option: None / Only Roasting / Roasting with Partner (None = "Filtering only")
-  const setRoast = (k, r) => setItems((l) => l.map((x, j) => (j === k ? { ...x, roast: r, rtouched: true } : x)));
   const drop = (i) => { setItems((l) => l.filter((_, k) => k !== i)); setErrs((e) => ({ ...e, list: '' })); };
 
-  // every active material of Material Master that is not yet in this product (txt = search filter only).
-  // GRAM / KG materials first; materials in another unit are shown greyed (a recipe can use GRAM or KG materials only).
+  // every active material of Material Master that has stock and is not yet in this product
   const available = useMemo(() => {
     const k = norm(txt).toLowerCase();
     return materials
@@ -171,10 +212,13 @@ export default function IngredientListScreen() {
 
   const save = async () => {
     const e = {};
+    const bad = items.find((x) => !deriveFR(x.steps));
     if (!norm(pname) && !productId) e.product = 'Enter the product name';
     else if (!items.length) e.list = 'Add at least one ingredient';
-    else if (items.some((x) => !x.filter && !x.roast)) e.list = `Select Filtering or a Roasting option for ${items.find((x) => !x.filter && !x.roast).name}`;
-    else if (!productId && !canNewProduct) e.product = 'This product does not exist and you cannot add new products. Ask an admin.';
+else if (bad) e.list = (!bad.steps.F && !bad.steps.R && !bad.steps.G && !bad.steps.B) ? `Select the processes for ${bad.name}`
+  : (bad.steps.B && !bad.steps.G) ? `${bad.name}: Blending needs Grinding. Tick Grinding too, or untick Blending`
+  : `${bad.name}: this combination of processes is not supported. See the red note under it`;
+      else if (!productId && !canNewProduct) e.product = 'This product does not exist and you cannot add new products. Ask an admin.';
     setErrs(e);
     if (Object.keys(e).length) return;
     setBusy(true);
@@ -187,13 +231,12 @@ export default function IngredientListScreen() {
         const hit = found.find((x) => same(x.product_name, name));
         pid = hit ? hit.id : (await api.post('/products', { product_name: name, packs: [] })).data.data.id;
       }
-      const next = items;
-      // 1) save the product's ingredient list + processing (existing quantities, if any, are kept by the backend)
-      //    needs_filtering is still sent so older backend code that only knows the flag keeps working
-      //    roast_type: an old material whose roasting option was never touched keeps its old (empty) value, so its Roasting behaves exactly as before
+      // 1) save the ingredient list; the selected processes are turned into the fields the backend knows
+      const next = items.map((x) => ({ ...x, ...deriveFR(x.steps) }));
       const body = { ingredients: next.map((x) => ({ material_id: x.material_id, process_type: processOf(x.filter, x.roast), needs_filtering: x.filter,
         quantity_kg: x.qty === '' || x.qty === undefined ? 0 : x.qty,
-        roast_type: x.filter && !x.roast ? null : (x.rtouched ? x.roast : x.roast0) })) };
+        roast_type: x.roast,
+        needs_blending: !!x.blend })) };
       if (rec) await api.put(`/recipes/${rec.id}`, body);
       else await api.post('/recipes', { product_id: pid, ...body });
       toast(productId ? 'Ingredients saved' : 'Recipe saved');
@@ -207,13 +250,10 @@ export default function IngredientListScreen() {
   };
 
   /* ---------- layout ---------- */
-  const cols = contentWidth >= 1250 ? 3 : contentWidth >= 800 ? 2 : 1;
-  // popup size: XL screens get a (almost) full-screen popup, with the ingredient rows in 2 columns
   const xl = winW >= 1200;
   const popW = xl ? 1400 : winW >= 900 ? 860 : 560;
   const listH = Math.max(330, Math.round(winH * (xl ? 0.5 : 0.42)));
-  const table = winW >= 900;   // wide screens: ingredient table (Material | Filtering | Roasting); small screens: stacked rows
-  const w = cols === 1 ? '100%' : cols === 2 ? '48.8%' : '32%';
+  const table = winW >= 900;   // wide screens: ingredient table; small screens: stacked rows
 
   const ingChips = (p) => {
     const r = p.current_recipe;
@@ -267,7 +307,7 @@ export default function IngredientListScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
-      <PageToolbar icon="book-open-variant" title="Recipe Management" desc="Ingredients of each product, how each is processed, and kg needed per 1 kg"
+      <PageToolbar icon="book-open-variant" title="Recipe Management" desc="Ingredients of each product, the processes each one goes through, and kg needed per 1 kg"
         search={q} onSearch={setQ} placeholder="Search products"
         addLabel="Add Recipe" onAdd={(canCreate || canEdit) ? () => open(null) : null} />
       <DataTable columns={columns} data={list.items} noun="product" total={list.total}
@@ -329,55 +369,34 @@ export default function IngredientListScreen() {
                   ) : (
                     <View style={{ marginTop: 10 }}>
                       <View style={s.legend}>
-                        {[['Filtering', items.filter((x) => x.filter).length, PAL.filter], ['Only Roasting', items.filter((x) => x.roast === 'ROAST_ONLY').length, PAL.roast], ['With Partner', items.filter((x) => x.roast === 'ROAST_PARTNER').length, PAL.partner]].map(([l, n, col]) => (
+                        {[['Filtering', items.filter((x) => x.steps.F).length, PAL.filter], ['Roasting', items.filter((x) => x.steps.R).length, PAL.roast],
+                          ['Grinding', items.filter((x) => x.steps.G).length, PAL.partner], ['Blending', items.filter((x) => x.steps.B).length, PAL.blend]].map(([l, n, col]) => (
                           <View key={l} style={s.lg}><View style={[s.lgDot, { backgroundColor: col }]} /><Text style={s.lgText}>{`${n} ${l}`}</Text></View>
                         ))}
                       </View>
-                      {/* compact rows: many materials stay short; the list scrolls inside after ~6 rows */}
                       {table && (
                         <View style={s.thead}>
                           <Text style={[s.th, { width: 30 }]}>#</Text>
                           <Text style={[s.th, { flex: 1 }]}>MATERIAL</Text>
                           <Text style={[s.th, { width: 120 }]}>KG PER 1 KG</Text>
-                          <Text style={[s.th, { width: 130 }]}>FILTERING</Text>
-                          <Text style={[s.th, { width: 440 }]}>ROASTING</Text>
+                          <Text style={[s.th, { width: PROC_W }]}>PROCESSES</Text>
                           <View style={{ width: 34 }} />
                         </View>
                       )}
                       <ScrollView style={items.length > 8 ? { maxHeight: listH } : undefined} nestedScrollEnabled showsVerticalScrollIndicator={items.length > 8}>
                         {items.map((it, k) => {
-                          const rc = it.roast ? ROAST_UI[it.roast] : null;
-                          const filterCell = (
-                            <Pressable onPress={() => toggleFilter(k)} accessibilityRole="checkbox" accessibilityState={{ checked: it.filter }} accessibilityLabel={`Filtering Required for ${it.name}`}
-                              style={[s.tFilt, table ? { width: 130 } : { marginRight: 10 }, it.filter && { backgroundColor: PAL.filterSoft, borderColor: PAL.filter }]}>
-                              <MCI name={it.filter ? 'checkbox-marked' : 'checkbox-blank-outline'} size={22} color={it.filter ? PAL.filter : PAL.mute} />
-                              <Text style={[s.tFiltText, it.filter && { color: PAL.filter }]}>Filtering</Text>
-                            </Pressable>
-                          );
-                          const roastCell = (
-                            <View style={[s.segT, table ? { width: 440 } : { flex: 1 }]}>
-                              {[{ key: null, label: 'None', icon: 'minus-circle-outline', c: PAL.mute, w: 0.7 },
-                                { key: 'ROAST_ONLY', label: 'Only Roasting', icon: 'fire', c: PAL.roast, w: 1.2 },
-                                { key: 'ROAST_PARTNER', label: table ? 'Roasting with Partner' : 'With Partner', icon: 'layers-plus', c: PAL.partner, w: 1.4 }].map((o) => {
-                                const on = (it.roast || null) === o.key;
-                                return (
-                                  <Pressable key={String(o.key)} onPress={() => setRoast(k, o.key)} accessibilityRole="radio" accessibilityState={{ selected: on }}
-                                    accessibilityLabel={`${o.label} for ${it.name}`} style={[s.segTBtn, { flex: o.w }, on && s.segTOn]}>
-                                    <MCI name={o.icon} size={15} color={on ? o.c : COLORS.greyLight} />
-                                    <Text style={[s.segTText, on && { color: o.c }]} numberOfLines={1}>{o.label}</Text>
-                                  </Pressable>
-                                );
-                              })}
-                            </View>
-                          );
-                          const remove = <Pressable onPress={() => drop(k)} hitSlop={8} accessibilityLabel={`Remove ${it.name}`} style={s.nx}><MCI name="trash-can-outline" size={16} color={COLORS.danger} /></Pressable>;
+                          const st = it.steps;
+                          const okSteps = !!deriveFR(st);
+const none = !st.F && !st.R && !st.G && !st.B;
+                          const isOpen = openRow === it.material_id;
+                          const accent = st.R ? PAL.roast : st.F ? PAL.filter : PAL.mute;
+                          const accentSoft = st.R ? PAL.roastSoft : st.F ? PAL.filterSoft : PAL.bg;
                           const nameCell = (
                             <View style={s.tName}>
-                              <View style={[s.nav, { backgroundColor: rc ? rc.soft : it.filter ? PAL.filterSoft : PAL.bg }]}><Text style={[s.navText, { color: rc ? rc.c : it.filter ? PAL.filter : PAL.mute }]}>{String(it.name).trim().charAt(0).toUpperCase()}</Text></View>
+                              <View style={[s.nav, { backgroundColor: accentSoft }]}><Text style={[s.navText, { color: accent }]}>{String(it.name).trim().charAt(0).toUpperCase()}</Text></View>
                               <Text style={s.nname} numberOfLines={1}>{it.name}</Text>
                             </View>
                           );
-                          const warn = !it.filter && !it.roast;
                           const qtyCell = (
                             <View style={[s.qtyBox, table ? { width: 110, marginRight: 10 } : { width: 120, marginLeft: 8 }]}>
                               <TextInput value={it.qty || ''} onChangeText={(t) => setQty(k, t)} keyboardType="decimal-pad" placeholder="0.000"
@@ -385,22 +404,55 @@ export default function IngredientListScreen() {
                               <Text style={s.qtyUnit}>kg</Text>
                             </View>
                           );
+                          const procCell = (
+                            <View style={table ? { width: PROC_W } : { flex: 1 }}>
+                              <Pressable onPress={() => setOpenRow(isOpen ? null : it.material_id)} accessibilityRole="button" accessibilityLabel={`Processes of ${it.name}`}
+                                style={[s.tFilt, { justifyContent: 'space-between' }, isOpen && { borderColor: PAL.filter }]}>
+                                <Text style={{ flex: 1, fontSize: 13, fontWeight: '800', color: okSteps ? COLORS.text : COLORS.danger }} numberOfLines={1}>
+                                  {none ? 'Select processes' : `${stepsText(st)}  +  Packing`}
+                                </Text>
+                                <MCI name={isOpen ? 'chevron-up' : 'chevron-down'} size={20} color={PAL.mute} />
+                              </Pressable>
+                              {isOpen && (
+                                <View style={s.drop}>
+                                  {STEPS.map((o) => (
+                                    <Pressable key={o.key} onPress={() => toggleStep(k, o.key)} accessibilityRole="checkbox" accessibilityState={{ checked: !!st[o.key] }} style={s.dropRow}>
+                                      <MCI name={st[o.key] ? 'checkbox-marked' : 'checkbox-blank-outline'} size={22} color={st[o.key] ? o.c : PAL.mute} />
+                                      <MCI name={o.icon} size={15} color={o.c} style={{ marginLeft: 8 }} />
+                                      <Text style={s.dropText}>{o.label}</Text>
+                                    </Pressable>
+                                  ))}
+                                  <View style={[s.dropRow, { opacity: 0.55 }]}>
+                                    <MCI name="checkbox-marked" size={22} color={PAL.mute} />
+                                    <MCI name="package-variant-closed" size={15} color={PAL.mute} style={{ marginLeft: 8 }} />
+                                    <Text style={s.dropText}>Packing (always last)</Text>
+                                  </View>
+                                </View>
+                              )}
+                              <Text style={{ fontSize: 11.5, fontWeight: '700', marginTop: 4, color: okSteps ? PAL.mute : COLORS.danger }}>
+{none ? 'Tick the processes this material goes through'
+  : okSteps ? pathOf(st)
+  : (st.B && !st.G) ? 'Blending needs Grinding. Tick Grinding too, or untick Blending'
+  : 'Not supported. Use Filtering + Roasting + Grinding, Roasting + Grinding, Filtering only, or Filtering + Grinding'}                              </Text>
+                            </View>
+                          );
+                          const remove = <Pressable onPress={() => drop(k)} hitSlop={8} accessibilityLabel={`Remove ${it.name}`} style={s.nx}><MCI name="trash-can-outline" size={16} color={COLORS.danger} /></Pressable>;
                           return table ? (
-                            <View key={it.material_id} style={[s.tr, k % 2 === 1 && { backgroundColor: COLORS.surface2 }, warn && s.trWarn]}>
+                            <View key={it.material_id} style={[s.tr, k % 2 === 1 && { backgroundColor: COLORS.surface2 }, !okSteps && s.trWarn]}>
                               <Text style={[s.tIdx, { width: 30 }]}>{k + 1}</Text>
-                              {nameCell}{qtyCell}{filterCell}{roastCell}
+                              {nameCell}{qtyCell}{procCell}
                               <View style={{ width: 34, alignItems: 'flex-end' }}>{remove}</View>
                             </View>
                           ) : (
-                            <View key={it.material_id} style={[s.trCard, warn && s.trWarn]}>
+                            <View key={it.material_id} style={[s.trCard, !okSteps && s.trWarn]}>
                               <View style={{ flexDirection: 'row', alignItems: 'center' }}>{nameCell}{qtyCell}{remove}</View>
-                              <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 8 }}>{filterCell}{roastCell}</View>
+                              <View style={{ marginTop: 8 }}>{procCell}</View>
                             </View>
                           );
                         })}
                       </ScrollView>
                       <Text style={s.hint}>{`KG PER 1 KG = how much of the material is needed to make 1 kg of the finished product (include loss in processing). Total now: ${(Math.round(items.reduce((a, x) => a + (Number(x.qty) || 0), 0) * 1000) / 1000)} kg per kg. Sales uses it to check ingredient stock before production.`}</Text>
-                      <Text style={s.hint}>Tick Filtering if the material is filtered, and choose how it is roasted (None = Filtering only). With Roasting with Partner the partner materials are selected when Roasting is started. It is applied automatically when a batch is created from this recipe. Every change is saved as a new recipe version.</Text>
+                      <Text style={s.hint}>Open PROCESSES and tick the steps the material goes through. Packing is always last. Blending needs Grinding: ticking Grinding ticks Blending too (untick it to skip Blending), and ticking Blending ticks Grinding. Allowed: Filtering + Roasting + Grinding, Roasting + Grinding, Filtering only (straight to Packing), Filtering + Grinding. Every change is saved as a new recipe version.</Text>
                     </View>
                   )}
                   {!!errs.list && <Text style={s.error}>{errs.list}</Text>}
@@ -445,38 +497,13 @@ export default function IngredientListScreen() {
 }
 
 const s = StyleSheet.create({
-  toolbar: { flexDirection: 'row', alignItems: 'center', marginTop: 4, marginBottom: 16 },
-  searchBox: { flex: 1, flexDirection: 'row', alignItems: 'center', height: 50, backgroundColor: '#fff', borderRadius: 16, borderWidth: 1.5, borderColor: COLORS.border, paddingHorizontal: 14 },
-  searchInput: { flex: 1, marginLeft: 10, fontSize: 14.5, fontWeight: '600', color: COLORS.text, height: 46 },
-  addBtn: { height: 50, borderRadius: 16, paddingHorizontal: 22, marginLeft: 12, flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.primary, ...SHADOW.sm },
-  addText: { marginLeft: 8, fontSize: 15, fontWeight: '800', color: '#fff' },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' },
-  card: { backgroundColor: '#fff', borderRadius: 20, padding: 16, marginBottom: 16, borderWidth: 1.5, borderColor: COLORS.border },
-  cardDash: { borderStyle: 'dashed', backgroundColor: '#FCFAF7' },
-  top: { flexDirection: 'row', alignItems: 'center' },
-  avatar: { width: 46, height: 46, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
-  avatarText: { fontSize: 20, fontWeight: '900', color: COLORS.primary },
-  name: { fontSize: 16.5, fontWeight: '900', color: COLORS.text },
-  code: { fontSize: 12, fontWeight: '600', color: COLORS.grey, marginTop: 1 },
-  pill: { fontSize: 11.5, fontWeight: '800', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10, overflow: 'hidden', marginLeft: 8 },
-  pillOk: { color: COLORS.ok, backgroundColor: COLORS.okBg },
-  pillWarn: { color: COLORS.warn, backgroundColor: COLORS.warnBg },
   chips: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 2 },
   chip: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', borderRadius: 8, borderWidth: 1, borderColor: COLORS.border, paddingHorizontal: 9, paddingVertical: 4, marginRight: 6, marginVertical: 3, maxWidth: '100%' },
   chipMore: { backgroundColor: COLORS.primarySoft, borderColor: COLORS.primary100 },
-  chipOn: { backgroundColor: '#fff', borderColor: COLORS.border },
   chipOff: { backgroundColor: COLORS.greyBg, borderColor: COLORS.greyBg },
   chipPick: { backgroundColor: COLORS.infoBg, borderColor: '#C9D8F8' },
   chipText: { fontSize: 12.5, fontWeight: '700', color: COLORS.text },
   chipProc: { fontSize: 11.5, fontWeight: '500', color: COLORS.grey, marginLeft: 6 },
-  irow: { backgroundColor: '#fff', borderRadius: 12, borderWidth: 1, borderColor: COLORS.border, paddingHorizontal: 12, paddingVertical: 8, marginBottom: 8 },
-  irowOn: { borderColor: COLORS.primary, backgroundColor: `${COLORS.primary}0D` },
-  check: { flexDirection: 'row', alignItems: 'center', marginTop: 8, alignSelf: 'flex-start', paddingVertical: 2 },
-  checkText: { marginLeft: 8, fontSize: 13.5, fontWeight: '800', color: COLORS.text },
-  crow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', paddingVertical: 6, marginBottom: 6 },
-  cname: { flex: 1, minWidth: 90, marginRight: 8 },
-  checkC: { flexDirection: 'row', alignItems: 'center', marginRight: 8, paddingVertical: 2 },
-  checkTextC: { marginLeft: 4, fontSize: 12.5, fontWeight: '800', color: COLORS.text },
   thead: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surface2, borderRadius: 8, borderWidth: 1, borderColor: COLORS.line, paddingVertical: 8, paddingHorizontal: 12, marginBottom: 6 },
   th: { fontSize: 11, fontWeight: '700', letterSpacing: 0.5, color: PAL.mute },
   tr: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', borderBottomWidth: 1, borderBottomColor: PAL.line, paddingVertical: 8, paddingHorizontal: 12 },
@@ -488,11 +515,9 @@ const s = StyleSheet.create({
   navText: { fontSize: 14, fontWeight: '900' },
   nname: { flex: 1, fontSize: 14.5, fontWeight: '900', color: PAL.ink },
   tFilt: { flexDirection: 'row', alignItems: 'center', height: 38, borderRadius: 10, borderWidth: 1.5, borderColor: PAL.line, backgroundColor: '#fff', paddingHorizontal: 10 },
-  tFiltText: { marginLeft: 6, fontSize: 12.5, fontWeight: '800', color: PAL.mute },
-  segT: { flexDirection: 'row', backgroundColor: COLORS.greyBg, borderRadius: 10, padding: 3 },
-  segTBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', height: 32, borderRadius: 8, paddingHorizontal: 6 },
-  segTOn: { backgroundColor: '#fff', ...SHADOW.sm },
-  segTText: { marginLeft: 6, fontSize: 12.5, fontWeight: '700', color: COLORS.greyLight },
+  drop: { backgroundColor: '#fff', borderWidth: 1, borderColor: PAL.line, borderRadius: 10, marginTop: 4, padding: 6 },
+  dropRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 7, paddingHorizontal: 6 },
+  dropText: { marginLeft: 6, fontSize: 13.5, fontWeight: '700', color: COLORS.text },
   qtyBox: { flexDirection: 'row', alignItems: 'center', height: 38, borderRadius: 10, borderWidth: 1.5, borderColor: PAL.line, backgroundColor: '#fff', paddingHorizontal: 8 },
   qtyInput: { flex: 1, minWidth: 0, fontSize: 14, fontWeight: '800', color: PAL.ink, height: 34, textAlign: 'right' },
   qtyUnit: { marginLeft: 4, fontSize: 12, fontWeight: '800', color: PAL.mute },
@@ -501,28 +526,17 @@ const s = StyleSheet.create({
   lg: { flexDirection: 'row', alignItems: 'center', backgroundColor: PAL.bg, borderRadius: 20, borderWidth: 1, borderColor: PAL.line, paddingHorizontal: 10, paddingVertical: 4, marginRight: 8, marginBottom: 4 },
   lgDot: { width: 8, height: 8, borderRadius: 4, marginRight: 6 },
   lgText: { fontSize: 11.5, fontWeight: '800', color: PAL.mute },
-  seg: { flexDirection: 'row', marginTop: 8, backgroundColor: COLORS.greyBg, borderRadius: 10, padding: 3 },
-  segBtn: { flex: 1, height: 32, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
-  segOn: { backgroundColor: COLORS.primary },
-  segText: { fontSize: 11.5, fontWeight: '800', color: COLORS.textSoft },
-  x: { width: 22, height: 22, borderRadius: 11, backgroundColor: COLORS.dangerBg, alignItems: 'center', justifyContent: 'center', marginLeft: 8 },
   none: { fontSize: 13, fontWeight: '500', color: COLORS.greyLight },
   link: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', height: 32, paddingHorizontal: 10, borderRadius: 8, backgroundColor: COLORS.primarySoft },
+  linkText: { marginLeft: 6, fontSize: 13, fontWeight: '700', color: COLORS.primary },
+  delBtn: { width: 32, height: 32, borderRadius: 8, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', marginLeft: 6 },
+  histBtn: { width: 32, height: 32, borderRadius: 8, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', marginLeft: 6 },
   noStock: { flexDirection: 'row', backgroundColor: COLORS.warnBg, borderRadius: 12, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: '#F6D7A8' },
   noStockTitle: { fontSize: 14.5, fontWeight: '900', color: COLORS.warn },
   noStockSub: { fontSize: 12.5, fontWeight: '600', color: COLORS.textSoft, marginTop: 3, lineHeight: 18 },
   noStockBtn: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', height: 36, paddingHorizontal: 14, borderRadius: 10, backgroundColor: COLORS.primary, marginTop: 10 },
   noStockBtnText: { marginLeft: 7, fontSize: 13, fontWeight: '800', color: '#fff' },
-  delBtn: { width: 32, height: 32, borderRadius: 8, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', marginLeft: 6 },
-  histBtn: { width: 32, height: 32, borderRadius: 8, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', marginLeft: 6 },
-  linkText: { marginLeft: 6, fontSize: 13, fontWeight: '700', color: COLORS.primary },
-  more: { alignSelf: 'center', paddingVertical: 12, paddingHorizontal: 24, borderRadius: 14, backgroundColor: '#fff', borderWidth: 1.5, borderColor: COLORS.border, marginTop: 6 },
-  moreText: { fontSize: 14, fontWeight: '800', color: COLORS.primary },
-  emptyBox: { alignItems: 'center', padding: 36 },
-  emptyTitle: { fontSize: 16, fontWeight: '900', color: COLORS.text, marginTop: 10 },
-  emptySub: { fontSize: 13, fontWeight: '600', color: COLORS.grey, marginTop: 3, textAlign: 'center' },
   error: { color: COLORS.danger, fontSize: 13, fontWeight: '700', marginTop: 8 },
-  /* popup */
   label: { fontSize: 11.5, fontWeight: '900', letterSpacing: 0.8, color: COLORS.grey, marginTop: 8 },
   empty: { fontSize: 13.5, fontWeight: '600', color: COLORS.grey, paddingVertical: 14 },
   addBox: { backgroundColor: COLORS.surface2, borderRadius: 12, padding: 12, borderWidth: 1, borderColor: COLORS.border, marginTop: 12 },
