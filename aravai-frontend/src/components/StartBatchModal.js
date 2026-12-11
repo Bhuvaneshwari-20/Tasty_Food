@@ -207,7 +207,6 @@ export default function StartBatchModal({ visible, onDismiss, onSaved, preset })
   const savingRef = useRef(false); // double-tap guard: a second Save press while the first request runs must not create a second batch (stock would be deducted twice)
   const [err, setErr] = useState('');
   const [addOpen, setAddOpen] = useState(false); // "Add Material" popup
-  const [processMode, setProcessMode] = useState('SEQUENTIAL');   // Sequential / Simultaneous (asked only when a material is filtered)
   const [pairs, setPairs] = useState([]);                         // roasting partner pairs [{ a, b }] saved with the batch
   const [plans, setPlans] = useState([]);        // OPEN pre-batch plans of this product
   const [planId, setPlanId] = useState(null);
@@ -218,13 +217,14 @@ export default function StartBatchModal({ visible, onDismiss, onSaved, preset })
     if (visible) {
       setAddOpen(false);
       setDate(today()); setProductId(preset ? preset.productId : null); setRecipe(null); setRows({}); setPhotos({}); setPanels({}); setErrors({}); setErr(''); setSaving(false); savingRef.current = false;
-      setMachineId(null); setRemoved({}); setProcessMode('SEQUENTIAL'); setPairs([]);
+setMachineId(null); setRemoved({}); setPairs([]);
       setPlanId(null);setPlan(null); setPlans([]); setPlanOpen(false);
     }
   }, [visible]); // eslint-disable-line
 
   useEffect(() => {
-    setRecipe(null); setRows({}); setPhotos({});setPlanId(null); setPlan(null); setPlans([]); setPanels({}); setErrors({}); setRemoved({}); setPairs([]); setProcessMode('SEQUENTIAL');
+    setRecipe(null); setRows({}); setPhotos({});setPlanId(null); setPlan(null); setPlans([]); setPanels({}); setErrors({}); 
+setRemoved({}); setPairs([]);
     setLoadingRecipe(false); // a cancelled request never clears the spinner itself
     if (!visible || !productId) return undefined;
     let live = true;
@@ -387,8 +387,8 @@ export default function StartBatchModal({ visible, onDismiss, onSaved, preset })
     savingRef.current = true; setSaving(true); setErr('');
     try {
       const r = await api.post('/batches', { product_id: productId, recipe_id: recipe.id, production_date: date, weighing_machine_id: machineId,
-        roasting_mode: finalMode, production_request_id: preset ? preset.requestId : undefined,prebatch_plan_id: planId || undefined,
-        process_mode: needsFiltering ? processMode : 'SEQUENTIAL', roast_pairs: cleanPairs(pairs),   // saved with the batch, validated again by the server
+        roasting_mode: finalMode, production_request_id: preset ? preset.requestId : undefined, prebatch_plan_id: planId || undefined,
+        roast_pairs: cleanPairs(pairs),   // saved with the batch, validated again by the server
         ingredients: active.map((i) => {
           const x = rows[i.material_id] || {};
           const multi = (x.extra || []).length > 0;
@@ -398,7 +398,7 @@ export default function StartBatchModal({ visible, onDismiss, onSaved, preset })
         }) });
       setSaving(false); savingRef.current = false;
       onSaved && onSaved(r.data.data);
-    } catch (x) { setErr(errMsg(x)); setSaving(false); savingRef.current = false; }
+        } catch (x) { setErr(errMsg(x)); setSaving(false); savingRef.current = false; }
   };
 
   return (
@@ -480,8 +480,8 @@ export default function StartBatchModal({ visible, onDismiss, onSaved, preset })
             {photoPending.length > 0 && <InfoBox text={`Save Batch unlocks when the weight read from the weighing machine photo is a MATCH with the weighed qty. Pending: ${photoPending.map((i) => i.material_name).join(', ')}`} />}
 
             {/* Sequential / Simultaneous (only with Filtering) + roasting pairs (only with 2+ "Roasting with Partner" materials) */}
-            <RoastPlanSection active={active} needsFiltering={needsFiltering} mode={processMode} onMode={setProcessMode} pairs={pairs} onPairs={setPairs} error={errors.pairs} />
-
+{/* roasting pairs (only with 2+ "Roasting with Partner" materials) */}
+<RoastPlanSection active={active} pairs={pairs} onPairs={setPairs} error={errors.pairs} />
             {/* Read-only: Filtering is configured in Recipe Management. Flagged materials go to the Filtering cards; the others go to Roasting. */}
             <View style={[t.fcheck, needsFiltering && t.fcheckOn]}>
               <MCI name={needsFiltering ? 'filter-variant' : 'arrow-right-bold-circle-outline'} size={24} color={needsFiltering ? COLORS.primary : COLORS.grey} />
