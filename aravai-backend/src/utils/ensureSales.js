@@ -336,6 +336,8 @@ module.exports = async function ensureSales(pool, log = console) {
     ) ${TAIL}`);
 
   /* ---------- dispatch / delivery challan (what physically left against an invoice) ---------- */
+  // packets of a return that had not been dispatched yet: they are back in stock, so they must not be dispatched later
+  await addCol('sales_credit_note_details', 'undispatched_qty', 'INT UNSIGNED NOT NULL DEFAULT 0');
   await create('sales_dispatches', `
     CREATE TABLE sales_dispatches (
       id               INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,

@@ -2,7 +2,9 @@
 //   received = accepted + rejected.  pending (per PO line) = ordered - accepted so far.  Rejected goods go back to the vendor.
 // Raw Material POs: the ACCEPTED quantity is added to Material Stock (Material Card) through stockService.postTxn, with the GRN / PO reference.
 // Machine / Other POs: recorded only, no stock.
-// Cancel GRN: the stock is taken back out (refused when that stock was already used).
+// Cost: each posted line saves its unit cost (PO taxable value per unit, excl. GST) on the stock transaction; postTxn blends it into
+//   materials.avg_cost. grn_details.unit_cost / line_value stay the invoice rate (incl. GST) used by the GRN value and vendor payment.
+// Cancel GRN: the stock is taken back out (refused when that stock was already used) and the same value is taken back out of the average.
 const { pool, withTransaction } = require('../config/db');
 const { nextNumber } = require('../utils/numbering');
 const { audit } = require('../utils/audit');
@@ -175,6 +177,16 @@ async function create(body, userId, ip) {
       return { pl, received, accepted, rejected, remarks: v.optStr(l.remarks, `${name}: remarks`, 255), lab_test_id: l.lab_test_id ? Number(l.lab_test_id) : null };
     }).filter((l) => l.received > 0);
     if (!lines.length) throw new AppError('Enter the received quantity of at least one item');
+    // same for a delivery challan (no invoice yet): one challan cannot bring the same material in twice
+    if (!invoiceNo && challanNo) {
+      for (const l of lines) {
+        if (!l.pl.material_id) continue;
+        const [[dupChallan]] = await conn.query(
+          `SELECT g.grn_no FROM grn_master g JOIN grn_details d ON d.grn_id = g.id
+            WHERE g.vendor_id = ? AND g.challan_no = ? AND g.status = 'POSTED' AND d.material_id = ? LIMIT 1`, [po.vendor_id, challanNo, l.pl.material_id]);
+        if (dupChallan) throw new AppError(`${l.pl.material_description}: challan ${challanNo} of this vendor was already received in ${dupChallan.grn_no}`, 409);
+      }
+    }
     // the same vendor invoice cannot bring the same material in twice, even on another PO
     if (invoiceNo) {
       for (const l of lines) {
@@ -302,7 +314,7 @@ if (
           material_id: l.material_id, direction: 'OUT', txn_type: 'ADJUSTMENT_OUT', qty: Number(l.accepted_qty), txn_date: v.date(null),
           vendor_id: g.vendor_id, purpose: `GRN ${g.grn_no} cancelled: ${reason}`, reference_type: 'PO', reference_no: g.invoice_no || g.challan_no,
           po_id: g.po_id, indent_id: po.indent_id, grn_no: g.grn_no,grn_detail_id: l.id, entered_by: userId, remarks: reason,
-          unit_cost: inTxn && inTxn.unit_cost != null ? Number(inTxn.unit_cost) : undefined, // takes the same value back out of the average
+          unit_cost: inTxn && inTxn.unit_cost != null ? Number(inTxn.unit_cost) : undefined, reverse_cost: true, // takes the same value back out of the average
         });
       } catch (e) {
         if (e.status === 400) throw new AppError(`Cannot cancel ${g.grn_no}: ${e.message}. That stock was already used`);
@@ -339,7 +351,7 @@ async function qcDecide(lineIdRaw, body, userId, ip, approve) {
          FROM grn_details d JOIN grn_master g ON g.id = d.grn_id WHERE d.id = ? FOR UPDATE`, [lineId]);
     if (!l) throw new AppError('GRN item not found', 404);
     if (l.grn_status !== 'POSTED') throw new AppError(`GRN ${l.grn_no} is cancelled`);
-    if (l.raw_qc_status !== 'PENDING') throw new AppError('This item is not waiting for QC approval', 409); // also stops a second stock posting
+    if (l.raw_qc_status !== 'PENDING' || l.stock_txn_id) throw new AppError('This item is not waiting for QC approval', 409); // also stops a second stock posting
     const [[po]] = await conn.query('SELECT id, po_number, status, indent_id FROM purchase_order_master WHERE id = ? FOR UPDATE', [l.po_id]);
     if (po.status === 'CLOSED') throw new AppError(`PO ${po.po_number} is closed`);
     const before = Number(l.accepted_qty);
@@ -393,4 +405,4 @@ async function qcDecide(lineIdRaw, body, userId, ip, approve) {
   });
 }
 
-module.exports = { list, getById, create, cancel, report, qcList, qcDecide };
+module.exports = { list, getById, create, cancel, report, qcList, qcDecide };

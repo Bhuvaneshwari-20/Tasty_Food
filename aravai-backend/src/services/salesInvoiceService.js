@@ -71,6 +71,10 @@ async function getById(idRaw, db = pool) {
     `SELECT dd.invoice_detail_id AS id, SUM(dd.quantity) AS q FROM sales_dispatch_details dd JOIN sales_dispatches d ON d.id = dd.dispatch_id
       WHERE dd.invoice_detail_id IN (?) AND d.status <> 'CANCELLED' GROUP BY dd.invoice_detail_id`, [lines.map((l) => l.id)]) : [[]];
   const sentMap = new Map(sent.map((x) => [x.id, Number(x.q)]));
+  const [unsent] = lines.length ? await db.query(
+    `SELECT cd.invoice_detail_id AS id, SUM(cd.undispatched_qty) AS q FROM sales_credit_note_details cd JOIN sales_credit_notes cn ON cn.id = cd.credit_note_id
+      WHERE cd.invoice_detail_id IN (?) AND cn.status = 'POSTED' GROUP BY cd.invoice_detail_id`, [lines.map((l) => l.id)]) : [[]];
+  const unsentMap = new Map(unsent.map((x) => [x.id, Number(x.q)]));
   const [head] = await withDelivery(db, [shapeHead(rows[0])]);
   const shaped = lines.map((l) => {
       const o = { ...l };
@@ -78,7 +82,7 @@ async function getById(idRaw, db = pool) {
       o.batches = picks.filter((p) => p.invoice_detail_id === l.id).map((p) => ({ batch_no: p.batch_no || 'Opening stock', quantity: p.quantity, unit_cost: Number(p.unit_cost) }));
       o.returned_qty = ret.get(l.id) || 0;
       o.sent_qty = sentMap.get(l.id) || 0;
-      o.to_send = Math.max(l.quantity - o.sent_qty, 0);
+      o.to_send = Math.max(l.quantity - o.sent_qty - (unsentMap.get(l.id) || 0), 0);
       return o;
   });
   return {

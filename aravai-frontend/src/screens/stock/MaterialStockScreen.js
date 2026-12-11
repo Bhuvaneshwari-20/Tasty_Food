@@ -20,14 +20,20 @@ import LoadingView from '../../components/LoadingView';
 import EmptyView from '../../components/EmptyView';
 import FilterChips from '../../components/FilterChips';
 import DataTable, { CellMain, CellSub } from '../../components/ui/DataTable';
-import { COLORS, FONT, fmt } from '../../theme';
+import SelectField from '../../components/SelectField';
+import DateField from '../../components/DateField';
+import useOptions from '../../hooks/useOptions';
+import { costOf, txnRate, txnValue } from '../../purchase';
+import { COLORS, FONT, fmt, money } from '../../theme';
 
-// Material Stock page = 2 tabs:
+// Material Stock page = 3 tabs:
 //   Materials - stock card of each material. "Material Receipt" button adds stock (vendor, invoice, material, quantity).
 //               Pencil = edit that material's saved receipt (vendor, invoice no, quantity, date fetched into the form), trash = delete
+//   Purchase History - every stock inward as its own dated line (date, material, vendor, reference / GRN, quantity, rate, value). Filters: dates, material, vendor
 //   Overview  - stock overview of each material (totals in / out, status) + Stock In / Out tables and history. Eye -> material trace
 const TABS = [
   { value: 'materials', label: 'Materials' },
+  { value: 'history', label: 'Purchase History' },
   { value: 'overview', label: 'Overview' },
 ];
 
@@ -41,6 +47,7 @@ const periodFrom = (p) => {
 };
 const fmtDate = (iso) => { const d = new Date(`${String(iso).slice(0, 10)}T00:00:00`); return `${pad2(d.getDate())} ${d.toLocaleString('en-US', { month: 'short' })} ${d.getFullYear()}`; };
 const low = (u) => String(u || '').toLowerCase();
+const rupee = (v, unit) => (v === null || v === undefined ? '—' : `${money(v)}${unit ? ` / ${low(unit)}` : ''}`); // null = backend did not send it
 
 // Stock alerts: 'low' = at or below the material's minimum stock (or out of stock)
 //               'warn' = above the minimum but within ALERT_FACTOR x minimum (minimum 10 kg -> warns from 30 kg down to 10 kg)
@@ -134,6 +141,10 @@ function MaterialsPane({ search, addTick }) {
     { key: 'unit', title: 'Unit', flex: 0.7 },
     { key: 'current_stock', title: 'Current stock', flex: 1.1, align: 'right', mono: true, sort: (r) => Number(r.current_stock),
       render: (r) => <Text style={[s.qty, { color: r.is_low_stock ? COLORS.danger : COLORS.text }]}>{fmt(r.current_stock)} {low(r.unit)}</Text> },
+    // costing comes from the backend as-is (latest rate, weighted average cost, value of stock); '-' = the API did not send it
+    { key: 'latest_rate', title: 'Latest rate', flex: 1, align: 'right', mono: true, hideBelow: 900, sort: (r) => costOf(r).latest ?? -1, render: (r) => rupee(costOf(r).latest, r.unit) },
+    { key: 'avg_cost', title: 'Average cost', flex: 1, align: 'right', mono: true, hideBelow: 900, sort: (r) => costOf(r).avg ?? -1, render: (r) => rupee(costOf(r).avg, r.unit) },
+    { key: 'stock_value', title: 'Purchase value', flex: 1.1, align: 'right', mono: true, hideBelow: 900, sort: (r) => costOf(r).value ?? -1, render: (r) => rupee(costOf(r).value) },
     { key: 'status', title: 'Status', flex: 1, sort: (r) => (r.is_low_stock ? 0 : 1), render: (r) => { const t = stTone(r); return <Badge tone={t.tone} text={t.label} />; } },
     ...(showActions ? [{ key: 'act', title: '', flex: 0.7, align: 'right', sort: false, render: actions }] : []),
   ];
@@ -151,6 +162,7 @@ function MaterialsPane({ search, addTick }) {
           return {
             ...matLook(r.material_name), title: r.material_name, subtitle: `${r.material_code}${r.place ? ` · ${r.place}` : ''}`,
             right: <Text style={[s.qty, { fontSize: 16, color: r.is_low_stock ? COLORS.danger : COLORS.text }]}>{fmt(r.current_stock)} {low(r.unit)}</Text>,
+            meta: costOf(r).latest === null && costOf(r).avg === null ? [] : [{ icon: 'currency-inr', text: `Latest ${rupee(costOf(r).latest, r.unit)} · Avg ${rupee(costOf(r).avg, r.unit)} · Value ${rupee(costOf(r).value)}` }],
             badges: [<Badge key="s" tone={t.tone} text={t.label} />, showActions ? <View key="a" style={{ marginLeft: 'auto' }}>{actions(r)}</View> : null],
           };
         }} />
@@ -408,6 +420,86 @@ const purposeOf = (r) => {
   return r.batch_no && r.product_name ? p.replace(r.batch_no, `${r.batch_no} (${r.product_name})`) : p;
 };
 
+/* ---------------------------------------------------------------- Purchase History tab */
+// One line per stock inward, newest first. Nothing is merged or overwritten: two purchases of the same material on different dates stay two lines,
+// each with the rate it was bought at. Data = existing GET /material-overview/transactions?type=IN (the same call as "Stock in history").
+function PurchaseHistoryPane({ search }) {
+  const { isPhone } = useLayout();
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [materialId, setMaterialId] = useState(null);
+  const [vendorId, setVendorId] = useState(null);
+  const [state, setState] = useState({ loading: true, rows: [], error: '' });
+  const [refreshing, setRefreshing] = useState(false);
+  const materials = useOptions('/materials', {}, (m) => ({ value: m.id, label: m.material_name }), true);
+  const vendors = useOptions('/vendors', {}, (v) => ({ value: v.id, label: v.vendor_name }), true);
+  const matOpts = [{ value: null, label: 'All materials' }, ...materials];
+  const venOpts = [{ value: null, label: 'All vendors' }, ...vendors];
+  const vendorName = vendors.find((v) => v.value === vendorId)?.label;
+  const reqId = useRef(0);
+
+  const load = useCallback(async (mode) => {
+    const id = ++reqId.current;
+    if (mode === 'refresh') setRefreshing(true); else setState((p) => ({ ...p, loading: true }));
+    try {
+      const r = await api.get('/material-overview/transactions', { params: { type: 'IN', from: from || undefined, to: to || undefined, material_id: materialId || undefined, vendor_id: vendorId || undefined, search: search || undefined } });
+      if (id === reqId.current) setState({ loading: false, rows: r.data.data.items || [], error: '' });
+    } catch (e) { if (id === reqId.current) setState({ loading: false, rows: [], error: errMsg(e) }); }
+    if (id === reqId.current) setRefreshing(false);
+  }, [from, to, materialId, vendorId, search]);
+  useEffect(() => { load(); }, [load]);
+  const first = useRef(true);
+  useFocusEffect(useCallback(() => { if (first.current) { first.current = false; return; } load('refresh'); }, [load]));
+
+  // the server filters by the params above; this repeats the material / vendor / date check so the list is right even if the API ignores a param
+  const rows = state.rows
+    .filter((r) => !materialId || r.material_id === undefined || r.material_id === materialId)
+    .filter((r) => !vendorId || (r.vendor_id !== undefined ? r.vendor_id === vendorId : !r.agency_supplier || r.agency_supplier === vendorName))
+    .filter((r) => (!from || String(r.txn_date).slice(0, 10) >= from) && (!to || String(r.txn_date).slice(0, 10) <= to))
+    .slice()
+    .sort((a, b) => (String(b.txn_date).slice(0, 10) + String(b.id ?? '')).localeCompare(String(a.txn_date).slice(0, 10) + String(a.id ?? '')));
+  const sum = rows.reduce((t, r) => t + (txnValue(r) || 0), 0);
+  const ref = (r) => r.grn_no || r.reference_no || '';
+  const hasFilter = !!(from || to || materialId || vendorId);
+
+  const columns = [
+    { key: 'txn_date', title: 'Purchase date', flex: 1, render: (r) => fmtDate(r.txn_date) },
+    { key: 'material_name', title: 'Material', flex: 1.8, render: (r) => <CellMain title={r.material_name} sub={r.material_code} {...matLook(r.material_name)} /> },
+    { key: 'agency_supplier', title: 'Vendor', flex: 1.4, render: (r) => r.agency_supplier || r.vendor_name || '—' },
+    { key: 'ref', title: 'Reference / GRN', flex: 1.2, sort: (r) => ref(r), render: (r) => ref(r) || '—' },
+    { key: 'inward_qty', title: 'Quantity', flex: 1, align: 'right', mono: true, render: (r) => `${fmt(r.inward_qty)} ${r.unit || ''}` },
+    { key: 'rate', title: 'Purchase rate', flex: 1, align: 'right', mono: true, sort: (r) => txnRate(r) ?? -1, render: (r) => rupee(txnRate(r), r.unit) },
+    { key: 'value', title: 'Total value', flex: 1.1, align: 'right', sort: (r) => txnValue(r) ?? -1, render: (r) => <Text style={s.qty}>{txnValue(r) === null ? '—' : money(txnValue(r))}</Text> },
+  ];
+
+  const header = (
+    <View style={[s.fBar, isPhone && { flexDirection: 'column', alignItems: 'stretch' }]}>
+      <View style={[s.dates, isPhone && { flexDirection: 'column', alignItems: 'stretch' }]}>
+        <View style={{ minWidth: 170, marginRight: 10 }}><DateField label="From" value={from} onChangeText={setFrom} max={to || undefined} /></View>
+        <View style={{ minWidth: 170, marginRight: 10 }}><DateField label="To" value={to} onChangeText={setTo} min={from || undefined} /></View>
+        <View style={{ minWidth: 200, marginRight: 10 }}><SelectField label="Material" value={materialId} options={matOpts} onChange={setMaterialId} /></View>
+        <View style={{ minWidth: 200, marginRight: 10 }}><SelectField label="Vendor" value={vendorId} options={venOpts} onChange={setVendorId} /></View>
+        {hasFilter ? <Pressable onPress={() => { setFrom(''); setTo(''); setMaterialId(null); setVendorId(null); }} style={[s.fClear, { marginBottom: 22 }]}><Text style={s.fClearText}>Clear</Text></Pressable> : null}
+      </View>
+    </View>
+  );
+
+  return (
+    <View style={{ flex: 1 }}>
+      <DataTable columns={columns} data={rows} noun="purchase" total={rows.length} keyExtractor={(r, i) => String(r.id ?? i)}
+        loading={state.loading} error={state.error} onRetry={() => load()} refreshing={refreshing} onRefresh={() => load('refresh')} header={header}
+        emptyIcon="receipt-text-outline" emptyTitle="No purchases found"
+        emptyMessage={hasFilter || search ? 'Try a different date range, material or vendor.' : 'Purchases appear here when stock is received (Material Receipt or GRN).'}
+        footer={rows.length ? <Text style={s.unitNote}>{`Total purchase value of the ${rows.length} purchase${rows.length === 1 ? '' : 's'} shown: ${money(sum)}. Each purchase keeps the rate it was bought at.`}</Text> : null}
+        card={(r) => ({
+          ...matLook(r.material_name), title: r.material_name, subtitle: `${fmtDate(r.txn_date)}${ref(r) ? ` · ${ref(r)}` : ''}`,
+          right: <Text style={[s.qty, { fontSize: 16 }]}>{txnValue(r) === null ? '—' : money(txnValue(r))}</Text>, rightSub: `${fmt(r.inward_qty)} ${low(r.unit)} @ ${rupee(txnRate(r))}`,
+          meta: [{ icon: 'truck-outline', text: r.agency_supplier || r.vendor_name || '—' }],
+        })} />
+    </View>
+  );
+}
+
 /* ---------------------------------------------------------------- Page */
 export default function MaterialStockScreen() {
   const { can } = useAuth();
@@ -418,13 +510,14 @@ export default function MaterialStockScreen() {
 
   return (
     <View style={s.wrap}>
-      <PageToolbar icon="clipboard-list-outline" title="Material Stock" desc={tab === 'overview' ? 'Stock overview, stock in / out and history of every material' : 'Current stock of every material'}
+      <PageToolbar icon="clipboard-list-outline" title="Material Stock" desc={tab === 'overview' ? 'Stock overview, stock in / out and history of every material' : tab === 'history' ? 'Every purchase of every material, date-wise, with vendor and rate' : 'Current stock and cost of every material'}
         search={search} onSearch={setSearch} placeholder="Search name / code"
-        addLabel={tab === 'materials' ? 'Material Receipt' : undefined}
+        addLabel={tab === 'materials' ? 'Stock Inward' : undefined}
         onAdd={tab === 'materials' && can('stock', 'create') ? () => setAddTick((n) => n + 1) : null}>
         <FilterChips options={TABS} value={tab} onChange={setTab} style={{ marginTop: 12 }} />
       </PageToolbar>
       {tab === 'materials' && <MaterialsPane search={dSearch} addTick={addTick} />}
+      {tab === 'history' && <PurchaseHistoryPane search={dSearch} />}
       {tab === 'overview' && <OverviewPane search={dSearch} />}
     </View>
   );

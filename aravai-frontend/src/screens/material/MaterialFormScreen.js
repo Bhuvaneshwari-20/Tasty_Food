@@ -21,7 +21,7 @@ export default function MaterialFormScreen({ route, navigation }) {
   const [categories, setCategories] = useState([]);
   const [f, setF] = useState({
     material_name: '', category_id: null, unit: null, opening_stock: '', minimum_stock: '',
-    purchase_rate: '', place: '', is_active: true,
+    place: '', is_active: true,
   });
   const [stock, setStock] = useState(null); // edit mode: read-only stock info
   const [errors, setErrors] = useState({});
@@ -39,7 +39,7 @@ export default function MaterialFormScreen({ route, navigation }) {
         setF({
           material_name: r.material_name, category_id: r.category_id, unit: r.unit,
           opening_stock: String(r.opening_stock), minimum_stock: String(r.minimum_stock),
-          purchase_rate: String(r.purchase_rate), place: r.place || '', is_active: r.is_active,
+          place: r.place || '', is_active: r.is_active,
         });
         setStock(r);
       }
@@ -53,7 +53,7 @@ export default function MaterialFormScreen({ route, navigation }) {
     if (!f.material_name.trim()) e.material_name = 'Material name is required';
     if (!f.category_id) e.category_id = 'Please select a category';
     if (!f.unit) e.unit = 'Please select a unit';
-    ['opening_stock', 'minimum_stock', 'purchase_rate'].forEach((k) => {
+    ['opening_stock', 'minimum_stock'].forEach((k) => {
       if (f[k] !== '' && (isNaN(Number(f[k])) || Number(f[k]) < 0)) e[k] = 'Enter a valid number (0 or more)';
     });
     setErrors(e);
@@ -66,7 +66,7 @@ export default function MaterialFormScreen({ route, navigation }) {
     try {
       const body = {
         material_name: f.material_name.trim(), category_id: f.category_id, unit: f.unit,
-        minimum_stock: f.minimum_stock || 0, purchase_rate: f.purchase_rate || 0,
+        minimum_stock: f.minimum_stock || 0,
         place: f.place.trim(), is_active: f.is_active,
       };
       if (isEdit) {
@@ -94,7 +94,7 @@ export default function MaterialFormScreen({ route, navigation }) {
         <FormField label="Place (rack / godown)" value={f.place} onChangeText={set('place')} />
         </Section>
 
-        <Section title="Stock & Price" icon="⚖️" delay={120}>
+        <Section title="Stock" icon="⚖️" delay={120}>
 
         {isEdit ? (
           <View style={{ backgroundColor: '#FFF3E0', borderRadius: 14, padding: 12, marginBottom: 14 }}>
@@ -107,7 +107,6 @@ export default function MaterialFormScreen({ route, navigation }) {
         )}
 
         <FormField label="Minimum stock" numeric value={f.minimum_stock} onChangeText={set('minimum_stock')} error={errors.minimum_stock} />
-        <FormField label="Purchase rate (₹)" numeric value={f.purchase_rate} onChangeText={set('purchase_rate')} error={errors.purchase_rate} />
         </Section>
 
         <FadeIn delay={240}>

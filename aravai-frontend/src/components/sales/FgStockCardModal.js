@@ -28,7 +28,7 @@ export default function FgStockCardModal({ sku, onDismiss }) {
 
   return (
     <ModalShell visible={!!sku} onDismiss={onDismiss} icon="book-open-outline" maxWidth={880}
-      title={sku ? `${sku.product_name} · ${sku.packing_size_label}` : 'Stock card'} subtitle={sku ? `${sku.sku_code} · finished goods stock card` : ''}>
+      title={sku ? `${sku.product_name} · ${sku.packing_size_label}` : 'Stock card'} subtitle={sku ? 'Finished goods stock card' : ''}>
       <View>
         <View style={{ maxWidth: 520 }}>
           <FormRow>

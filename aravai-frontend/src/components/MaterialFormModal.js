@@ -9,7 +9,7 @@ import { splitSeconds, fmtDuration } from './DurationField';
 import { COLORS } from '../theme';
 
 const NEW_UNIT = ''; // a new material has NO unit. The unit is chosen when its first stock is received (Material Stock > Material Receipt)
-const EMPTY = { material_name: '', short_code: '', unit: NEW_UNIT, purchase_rate: '', low: '', roast: '', filt: '', grind: '', blend: '' };
+const EMPTY = { material_name: '', short_code: '', unit: NEW_UNIT, low: '', roast: '', filt: '', grind: '', blend: '' };
 const Label = ({ children, style }) => <Text style={[{ fontSize: 11, fontWeight: '900', letterSpacing: 1.4, color: COLORS.grey, marginBottom: 8 }, style]}>{children}</Text>;
 
 // A process time typed in ONE field:  "01:30:00" = 1h 30m 0s,  "1:30" = 1h 30m,  "45" = 45 minutes.  -> { total (seconds), error }
@@ -59,7 +59,6 @@ export default function MaterialFormModal({ visible, id, onDismiss, onSaved }) {
           const r = (await api.get(`/materials/${id}`)).data.data;
           setF({
             ...EMPTY, material_name: r.material_name, short_code: r.sku || '', unit: r.unit || '',
-            purchase_rate: Number(r.purchase_rate) ? String(Number(r.purchase_rate)) : '',
             low: Number(r.minimum_stock) > 0 ? String(Number(r.minimum_stock)) : '',
             ...Object.fromEntries(TIMES.map((t) => [t.k, toClock(r[t.col])])),
           });
@@ -84,7 +83,6 @@ export default function MaterialFormModal({ visible, id, onDismiss, onSaved }) {
     try {
       // specifications are no longer sent, so any specs already saved on a material stay as they are
       const body = { material_name: f.material_name.trim(), sku: f.short_code.trim().toUpperCase(), unit: f.unit, minimum_stock: f.low === '' ? 0 : f.low };
-      if (f.purchase_rate !== '') body.purchase_rate = f.purchase_rate; // costing of stock that has no GRN price (profit report)
       TIMES.forEach((t) => { body[t.col] = parsed[t.k].total || ''; });     // '' = cleared (not configured)
       if (isEdit) await api.put(`/materials/${id}`, body);
       else await api.post('/materials', body);
@@ -111,11 +109,12 @@ export default function MaterialFormModal({ visible, id, onDismiss, onSaved }) {
           <FormField label="Material name *" value={f.material_name} onChangeText={set('material_name')} error={errors.material_name} />
           <FormField label="Material code (e.g. AST, CUM)" value={f.short_code} onChangeText={(t) => set('short_code')(t.toUpperCase().replace(/[^A-Z0-9-]/g, ''))} maxLength={10} autoCapitalize="characters" />
 
-          <Label style={{ marginTop: 10 }}>STOCK & COSTING</Label>
+          <Label style={{ marginTop: 10 }}>STOCK LEVEL</Label>
           <FormField label={`Low stock level${unit ? ` (${unit})` : ''}`} value={f.low} onChangeText={set('low')} numeric maxLength={10}
             hint="e.g. 5. At or below this stock the material shows as Low stock. Empty = the common rule (10 kg)" />
-          <FormField label={`Purchase rate (₹ per ${unit || 'unit'}, without GST)`} numeric value={f.purchase_rate} onChangeText={set('purchase_rate')}
-            hint="Used to value stock that came without a GRN price (opening / manual receipt) in the profit report. GRNs update the cost automatically." />
+          <Text style={{ color: COLORS.grey, fontSize: 12.5, fontWeight: '600', marginBottom: 6 }}>
+            Purchase rate is not entered here. It is recorded on every stock inward (Material Stock &gt; Material Receipt) and every GRN, date-wise.
+          </Text>
 
           <Label style={{ marginTop: 10 }}>PROCESS TIMES</Label>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -6 }}>

@@ -6,15 +6,38 @@ const { lowLevelSql, lowLevelOf } = require('../utils/lowStock');
 
 const ISSUE_TYPES = ['PRODUCTION', 'SAMPLE', 'WASTAGE', 'RETURN_TO_VENDOR', 'OTHER'];
 
+const EPS = 0.0005;
+const r2 = (n) => Math.round(n * 100) / 100;
+const r3 = (n) => Math.round(n * 1000) / 1000;
+const r4 = (n) => Math.round(n * 10000) / 10000;
+const hasCost = (x) => x !== undefined && x !== null && x !== '';
+
+// Average cost at which a batch took a material out (used when part of it is put back, so the return is valued at the SAME cost).
+async function batchIssueCost(conn, batchId, materialId) {
+  const [[r]] = await conn.query(
+    `SELECT SUM(despatch_qty * unit_cost) / NULLIF(SUM(despatch_qty), 0) AS c
+       FROM material_stock_transactions
+      WHERE batch_id = ? AND material_id = ? AND txn_type = 'ISSUE' AND unit_cost IS NOT NULL`, [batchId, materialId]);
+  return r && r.c != null ? Number(r.c) : null;
+}
+
 /**
- * The ONLY place that changes raw-material stock.
+ * The ONLY place that changes raw-material stock (and the weighted average cost).
  * Must be called inside a transaction (conn). Locks the material row, checks the balance,
- * updates materials.current_stock and writes the ledger row (= one line of the Material Card).
+ * updates materials.current_stock / avg_cost and writes the ledger row (= one line of the Material Card).
  * direction 'IN' adds to stock, 'OUT' removes from it.
+ *
+ * Costing (materials.avg_cost = weighted average, excl. GST):
+ *   IN  + unit_cost       purchase / GRN: new avg = (stock x avg + qty x unit_cost) / (stock + qty). The row keeps unit_cost.
+ *   IN  without unit_cost return / correction: valued at the cost the batch took it out at (batch_id), else at the current average.
+ *   OUT (issue)           the row keeps the average as it is BEFORE the deduction; the average itself does not move,
+ *                         and a later purchase never touches that saved cost.
+ *   OUT + reverse_cost    cancelling a purchase: takes qty x unit_cost back out of the average.
+ * Stock that has no average yet (older data) is valued at materials.purchase_rate until the first costed purchase.
  */
 async function postTxn(conn, t) {
   const [rows] = await conn.query(
-    'SELECT id, material_code, material_name, unit, current_stock, minimum_stock, is_active FROM materials WHERE id = ? FOR UPDATE',
+    'SELECT id, material_code, material_name, unit, current_stock, avg_cost, purchase_rate, minimum_stock, is_active FROM materials WHERE id = ? FOR UPDATE',
     [t.material_id]);
   if (!rows.length) throw new AppError('Material not found', 404);
   const m = rows[0];
@@ -22,21 +45,52 @@ async function postTxn(conn, t) {
 
   const opening = Number(m.current_stock);
   const qty = Number(t.qty);
+  if (!Number.isFinite(qty) || qty <= 0) throw new AppError('Quantity must be greater than 0');
   const isIn = t.direction === 'IN';
-  const closing = Math.round((isIn ? opening + qty : opening - qty) * 1000) / 1000;
+  const closing = r3(isIn ? opening + qty : opening - qty);
   if (closing < 0) {
     throw new AppError(`Insufficient stock for ${m.material_name}. Available: ${opening} ${m.unit}, required: ${qty} ${m.unit}`);
   }
 
-  await conn.query('UPDATE materials SET current_stock = ? WHERE id = ?', [closing, m.id]);
+  // ----- cost of this movement and the new weighted average -----
+  const avgBefore = Number(m.avg_cost) || 0;
+  const effAvg = avgBefore > 0 ? avgBefore : (Number(m.purchase_rate) || 0);   // what the stock on hand is worth per unit
+  let unitCost;
+  let avgAfter = avgBefore;
+  if (hasCost(t.unit_cost) && !(Number(t.unit_cost) >= 0)) throw new AppError('Unit cost cannot be negative');
+  if (isIn) {
+    let c;
+    if (hasCost(t.unit_cost)) c = Number(t.unit_cost);
+    else if (t.batch_id) { const bc = await batchIssueCost(conn, t.batch_id, m.id); c = bc != null ? bc : effAvg; }
+    else c = effAvg;
+    unitCost = r4(c);
+    // zero stock (or stock whose cost was never known): the incoming rate IS the average
+    avgAfter = (opening <= EPS || effAvg <= 0) ? c : (opening * effAvg + qty * c) / (opening + qty);
+  } else if (t.reverse_cost && hasCost(t.unit_cost)) {
+    unitCost = r4(Number(t.unit_cost));
+    avgAfter = closing > EPS ? Math.max((opening * effAvg - qty * unitCost) / closing, 0) : avgBefore;
+  } else {
+    unitCost = r4(effAvg);                                                       // issue: cost BEFORE the stock is deducted
+  }
+  avgAfter = r4(avgAfter);
+
+  // materials.purchase_rate follows the most recent purchase (by purchase date)
+  let newPurchaseRate = null;
+  if (isIn && t.txn_type === 'INWARD' && hasCost(t.unit_cost) && unitCost > 0) {
+    const [later] = await conn.query(
+      "SELECT 1 FROM material_stock_transactions WHERE material_id = ? AND txn_type = 'INWARD' AND unit_cost IS NOT NULL AND txn_date > ? LIMIT 1", [m.id, t.txn_date]);
+    if (!later.length) newPurchaseRate = unitCost;
+  }
+
+  await conn.query('UPDATE materials SET current_stock = ?, avg_cost = ?, purchase_rate = COALESCE(?, purchase_rate) WHERE id = ?', [closing, avgAfter, newPurchaseRate, m.id]);
   const [r] = await conn.query(
     `INSERT INTO material_stock_transactions
        (material_id, txn_date, txn_type, opening_stock, inward_qty, total_qty, despatch_qty, issue_type, closing_stock,
-        agency_supplier, vendor_id, purpose, reference_type, reference_no, po_id, batch_id, entered_by, remarks)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        agency_supplier, vendor_id, purpose, reference_type, reference_no, po_id, grn_no, batch_id, unit_cost, entered_by, remarks)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [m.id, t.txn_date, t.txn_type, opening, isIn ? qty : 0, isIn ? closing : opening, isIn ? 0 : qty, t.issue_type || null, closing,
       t.agency_supplier || null, t.vendor_id || null, t.purpose || null, t.reference_type || 'MANUAL', t.reference_no || null,
-      t.po_id || null, t.batch_id || null, t.entered_by, t.remarks || null]);
+      t.po_id || null, t.grn_no || null, t.batch_id || null, unitCost, t.entered_by, t.remarks || null]);
   if (!t.skip_lot_sync) {   // keeps stock_lots in step (GRN / batching pass skip_lot_sync and handle their lots themselves)
     await require('./stockLotService').onStockMove(conn, { material_id: m.id, direction: t.direction, qty, grn_detail_id: t.grn_detail_id || null, txn_id: r.insertId });
   }
@@ -46,6 +100,7 @@ async function postTxn(conn, t) {
     txn_id: r.insertId,
     material_id: m.id, material_code: m.material_code, material_name: m.material_name, unit: m.unit,
     opening_stock: opening, closing_stock: closing, minimum_stock: level,
+    unit_cost: unitCost, avg_cost_before: avgBefore, avg_cost: avgAfter,
     is_low_stock: low,
     low_stock_alert: low ? `Low stock: ${m.material_name} is ${closing} ${m.unit} (low stock level ${level} ${m.unit})` : null,
   };
@@ -56,19 +111,15 @@ async function receipt(body, userId, ip) {
   const materialId = v.toId(body.material_id, 'material');
   const vendorId = v.toId(body.vendor_id, 'vendor');
   const refNo = v.reqStr(body.reference_no, 'Invoice / challan number', 50);
-  const qty = v.positive(body.quantity, 'Quantity');
-  const date = v.date(body.txn_date, 'Receipt date');
+  const qty = v.positive(body.inward_qty !== undefined ? body.inward_qty : body.quantity, 'Inward quantity');   // "quantity" is still accepted
+  const date = v.date(body.txn_date, 'Purchase date');   // future dates are rejected
+  if (!hasCost(body.unit_cost)) throw new AppError('Unit cost (purchase rate) is required');
+  const unitCost = v.positive(body.unit_cost, 'Unit cost', { max: 999999999, decimals: 4 });
   const remarks = v.optStr(body.remarks, 'Remarks', 255);
   const unitIn = String(body.unit || '').trim().toUpperCase(); // only used for a material that has no unit yet
-const [req] = await conn.query("SELECT 1 FROM lab_test_configs WHERE stage = 'RAW_MATERIAL' AND ref_id = ? AND is_required = 1 AND is_active = 1 LIMIT 1", [materialId]);
-if (req.length) throw new AppError('This material must pass a lab test before it is received. Use Purchase Order > Lab Test > GRN > QC', 409);
   return withTransaction(async (conn) => {
-
-     // a material with a required lab test must come in through Purchase Order > Lab Test > GRN > QC
     const [req] = await conn.query("SELECT 1 FROM lab_test_configs WHERE stage = 'RAW_MATERIAL' AND ref_id = ? AND is_required = 1 AND is_active = 1 LIMIT 1", [materialId]);
     if (req.length) throw new AppError('This material must pass a lab test before it is received. Use Purchase Order > Lab Test > GRN > QC', 409);
-
-
     const [ven] = await conn.query('SELECT id, vendor_name, status FROM vendors WHERE id = ?', [vendorId]);
     if (!ven.length) throw new AppError('Vendor not found', 404);
     if (ven[0].status !== 'ACTIVE') throw new AppError(`Vendor ${ven[0].vendor_name} is ${ven[0].status.toLowerCase()}`);
@@ -95,11 +146,11 @@ if (req.length) throw new AppError('This material must pass a lab test before it
     const res = await postTxn(conn, {
       material_id: materialId, direction: 'IN', txn_type: 'INWARD', qty, txn_date: date,
       vendor_id: vendorId, agency_supplier: ven[0].vendor_name, purpose: `Received from ${ven[0].vendor_name}`,
-      reference_type: 'MANUAL', reference_no: refNo, entered_by: userId, remarks,
+      reference_type: 'MANUAL', reference_no: refNo, unit_cost: unitCost, entered_by: userId, remarks,
     });
     await audit({ userId, action: 'CREATE', table: 'material_stock_transactions', recordId: res.txn_id,
-      newValues: { type: 'INWARD', material_id: materialId, vendor_id: vendorId, reference_no: refNo, qty, date }, ip }, conn);
-    return res;
+      newValues: { type: 'INWARD', material_id: materialId, vendor_id: vendorId, reference_no: refNo, qty, unit_cost: unitCost, avg_cost: res.avg_cost, date }, ip }, conn);
+    return { ...res, inward_qty: qty, total_purchase_value: r2(qty * unitCost) };
   });
 }
 
@@ -107,19 +158,22 @@ if (req.length) throw new AppError('This material must pass a lab test before it
 async function latestReceipt(materialIdRaw) {
   const materialId = v.toId(materialIdRaw, 'material id');
   const [rows] = await pool.query(
-    `SELECT t.id, t.material_id, t.vendor_id, t.reference_no, t.inward_qty AS quantity, t.txn_date, t.remarks, t.closing_stock
+    `SELECT t.id, t.material_id, t.vendor_id, t.reference_no, t.inward_qty AS quantity, t.unit_cost, t.txn_date, t.remarks, t.closing_stock
      FROM material_stock_transactions t
      WHERE t.material_id = ? AND t.txn_type = 'INWARD'
      ORDER BY t.txn_date DESC, t.id DESC LIMIT 1`, [materialId]);
   if (!rows.length) return null;
   const r = rows[0];
-  return { ...r, quantity: Number(r.quantity), txn_date: String(r.txn_date).slice(0, 10) };
+  return { ...r, quantity: Number(r.quantity), unit_cost: r.unit_cost == null ? null : Number(r.unit_cost), txn_date: String(r.txn_date).slice(0, 10) };
 }
 
 /* ---------- A.1c  Edit a material receipt ----------
  * Vendor, invoice/challan no, date and remarks are simply updated. If the quantity changes, the difference is carried
  * through every later line of the material card (opening / closing balance) and into materials.current_stock.
- * A reduction is refused when later issues need that stock (balance would go below 0). */
+ * A reduction is refused when later issues need that stock (balance would go below 0).
+ * unit_cost (optional): the receipt's own rate is corrected and the CURRENT weighted average is reconciled (value in stock moves by
+ * new qty x new rate - old qty x old rate). Issues already posted keep the cost they were saved with. Receipts made by a GRN are not
+ * edited here (cancel the GRN instead). Every change is audited with the old and the new values. */
 async function updateReceipt(idRaw, body, userId, ip) {
   const id = v.toId(idRaw, 'receipt id');
   const vendorId = v.toId(body.vendor_id, 'vendor');
@@ -128,15 +182,18 @@ async function updateReceipt(idRaw, body, userId, ip) {
   const qty = v.num(body.quantity, 'Quantity'); // editing a receipt may set it to 0 (nothing received); a NEW receipt still needs more than 0
   const date = v.date(body.txn_date, 'Receipt date');
   const remarks = v.optStr(body.remarks, 'Remarks', 255);
+  const costGiven = hasCost(body.unit_cost);
+  const newCostIn = costGiven ? v.positive(body.unit_cost, 'Unit cost', { max: 999999999, decimals: 4 }) : null;
 
   return withTransaction(async (conn) => {
     const [trows] = await conn.query(
       `SELECT * FROM material_stock_transactions WHERE id = ? AND txn_type = 'INWARD' FOR UPDATE`, [id]);
     if (!trows.length) throw new AppError('Receipt not found', 404);
     const old = trows[0];
+    if (old.reference_type === 'PO' || old.grn_no) throw new AppError(`This receipt was posted by ${old.grn_no ? `GRN ${old.grn_no}` : 'a GRN'}. Cancel the GRN instead of editing the stock entry`, 409);
     if (body.material_id && Number(body.material_id) !== Number(old.material_id)) throw new AppError('The material of a receipt cannot be changed');
 
-    const [mrows] = await conn.query('SELECT id, material_name, unit, current_stock FROM materials WHERE id = ? FOR UPDATE', [old.material_id]);
+    const [mrows] = await conn.query('SELECT id, material_name, unit, current_stock, avg_cost, purchase_rate FROM materials WHERE id = ? FOR UPDATE', [old.material_id]);
     if (!mrows.length) throw new AppError('Material not found', 404);
     const m = mrows[0];
 
@@ -149,8 +206,14 @@ async function updateReceipt(idRaw, body, userId, ip) {
        WHERE txn_type = 'INWARD' AND vendor_id = ? AND reference_no = ? AND material_id = ? AND id <> ? LIMIT 1`, [vendorId, refNo, old.material_id, id]);
     if (dup.length) throw new AppError('This invoice/challan is already entered for this material and vendor', 409);
 
-    const round = (n) => Math.round(n * 1000) / 1000;
+    const round = r3;
     const delta = round(qty - Number(old.inward_qty));
+    // cost reconciliation of the current average (history of issues is left alone)
+    const avgNow = Number(m.avg_cost) || 0;
+    const effAvg = avgNow > 0 ? avgNow : (Number(m.purchase_rate) || 0);
+    const oldCost = old.unit_cost == null ? effAvg : Number(old.unit_cost);   // older receipt without a saved rate: neutral
+    const newCost = costGiven ? newCostIn : oldCost;
+    const costChanged = costGiven && Math.abs(newCost - oldCost) > 0.00005;
     if (delta !== 0) {
       const [later] = await conn.query(
         'SELECT id, opening_stock, closing_stock FROM material_stock_transactions WHERE material_id = ? AND id > ? ORDER BY id FOR UPDATE', [old.material_id, id]);
@@ -168,20 +231,31 @@ async function updateReceipt(idRaw, body, userId, ip) {
       await require('./stockLotService').onStockMove(conn, { material_id: old.material_id, direction: delta > 0 ? 'IN' : 'OUT', qty: Math.abs(delta), txn_id: id });
       await conn.query('UPDATE materials SET current_stock = ? WHERE id = ?', [newCurrent, old.material_id]);
     }
+    if (delta !== 0 || costChanged) {
+      const stockNow = round(Number(m.current_stock) + delta);
+      const value = Number(m.current_stock) * effAvg + (qty * newCost - Number(old.inward_qty) * oldCost);
+      const newAvg = stockNow > EPS ? r4(Math.max(value / stockNow, 0)) : avgNow;
+      await conn.query('UPDATE materials SET avg_cost = ? WHERE id = ?', [newAvg, old.material_id]);
+    }
 
     await conn.query(
       `UPDATE material_stock_transactions
        SET txn_date = ?, vendor_id = ?, agency_supplier = ?, purpose = ?, reference_no = ?, remarks = ?,
-           inward_qty = ?, closing_stock = closing_stock + ?, total_qty = total_qty + ?
+           inward_qty = ?, unit_cost = COALESCE(?, unit_cost), closing_stock = closing_stock + ?, total_qty = total_qty + ?
        WHERE id = ?`,
-      [date, vendorId, ven[0].vendor_name, `Received from ${ven[0].vendor_name}`, refNo, remarks, qty, delta, delta, id]);
+      [date, vendorId, ven[0].vendor_name, `Received from ${ven[0].vendor_name}`, refNo, remarks, qty, costGiven ? r4(newCost) : null, delta, delta, id]);
+    if (costChanged) {   // purchase_rate = rate of the latest purchase
+      const [[lp]] = await conn.query(
+        "SELECT unit_cost FROM material_stock_transactions WHERE material_id = ? AND txn_type = 'INWARD' AND unit_cost > 0 ORDER BY txn_date DESC, id DESC LIMIT 1", [old.material_id]);
+      if (lp) await conn.query('UPDATE materials SET purchase_rate = ? WHERE id = ?', [lp.unit_cost, old.material_id]);
+    }
 
     await audit({ userId, action: 'UPDATE', table: 'material_stock_transactions', recordId: id,
-      oldValues: { vendor_id: old.vendor_id, reference_no: old.reference_no, qty: Number(old.inward_qty), date: String(old.txn_date).slice(0, 10), remarks: old.remarks },
-      newValues: { vendor_id: vendorId, reference_no: refNo, qty, date, remarks }, ip }, conn);
+      oldValues: { vendor_id: old.vendor_id, reference_no: old.reference_no, qty: Number(old.inward_qty), unit_cost: old.unit_cost == null ? null : Number(old.unit_cost), date: String(old.txn_date).slice(0, 10), remarks: old.remarks, avg_cost: avgNow },
+      newValues: { vendor_id: vendorId, reference_no: refNo, qty, unit_cost: costGiven ? r4(newCost) : (old.unit_cost == null ? null : Number(old.unit_cost)), date, remarks }, ip }, conn);
 
-    const [[cur]] = await conn.query('SELECT current_stock FROM materials WHERE id = ?', [old.material_id]);
-    return { txn_id: id, material_id: old.material_id, material_name: m.material_name, unit: m.unit, closing_stock: Number(cur.current_stock), quantity_change: delta };
+    const [[cur]] = await conn.query('SELECT current_stock, avg_cost FROM materials WHERE id = ?', [old.material_id]);
+    return { txn_id: id, material_id: old.material_id, material_name: m.material_name, unit: m.unit, closing_stock: Number(cur.current_stock), avg_cost: Number(cur.avg_cost), quantity_change: delta };
   });
 }
 
@@ -201,7 +275,7 @@ async function issue(body, userId, ip) {
       entered_by: userId, remarks: v.optStr(body.remarks, 'Remarks', 255),
     });
     await audit({ userId, action: 'CREATE', table: 'material_stock_transactions', recordId: res.txn_id,
-      newValues: { type: 'ISSUE', material_id: materialId, qty, issueType, purpose }, ip }, conn);
+      newValues: { type: 'ISSUE', material_id: materialId, qty, unit_cost: res.unit_cost, issueType, purpose }, ip }, conn);
     return res;
   });
 }
@@ -230,7 +304,7 @@ async function adjustment(body, userId, ip) {
 async function card(materialIdRaw, q) {
   const id = v.toId(materialIdRaw, 'material id');
   const [mrows] = await pool.query(
-    `SELECT m.id, m.material_code, m.material_name, m.place, m.unit, m.current_stock, ${lowLevelSql('m')} AS minimum_stock,
+    `SELECT m.id, m.material_code, m.material_name, m.place, m.unit, m.current_stock, m.avg_cost, m.purchase_rate, ${lowLevelSql('m')} AS minimum_stock,
             (m.current_stock <= ${lowLevelSql('m')}) AS is_low_stock
      FROM materials m WHERE m.id = ?`, [id]);
   if (!mrows.length) throw new AppError('Material not found', 404);
@@ -247,7 +321,7 @@ async function card(materialIdRaw, q) {
   const inner = `
     SELECT t.id, ROW_NUMBER() OVER (ORDER BY t.txn_date, t.id) AS s_no, t.txn_date, t.txn_type, t.purpose,
            t.despatch_qty AS issue, t.inward_qty AS received, t.closing_stock AS balance,
-           t.reference_type, t.reference_no, t.batch_id, v.vendor_name, u.full_name AS sign, t.remarks
+           t.reference_type, t.reference_no, t.grn_no, t.batch_id, t.unit_cost, v.vendor_name, u.full_name AS sign, t.remarks
     FROM material_stock_transactions t
     JOIN users u ON u.id = t.entered_by
     LEFT JOIN vendors v ON v.id = t.vendor_id
@@ -255,6 +329,45 @@ async function card(materialIdRaw, q) {
   const [[{ total }]] = await pool.query(`SELECT COUNT(*) AS total FROM (${inner}) x ${w}`, [id, ...args]);
   const [rows] = await pool.query(`SELECT x.* FROM (${inner}) x ${w} ORDER BY x.s_no ${dir} LIMIT ? OFFSET ?`, [id, ...args, limit, offset]);
   return { material: m, items: rows, page, limit, total, total_pages: Math.max(Math.ceil(total / limit), 1) };
+}
+
+/* ---------- A.2b  Date-wise purchase history (read only) ----------
+ * One row per purchase (INWARD): manual receipt or GRN. Rate and value are exactly what was saved on the transaction when it was
+ * posted - nothing is recalculated, so later purchases never change an older row. A purchase from before cost tracking has no
+ * saved rate: purchase_rate / total_purchase_value are null for it. Purchases of a cancelled GRN are left out. */
+async function purchaseHistory(q = {}) {
+  const where = ["t.txn_type = 'INWARD'", "(g.id IS NULL OR g.status = 'POSTED')"];
+  const args = [];
+  if (q.material_id) { where.push('t.material_id = ?'); args.push(v.toId(q.material_id, 'material id')); }
+  if (q.vendor_id) { where.push('t.vendor_id = ?'); args.push(v.toId(q.vendor_id, 'vendor id')); }
+  const from = v.clean(q.from_date || q.from);
+  const to = v.clean(q.to_date || q.to);
+  if (from) { where.push('t.txn_date >= ?'); args.push(v.date(from, 'From date', { allowFuture: true })); }
+  if (to) { where.push('t.txn_date <= ?'); args.push(v.date(to, 'To date', { allowFuture: true })); }
+  if (from && to && from > to) throw new AppError('From date cannot be after To date');
+  const { page, limit, offset } = v.paging(q);
+  const dir = q.order === 'asc' ? 'ASC' : 'DESC';
+  const base = `FROM material_stock_transactions t
+       JOIN materials m ON m.id = t.material_id
+       LEFT JOIN vendors vn ON vn.id = t.vendor_id
+       LEFT JOIN grn_master g ON g.grn_no = t.grn_no COLLATE utf8mb4_unicode_ci
+      WHERE ${where.join(' AND ')}`;
+  const [[tot]] = await pool.query(
+    `SELECT COUNT(*) AS total, COALESCE(SUM(t.inward_qty), 0) AS qty, COALESCE(SUM(ROUND(t.inward_qty * t.unit_cost, 2)), 0) AS value ${base}`, args);
+  const [rows] = await pool.query(
+    `SELECT t.id, t.txn_date AS purchase_date, t.material_id, m.material_code, m.material_name, m.unit, t.vendor_id, vn.vendor_name,
+            t.reference_no, t.grn_no, t.inward_qty AS purchased_qty, t.unit_cost AS purchase_rate,
+            ROUND(t.inward_qty * t.unit_cost, 2) AS total_purchase_value
+       ${base} ORDER BY t.txn_date ${dir}, t.id ${dir} LIMIT ? OFFSET ?`, [...args, limit, offset]);
+  const items = rows.map((r) => ({
+    ...r, purchase_date: String(r.purchase_date).slice(0, 10), purchased_qty: Number(r.purchased_qty),
+    purchase_rate: r.purchase_rate == null ? null : Number(r.purchase_rate),
+    total_purchase_value: r.total_purchase_value == null ? null : Number(r.total_purchase_value),
+  }));
+  return {
+    items, page, limit, total: Number(tot.total), total_pages: Math.max(Math.ceil(Number(tot.total) / limit), 1),
+    summary: { purchased_qty: r3(tot.qty), total_purchase_value: r2(tot.value) },   // for the whole filter, not only this page
+  };
 }
 
 /* ---------- A.3  Low-stock alerts ---------- */
@@ -267,4 +380,4 @@ async function lowStock() {
   return { count: rows.length, items: rows };
 }
 
-module.exports = { postTxn, receipt, latestReceipt, updateReceipt, issue, adjustment, card, lowStock, ISSUE_TYPES };
+module.exports = { postTxn, receipt, latestReceipt, updateReceipt, issue, adjustment, card, purchaseHistory, lowStock, ISSUE_TYPES };

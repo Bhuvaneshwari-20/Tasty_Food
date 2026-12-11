@@ -51,6 +51,22 @@ async function invoiceLines(db, invoiceId) {
   });
 }
 
+// invoice value that no other money credit note has taken yet
+async function creditable(db, invoiceId, invoiceTotal, exceptCnId = 0) {
+  const [[r]] = await db.query(
+    `SELECT COALESCE(SUM(total_amount), 0) AS r FROM sales_credit_notes WHERE invoice_id = ? AND status = 'POSTED' AND resolution IN ${S.CN_MONEY_SQL} AND id <> ?`, [invoiceId, exceptCnId]);
+  return Math.max(S.r2(Number(invoiceTotal) - Number(r.r)), 0);
+}
+
+// A REFUND hands money back, so it can never be more than the money received on the invoice that has not been refunded already.
+async function refundRoom(db, invoiceId, exceptCnId = 0) {
+  const [[rc]] = await db.query("SELECT COALESCE(SUM(amount), 0) AS r FROM customer_receipts WHERE invoice_id = ? AND status = 'POSTED'", [invoiceId]);
+  const [[rf]] = await db.query(
+    "SELECT COALESCE(SUM(total_amount), 0) AS r FROM sales_credit_notes WHERE invoice_id = ? AND status = 'POSTED' AND resolution = 'REFUND' AND id <> ?", [invoiceId, exceptCnId]);
+  const received = S.r2(rc.r); const refunded = S.r2(rf.r);
+  return { received, refunded, refundable: Math.max(S.r2(received - refunded), 0) };
+}
+
 /* ---------- invoices that still have packets which can be returned ---------- */
 async function returnableInvoices(q = {}) {
   if (q.invoice_id) {
@@ -59,7 +75,8 @@ async function returnableInvoices(q = {}) {
       `SELECT i.id, i.invoice_no, i.invoice_date, i.status, i.tax_type, i.total_amount, i.customer_id, c.customer_name
          FROM sales_invoices i JOIN customers c ON c.id = i.customer_id WHERE i.id = ?`, [id]);
     if (!inv) throw new AppError('Invoice not found', 404);
-    return { items: [{ ...inv, invoice_date: day(inv.invoice_date), total_amount: Number(inv.total_amount), lines: await invoiceLines(pool, id) }],
+    const refund = await refundRoom(pool, id);
+    return { items: [{ ...inv, invoice_date: day(inv.invoice_date), total_amount: Number(inv.total_amount), received: refund.received, refunded: refund.refunded, refundable: refund.refundable, creditable: await creditable(pool, id, inv.total_amount), lines: await invoiceLines(pool, id) }],
       resolutions: RESOLUTIONS, conditions: CONDITIONS, reasons: REASONS };
   }
   const w = ["i.status = 'POSTED'"]; const a = [];
@@ -253,12 +270,37 @@ async function create(body, userId, ip) {
             [dl.insertId, p.fg_stock_id, p.batch_id, p.quantity, p.unit_cost]);
         }
       }
+      // packets already dispatched are returned first; the rest never left, so take them off "to send"
+      const [[dp]] = await conn.query(
+        `SELECT (SELECT COALESCE(SUM(dd.quantity), 0) FROM sales_dispatch_details dd JOIN sales_dispatches s ON s.id = dd.dispatch_id
+                  WHERE dd.invoice_detail_id = ? AND s.status <> 'CANCELLED') AS sent,
+                (SELECT COALESCE(SUM(d.quantity - d.undispatched_qty), 0) FROM sales_credit_note_details d JOIN sales_credit_notes cn ON cn.id = d.credit_note_id
+                  WHERE d.invoice_detail_id = ? AND cn.status = 'POSTED' AND d.id <> ?) AS back`, [l.invoice_detail_id, l.invoice_detail_id, dl.insertId]);
+      const fromSent = Math.min(x.qty, Math.max(Number(dp.sent) - Number(dp.back), 0));
+      if (x.qty > fromSent) await conn.query('UPDATE sales_credit_note_details SET undispatched_qty = ? WHERE id = ?', [x.qty - fromSent, dl.insertId]);
       priced.push(pr);
     }
     const t = S.invoiceTotals(priced, inv.tax_type);
+    // rupee round-off: all money credit notes of an invoice together can never exceed it, and a full return equals it
+    if (S.CN_MONEY.includes(d.resolution)) {
+      const left = await creditable(conn, inv.id, inv.total_amount, cnId);
+      const [[q]] = await conn.query(
+        `SELECT (SELECT SUM(quantity) FROM sales_invoice_details WHERE invoice_id = ?) AS sold,
+                (SELECT COALESCE(SUM(x.quantity), 0) FROM sales_credit_note_details x JOIN sales_credit_notes cn ON cn.id = x.credit_note_id
+                  WHERE cn.invoice_id = ? AND cn.status = 'POSTED' AND cn.resolution IN ${S.CN_MONEY_SQL}) AS back`, [inv.id, inv.id]);
+      const total = Number(q.back) >= Number(q.sold) ? left : Math.min(t.total_amount, left);
+      t.round_off = S.r2(t.round_off + total - t.total_amount);
+      t.total_amount = total;
+    }
     await conn.query(
       'UPDATE sales_credit_notes SET sub_total=?, cgst_amount=?, sgst_amount=?, igst_amount=?, gst_total=?, round_off=?, total_amount=?, cost_value=? WHERE id=?',
       [t.sub_total, t.cgst, t.sgst, t.igst, t.gst_total, t.round_off, t.total_amount, S.r2(costTotal), cnId]);
+    if (d.resolution === 'REFUND') {
+      const room = await refundRoom(conn, inv.id, cnId);
+      if (t.total_amount > room.refundable + 0.004) {
+        throw new AppError(`Refund of ${t.total_amount.toFixed(2)} is more than the money received on invoice ${inv.invoice_no} that is not refunded yet (${room.refundable.toFixed(2)}). Use Credit (it is taken off what the customer owes) instead`, 409);
+      }
+    }
     if (d.settle_now && !settledAtOnce) await settleIn(conn, cnId, userId);
     await audit({ userId, action: 'CREATE', table: 'sales_credit_notes', recordId: cnId,
       newValues: { credit_note_no: no, invoice_id: inv.id, resolution: d.resolution, total: t.total_amount, lines: d.lines }, ip }, conn);
@@ -310,6 +352,9 @@ async function cancel(idRaw, body, userId, ip) {
     if (cn.status !== 'POSTED') throw new AppError(`${cn.credit_note_no} is already cancelled`);
     if (cn.resolution === 'REPLACEMENT' && cn.settlement_status === 'COMPLETED') {
       throw new AppError(`The replacement packets of ${cn.credit_note_no} were already sent. A settled replacement cannot be cancelled`, 409);
+    }
+    if (cn.resolution === 'REFUND' && cn.settlement_status === 'COMPLETED') {
+      throw new AppError(`The money of ${cn.credit_note_no} was already refunded. A paid refund cannot be cancelled`, 409);
     }
     const [restock] = await conn.query(
       `SELECT k.fg_stock_id, k.quantity, b.batch_no, CONCAT(p.product_name, ' ', r.packing_size_label) AS label

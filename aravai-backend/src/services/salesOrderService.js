@@ -26,7 +26,7 @@ const HEAD_SELECT = `
          COALESCE((SELECT SUM(rc.amount) FROM customer_receipts rc JOIN sales_invoices i ON i.id = rc.invoice_id
                     WHERE i.order_id = o.id AND i.status = 'POSTED' AND rc.status = 'POSTED'), 0) AS received_amount,
          COALESCE((SELECT SUM(cn.total_amount) FROM sales_credit_notes cn JOIN sales_invoices i ON i.id = cn.invoice_id
-                    WHERE i.order_id = o.id AND cn.status = 'POSTED' AND cn.resolution IN ${S.CN_MONEY_SQL}), 0) AS credited_amount
+                    WHERE i.order_id = o.id AND cn.status = 'POSTED' AND ${S.cnBalanceSql('cn')}), 0) AS credited_amount
     FROM sales_orders o
     JOIN customers c ON c.id = o.customer_id
     JOIN users u ON u.id = o.created_by
@@ -287,6 +287,8 @@ async function close(idRaw, body, userId, ip) {
   return withTransaction(async (conn) => {
     const o = await lockOrder(conn, id);
     if (!S.ORDER_OPEN.includes(o.status)) throw new AppError(`Order ${o.order_no} is ${said(o.status)} and cannot be closed`);
+    await conn.query("UPDATE production_requests SET status = 'CANCELLED', cancel_reason = ?, cancelled_by = ?, cancelled_at = NOW() WHERE order_id = ? AND status = 'ACTIVE' AND batch_id IS NULL",
+      [`Order ${o.order_no} closed`, userId, id]);
     await conn.query("UPDATE sales_orders SET status = 'CLOSED', cancel_reason = ?, cancelled_by = ?, cancelled_at = NOW() WHERE id = ?", [reason, userId, id]);
     await audit({ userId, action: 'CLOSE', table: 'sales_orders', recordId: id, oldValues: { status: o.status }, newValues: { status: 'CLOSED', reason }, ip }, conn);
     return getById(id, conn);

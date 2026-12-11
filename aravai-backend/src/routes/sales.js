@@ -15,6 +15,7 @@ router.get('/summary', authorizeAny(ANY, 'view'), c.summary);
 router.get('/dashboard', authorizeAny(['sales_invoice', 'sales_order', 'profit_report'], 'view'), c.dashboard);
 router.get('/report', authorize('profit_report', 'view'), c.report);
 router.get('/report/stock-flow', authorize('profit_report', 'view'), c.stockFlow);
+router.get('/report/order-dispatch', authorizeAny(['sales_order', 'sales_dispatch', 'profit_report'], 'view'), c.orderDispatch);
 
 // Customer
 router.get('/customers', authorizeAny(['customer', 'customer_receipt'], 'view'), c.customer.list);
@@ -111,4 +112,4 @@ router.post('/dispatches', authorize('sales_dispatch', 'create'), c.dispatch.cre
 router.get('/dispatches/:id', authorize('sales_dispatch', 'view'), c.dispatch.get);
 router.patch('/dispatches/:id/status', authorize('sales_dispatch', 'edit'), c.dispatch.status);
 
-module.exports = router;
+module.exports = router;

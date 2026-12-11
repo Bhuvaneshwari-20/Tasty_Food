@@ -19,7 +19,7 @@ const CONDITIONS = [{ value: 'RESALEABLE', label: 'Resaleable', icon: 'package-v
 const REASON_OPTS = RETURN_REASONS.map((r) => ({ value: r, label: r }));
 const RES_HINT = {
   CREDIT: 'The value is taken off what the customer owes (settled at once).',
-  REFUND: 'Money is paid back to the customer. Settle the return when the refund is paid.',
+  REFUND: 'Money is paid back to the customer (only money already received on this invoice). Settle the return when the refund is paid.',
   REPLACEMENT: 'New packets are sent. Settle the return when they leave - they are taken from stock then. The balance does not change.',
 };
 
@@ -57,7 +57,11 @@ export default function ReturnFormModal({ visible, invoiceId, onDismiss, onSaved
   const sub = r2(priced.reduce((a, p) => a + p.taxable, 0));
   const gst = r2(priced.reduce((a, p) => a + p.gst, 0));
   const exact = r2(sub + gst);
-  const total = Math.round(exact);
+  // the server never lets credit notes exceed the invoice (rupee round-off), so show the same figure
+  const rounded = Math.round(exact);
+  const full = lines.length > 0 && lines.every((l) => num(l.qty) === l.can_return);
+  const cap = f.resolution !== 'REPLACEMENT' && inv?.creditable !== undefined ? Number(inv.creditable) : null;
+  const total = cap === null ? rounded : full && Math.abs(cap - rounded) <= 1 ? cap : Math.min(rounded, cap);
   const intra = inv?.tax_type !== 'INTER';
 
   const save = async () => {
@@ -72,6 +76,9 @@ export default function ReturnFormModal({ visible, invoiceId, onDismiss, onSaved
       else if (q > l.can_return) e[`q${i}`] = `Only ${l.can_return} can be returned`;
     });
     if (inv && !any) e.lines = 'Enter the packets returned for at least one item';
+    else if (inv && f.resolution === 'REFUND' && inv.refundable !== undefined && total > Number(inv.refundable) + 0.004) {
+      e.lines = `A refund cannot be more than the money received on this invoice that is not refunded yet (${money(inv.refundable)}). Use Credit instead.`;
+    }
     if (inv && f.cn_date < inv.invoice_date) e.date = 'Before the invoice date';
     setErrors(e);
     if (Object.keys(e).length) return;
@@ -123,6 +130,7 @@ export default function ReturnFormModal({ visible, invoiceId, onDismiss, onSaved
             <Label>SETTLEMENT</Label>
             <Segmented options={RESOLUTIONS} value={f.resolution} onChange={(v) => setF((p) => ({ ...p, resolution: v }))} />
             <InfoBox tone="ok" text={RES_HINT[f.resolution]} />
+            {f.resolution === 'REFUND' && inv.refundable !== undefined && <InfoBox text={`Received on this invoice and not refunded yet: ${money(inv.refundable)}. Use Credit for anything above that.`} />}
             {f.resolution !== 'CREDIT' && (
               <Pressable onPress={() => setF((p) => ({ ...p, settle_now: !p.settle_now }))} accessibilityRole="checkbox" accessibilityState={{ checked: f.settle_now }}
                 style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>

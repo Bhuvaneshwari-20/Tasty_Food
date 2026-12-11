@@ -14,10 +14,11 @@ import { n, ymdOnly } from '../../stall';
 import { COLORS, fmt, money } from '../../theme';
 
 const r2 = (x) => Math.round(Number(x || 0) * 100) / 100;
-const newLine = () => ({ key: nextKey(), product: null, rate: null, lot: null, qty: '', price: '' });
+const newLine = () => ({ key: nextKey(), product: null, rate: null, qty: '', price: '' });
 
 // Issue finished goods to a stall. Products, pack sizes, batches and stock come from the Finished Goods API
-// (GET /sales/finished-goods). One stall can take many products; the same batch can not be issued beyond its stock.
+// (GET /sales/finished-goods). Stock is shown per pack size (all batches together); the backend takes the packets
+// from the oldest batches first and remembers each batch, so stall returns still go back to the right lot.
 export default function StallIssueModal({ visible, stall, onDismiss, onSaved }) {
   const [fg, setFg] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -45,20 +46,21 @@ export default function StallIssueModal({ visible, stall, onDismiss, onSaved }) 
   const inStock = useMemo(() => fg.map((it) => ({ ...it, lots: (it.lots || []).filter((l) => n(l.available) > 0) })).filter((it) => it.lots.length), [fg]);
   const productOpts = useMemo(() => [...new Set(inStock.map((it) => it.product_name))].sort().map((p) => ({ value: p, label: p })), [inStock]);
   const rateOf = (l) => inStock.find((it) => it.packing_rate_id === l.rate) || null;
-  const lotOf = (l) => (rateOf(l)?.lots || []).find((x) => x.fg_stock_id === l.lot) || null;
-  // stock of a batch after the other lines of this form
+  // total stock of a pack size (all batches) - only lots that can be issued
+  const stockOf = (it) => (it?.lots || []).reduce((a, x) => a + n(x.available), 0);
+  // stock of a pack size after the other lines of this form
   const leftIn = (l, i) => {
-    const lot = lotOf(l);
-    if (!lot) return 0;
-    const taken = lines.reduce((a, o, j) => (j !== i && o.lot === l.lot && o.rate === l.rate ? a + num(o.qty) : a), 0);
-    return n(lot.available) - taken;
+    const it = rateOf(l);
+    if (!it) return 0;
+    const taken = lines.reduce((a, o, j) => (j !== i && o.rate === l.rate ? a + num(o.qty) : a), 0);
+    return stockOf(it) - taken;
   };
 
   const setLine = (i, patch) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
-  const pickProduct = (i, product) => setLine(i, { product, rate: null, lot: null, price: '' });
+  const pickProduct = (i, product) => setLine(i, { product, rate: null, price: '' });
   const pickSize = (i, rate) => {
     const it = inStock.find((x) => x.packing_rate_id === rate);
-    setLine(i, { rate, lot: it && it.lots.length === 1 ? it.lots[0].fg_stock_id : null, price: it && it.mrp ? String(it.mrp) : '' });
+    setLine(i, { rate, price: it && it.mrp ? String(it.mrp) : '' });
   };
 
   const total = r2(lines.reduce((a, l) => a + num(l.qty) * num(l.price), 0));
@@ -71,10 +73,9 @@ export default function StallIssueModal({ visible, stall, onDismiss, onSaved }) 
     lines.forEach((l, i) => {
       if (!l.product) e[`p${i}`] = 'Select the product';
       if (!l.rate) e[`r${i}`] = 'Select the pack size';
-      if (!l.lot) e[`b${i}`] = 'Select the batch';
       const q = num(l.qty);
       if (!q || !Number.isInteger(q) || q <= 0) e[`q${i}`] = 'Enter whole packets';
-      else if (l.lot && q > leftIn(l, i)) e[`q${i}`] = `Only ${fmt(leftIn(l, i))} available`;
+      else if (l.rate && q > leftIn(l, i)) e[`q${i}`] = `Only ${fmt(leftIn(l, i))} available`;
       if (!(num(l.price) > 0)) e[`s${i}`] = 'Enter the selling price';
     });
     setErrors(e);
@@ -83,7 +84,7 @@ export default function StallIssueModal({ visible, stall, onDismiss, onSaved }) 
     try {
       const r = await api.post(`/stalls/${stall.id}/issue`, {
         issue_date: f.issue_date, remarks: f.remarks.trim(),
-        items: lines.map((l) => ({ packing_rate_id: l.rate, batch_id: lotOf(l).batch_id || undefined, fg_stock_id: l.lot, quantity: num(l.qty), selling_price: num(l.price) })),
+        items: lines.map((l) => ({ packing_rate_id: l.rate, quantity: num(l.qty), selling_price: num(l.price) })),   // no batch: oldest stock first
       });
       setSaving(false);
       onSaved && onSaved(r.data.data, { packets, total });
@@ -113,25 +114,24 @@ export default function StallIssueModal({ visible, stall, onDismiss, onSaved }) 
             <Label>PRODUCTS</Label>
             {lines.map((l, i) => {
               const it = rateOf(l);
-              const sizeOpts = inStock.filter((x) => x.product_name === l.product).map((x) => ({ value: x.packing_rate_id, label: `${x.packing_size_label} · ${fmt(x.available)} in stock` }));
-              const lotOpts = (it?.lots || []).map((x) => ({ value: x.fg_stock_id, label: `${x.batch_no} · ${fmt(x.available)} pkt` }));
-              const left = l.lot ? leftIn(l, i) : null;
+              const sizeOpts = inStock.filter((x) => x.product_name === l.product).map((x) => ({ value: x.packing_rate_id, label: `${x.packing_size_label} · ${fmt(stockOf(x))} in stock` }));
+              const left = l.rate ? leftIn(l, i) : null;
               return (
                 <LineCard key={l.key} index={i} title={l.product ? `${l.product}${it ? ` · ${it.packing_size_label}` : ''}` : 'Select a product'}
-                  subtitle={left !== null ? `Available in this batch: ${fmt(left)} packets` : undefined}
+                  subtitle={left !== null ? `Available: ${fmt(left)} packets` : undefined}
                   onRemove={lines.length > 1 ? () => setLines((ls) => ls.filter((_, j) => j !== i)) : undefined}>
                   <FormRow>
                     <SelectField label="Product *" value={l.product} options={productOpts} onChange={(v) => pickProduct(i, v)} error={errors[`p${i}`]} />
                     <SelectField label="Packing size *" value={l.rate} options={sizeOpts} onChange={(v) => pickSize(i, v)} error={errors[`r${i}`]} disabled={!l.product} />
                   </FormRow>
                   <FormRow>
-                    <SelectField label="Batch number *" value={l.lot} options={lotOpts} onChange={(v) => setLine(i, { lot: v })} error={errors[`b${i}`]} disabled={!l.rate} />
                     <FormField label="Issue quantity *" digits value={l.qty} onChangeText={(v) => setLine(i, { qty: v })} error={errors[`q${i}`]} hint={left !== null ? `Up to ${fmt(left)}` : undefined} />
-                  </FormRow>
-                  <FormRow>
                     <FormField label="Selling price per packet (₹) *" numeric value={l.price} onChangeText={(v) => setLine(i, { price: v })} error={errors[`s${i}`]}
                       hint={it?.mrp ? `MRP ${money(it.mrp)}` : undefined} />
+                  </FormRow>
+                  <FormRow>
                     <FormField label="Line value (₹)" value={num(l.qty) && num(l.price) ? String(r2(num(l.qty) * num(l.price))) : ''} onChangeText={() => {}} disabled hint="Quantity × price" />
+                    <View style={{ flex: 1 }} />
                   </FormRow>
                 </LineCard>
               );

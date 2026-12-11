@@ -83,7 +83,6 @@ export default function StallDetailScreen({ route, navigation }) {
     { key: 'quantity', label: 'Packets', flex: 0.7, align: 'right', bold: true, render: (r) => fmt(r.quantity) },
     { key: 'selling_price', label: 'Price / pkt', flex: 0.9, align: 'right', render: (r) => money(r.selling_price) },
     { key: 'value', label: 'Value', flex: 1, align: 'right', render: (r) => money(r.amount ?? n(r.quantity) * n(r.selling_price)) },
-    { key: 'by', label: 'By', flex: 1, render: (r) => r.created_by_name || r.issued_by_name },
   ];
   const salesCols = [
     { key: 'sale_date', label: 'Date', flex: 0.9, render: (r) => ymdOnly(r.sale_date) },
@@ -91,21 +90,18 @@ export default function StallDetailScreen({ route, navigation }) {
     { key: 'quantity', label: 'Packets sold', flex: 0.8, align: 'right', bold: true, render: (r) => fmt(r.quantity) },
     { key: 'selling_price', label: 'Price / pkt', flex: 0.9, align: 'right', render: (r) => money(r.selling_price) },
     { key: 'amount', label: 'Amount', flex: 1, align: 'right', bold: true, render: (r) => money(r.amount ?? n(r.quantity) * n(r.selling_price)) },
-    { key: 'by', label: 'By', flex: 1, render: (r) => r.created_by_name },
   ];
   const payCols = [
     { key: 'payment_date', label: 'Date', flex: 0.9, render: (r) => ymdOnly(r.payment_date) },
     { key: 'payment_mode', label: 'Mode', flex: 1, bold: true, render: (r) => <View><Text style={s.item}>{String(r.payment_mode || '').replace('_', ' ')}</Text>{!!(r.reference_no || r.remarks) && <Text style={s.sub}>{[r.reference_no, r.remarks].filter(Boolean).join(' · ')}</Text>}</View> },
     { key: 'amount', label: 'Amount', flex: 1, align: 'right', bold: true, render: (r) => money(r.amount) },
     { key: 'received_by', label: 'Received by', flex: 1, render: (r) => r.received_by },
-    { key: 'by', label: 'Entered by', flex: 1, render: (r) => r.created_by_name },
   ];
   const returnCols = [
     { key: 'return_date', label: 'Date', flex: 0.9, render: (r) => ymdOnly(r.return_date) },
     { key: 'p', label: 'Product', flex: 1.8, render: (r) => <View><Text style={s.item}>{prod(r)}</Text>{!!r.batch_no && <Text style={s.sub}>{`Batch ${r.batch_no}`}</Text>}</View> },
     { key: 'quantity', label: 'Packets returned', flex: 0.9, align: 'right', bold: true, render: (r) => fmt(r.quantity) },
     { key: 'remarks', label: 'Remarks', flex: 1.4, render: (r) => r.remarks },
-    { key: 'by', label: 'By', flex: 1, render: (r) => r.created_by_name },
   ];
 
   return (
@@ -152,8 +148,8 @@ export default function StallDetailScreen({ route, navigation }) {
           { label: 'Contact number', value: d.contact_number },
           { label: 'Status', value: st.label },
           { label: 'Remarks', value: d.remarks },
-          { label: 'Created by', value: d.created_by_name ? `${d.created_by_name} · ${when(d.created_at)}` : null },
-          { label: 'Closed', value: !active && d.closed_at ? `${d.closed_by_name || ''} · ${when(d.closed_at)}${d.close_remarks ? ` · ${d.close_remarks}` : ''}` : null },
+          { label: 'Created on', value: d.created_at ? when(d.created_at) : null },
+          { label: 'Closed', value: !active && d.closed_at ? `${when(d.closed_at)}${d.close_remarks ? ` · ${d.close_remarks}` : ''}` : null },
         ]} />
       </ScrollView>
 

@@ -24,7 +24,7 @@ export const MENU = [
   M('machine', 'Machines', 'MachineList'),
   M('packing', 'Packing', 'PackingList'),
   M('bundling', 'Bundling', 'BundlingList'),
-  M('job_work', 'Packing & Job Work', 'JobWorkHub'),   // one screen with tabs: Seal Printing | Send to Vendor | Receive Goods
+  M('job_work', 'Packing & Job Work', 'JobWorkHub'),   // one screen: Seal & Job Work | Semiya | Asafoetida (each with its own tabs)
 
       M('finished_goods', 'Finished Goods', 'FinishedGoods'),
   M('lab_config', 'Lab Test Configuration', 'LabConfigList'),
@@ -63,7 +63,7 @@ export const GROUPS = [
   { title: 'Masters', icon: 'database-outline', color: '#A8670A',modules: ['material', 'recipe', 'product', 'vendor', 'machine', 'lab_config'] },
   { title: 'Purchase', icon: 'cart-outline', color: '#2459C9', modules: ['indent', 'quotation', 'purchase_order', 'grn', 'vendor_payment', 'purchase_report'] },
     { title: 'Production', icon: 'factory', color: '#B8261A', modules: ['prebatch', 'batching', 'filtering', 'roasting', 'grinding', 'blending', 'lab_test', 'packing', 'bundling', 'finished_goods'] },
-   { title: 'Packing & Job Work', icon: 'package-variant-closed', color: '#0E7490', modules: ['pack_material', 'seal_print', 'jw_issue', 'jw_receipt', 'jw_tracking'] },
+   { title: 'Packing & Job Work', icon: 'package-variant-closed', color: '#0E7490', modules: ['job_work'] },
   { title: 'Sales', icon: 'storefront-outline', color: '#0F7B63', modules: ['sales_dashboard', 'customer', 'sales_order', 'production_request', 'sales_invoice', 'sales_dispatch', 'sales_return', 'customer_receipt'] },
     { title: 'Stall', icon: 'store-outline', color: '#C2410C', modules: ['stall_dashboard', 'stall', 'stall_returns', 'stall_reports'] },
 

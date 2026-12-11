@@ -12,7 +12,8 @@ import Badge from '../../components/Badge';
 import StockBar from '../../components/StockBar';
 import FilterChips from '../../components/FilterChips';
 import useLayout from '../../hooks/useLayout';
-import { COLORS, RADIUS, SHADOW, fmt, categoryStyle, FONT as THEME_FONT } from '../../theme';
+import { costOf, txnRate, txnValue } from '../../purchase';
+import { COLORS, RADIUS, SHADOW, fmt, money, categoryStyle, FONT as THEME_FONT } from '../../theme';
 /* ------------------------------------------------------------------ helpers */
 const FONT = THEME_FONT.body;
 const CAT_ICON = (name = '') => { const n = name.toLowerCase(); return n.includes('spice') ? 'chili-mild' : n.includes('pack') ? 'package-variant' : n.includes('consum') ? 'hand-back-left-outline' : 'shaker-outline'; };
@@ -177,6 +178,7 @@ export function MaterialTrace({ id, embedded }) {
   const low = m.current_stock <= m.minimum_stock;
   const stockColor = low ? COLORS.danger : COLORS.green;
   const flow = stockFlow(m, t);
+  const cost = costOf(m); // latest rate / average cost / value: the backend's numbers
   const outOther = r3(flow.returned + flow.fixOut);
   const flowTotal = r3(flow.current + flow.issued + outOther);
   const segs = [
@@ -253,6 +255,9 @@ export function MaterialTrace({ id, embedded }) {
               <View style={{ alignItems: 'flex-start' }}>
                 {!!note && <Text style={s.td} numberOfLines={2}>{note}</Text>}
                 {!note && <Text style={s.tdMuted}>-</Text>}
+                {mv.dir === 'in' && txnRate(x) !== null && (
+                  <Text style={s.tdMuted}>{`Rate ${money(txnRate(x))}/${String(unit || '').toLowerCase()}${txnValue(x) !== null ? ` · Value ${money(txnValue(x))}` : ''}`}</Text>
+                )}
               </View>
             );
             if (wide) {
@@ -320,9 +325,11 @@ export function MaterialTrace({ id, embedded }) {
           <Kpi icon="arrow-down-bold-circle-outline" accent={COLORS.info} label="Total received" value={fmt(flow.received)} unit={unit}
             sub={flow.fixIn > 0 ? `From vendors · plus ${fmt(flow.fixIn)} ${unit} added by corrections` : 'Material receipts from vendors'} />
           <Kpi icon="arrow-up-bold-circle-outline" accent={COLORS.danger} label="Total issued" value={fmt(flow.issued)} unit={unit} sub="Production, samples, wastage" />
-           </View>
-
-        
+          {(cost.latest !== null || cost.avg !== null || cost.value !== null) && (
+            <Kpi icon="currency-inr" accent={COLORS.accentDeep} label="Average cost" value={cost.avg === null ? '-' : money(cost.avg)} unit={cost.avg === null ? '' : `/ ${String(unit || '').toLowerCase()}`}
+              sub={`Latest rate ${cost.latest === null ? '-' : money(cost.latest)} · Purchase value ${cost.value === null ? '-' : money(cost.value)}`} />
+          )}
+        </View>
 
         {/* stock movement */}
         <View style={[s.card, { padding: 0, overflow: 'hidden' }]}>

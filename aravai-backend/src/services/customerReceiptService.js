@@ -110,6 +110,14 @@ async function cancel(idRaw, body, userId, ip) {
     const [[r]] = await conn.query('SELECT * FROM customer_receipts WHERE id = ? FOR UPDATE', [id]);
     if (!r) throw new AppError('Receipt not found', 404);
     if (r.status !== 'POSTED') throw new AppError(`Receipt ${r.receipt_no} is already cancelled`);
+    if (r.invoice_id) {
+      await conn.query('SELECT id FROM sales_invoices WHERE id = ? FOR UPDATE', [r.invoice_id]); // a refund return locks the same row
+      const [[rec]] = await conn.query("SELECT COALESCE(SUM(amount), 0) AS n FROM customer_receipts WHERE invoice_id = ? AND status = 'POSTED'", [r.invoice_id]);
+      const [[rf]] = await conn.query("SELECT COALESCE(SUM(total_amount), 0) AS n FROM sales_credit_notes WHERE invoice_id = ? AND status = 'POSTED' AND resolution = 'REFUND'", [r.invoice_id]);
+      if (S.r2(Number(rec.n) - Number(r.amount)) < S.r2(rf.n) - 0.004) {
+        throw new AppError(`Refund credit notes of ${S.r2(rf.n).toFixed(2)} are posted against this invoice and depend on this receipt. Cancel those sales returns first`, 409);
+      }
+    }
     await conn.query("UPDATE customer_receipts SET status = 'CANCELLED', cancel_reason = ?, cancelled_by = ?, cancelled_at = NOW() WHERE id = ?", [reason, userId, id]);
     await audit({ userId, action: 'CANCEL', table: 'customer_receipts', recordId: id, oldValues: { status: 'POSTED' }, newValues: { status: 'CANCELLED', reason }, ip }, conn);
     return getById(id, conn);

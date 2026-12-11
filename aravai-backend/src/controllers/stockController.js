@@ -7,4 +7,5 @@ exports.updateReceipt = wrap((req) => svc.updateReceipt(req.params.id, req.body,
 exports.issue = wrap((req) => svc.issue(req.body, req.user.id, req.ip), 201);
 exports.adjustment = wrap((req) => svc.adjustment(req.body, req.user.id, req.ip), 201);
 exports.card = wrap((req) => svc.card(req.params.materialId, req.query));
-exports.lowStock = wrap(() => svc.lowStock());
+exports.purchaseHistory = wrap((req) => svc.purchaseHistory(req.query));
+exports.lowStock = wrap(() => svc.lowStock());

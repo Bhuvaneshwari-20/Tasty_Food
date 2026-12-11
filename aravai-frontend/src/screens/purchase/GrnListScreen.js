@@ -36,7 +36,7 @@ function GrnViewModal({ visible, id, onDismiss, onCancel, onOpenPo, onQc }) {
   }, [visible, id]);
   const st = g ? statusOf('posted', g.status) : null;
   return (
-    <ModalShell visible={visible} onDismiss={onDismiss} icon="truck-check-outline" maxWidth={760}
+    <ModalShell visible={visible} onDismiss={onDismiss} icon="truck-check-outline" maxWidth={960}
       title={g ? `${g.grn_no} · ${g.vendor_name}` : 'GRN'} subtitle={g ? `PO ${g.po_number} · ${typeLabel(g.indent_type)}` : ''}
       footer={g ? (
         <View style={{ flexDirection: 'row' }}>
@@ -61,7 +61,9 @@ function GrnViewModal({ visible, id, onDismiss, onCancel, onOpenPo, onQc }) {
               { key: 'received_qty', label: 'Received', flex: 1, width: 85, align: 'right', render: (l) => qtyText(l.received_qty) },
               { key: 'accepted_qty', label: 'Accepted', flex: 1, width: 85, align: 'right', render: (l) => qtyText(l.accepted_qty), color: () => COLORS.ok },
               { key: 'rejected_qty', label: 'Rejected', flex: 1, width: 85, align: 'right', render: (l) => qtyText(l.rejected_qty), color: (l) => (l.rejected_qty > 0 ? COLORS.danger : COLORS.text) },
-              { key: 'stocked', label: 'Stock', flex: 0.9, width: 80, render: (l) => (l.stocked ? 'Added' : '-') },
+              { key: 'rate', label: 'PO rate', flex: 1, width: 90, align: 'right', render: (l) => money(l.rate) },
+              { key: 'unit_cost', label: 'GRN unit cost', flex: 1.1, width: 100, align: 'right', render: (l) => money(l.unit_cost) },
+              { key: 'stocked', label: 'Stock inward', flex: 1.3, width: 120, render: (l) => (l.stocked ? `Added @ ${money(l.unit_cost)}` : '-') },
               { key: 'raw_qc_status', label: 'Lab / final QC', flex: 1.6, width: 150, render: (l) => (!l.lab_test_id ? '-' : (
                 <View>
                   <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.textSoft }}>{l.lab_test_no || `Test ${l.lab_test_id}`}</Text>
@@ -70,7 +72,7 @@ function GrnViewModal({ visible, id, onDismiss, onCancel, onOpenPo, onQc }) {
                 </View>
               )) },
 
-              { key: 'line_value', label: 'Value', flex: 1.1, width: 100, align: 'right', bold: true, render: (l) => money(l.line_value) },
+              { key: 'line_value', label: 'Purchase value', flex: 1.2, width: 100, align: 'right', bold: true, render: (l) => money(l.line_value) },
             ]} />
             <TotalsBox rows={[{ label: 'GRN value (accepted goods)', value: g.grn_value, grand: true }]} />
             {[['Remarks', g.remarks], ['Received by', g.created_by_name], ['Cancelled', g.cancelled_by_name && `${g.cancelled_by_name}: ${g.cancel_reason}`]]

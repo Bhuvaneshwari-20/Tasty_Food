@@ -555,7 +555,7 @@ async function cancel(idRaw, body, user, ip) {
       await conn.query('UPDATE stall_stock_picks SET returned_qty = issued_qty WHERE id = ?', [k.id]);
     }
     await fg.returnFromStall(conn, [...perLot].map(([fg_stock_id, quantity]) => ({ fg_stock_id, quantity })),
-      { txnDate: new Date().toISOString().slice(0, 10), stallId: s.id, stallNo: s.stall_no, userId: user.id, remarks: `Stall cancelled: ${reason}` });
+      { txnDate: v.date(null), stallId: s.id, stallNo: s.stall_no, userId: user.id, remarks: `Stall cancelled: ${reason}` });
     await conn.query("UPDATE stall_items SET status = 'CANCELLED' WHERE stall_id = ?", [s.id]);
     await conn.query("UPDATE stalls SET status = 'CANCELLED', cancelled_by = ?, cancelled_at = NOW(), cancel_reason = ?, updated_by = ? WHERE id = ?", [user.id, reason, user.id, s.id]);
     const restored = [...perLot.values()].reduce((a, b) => a + b, 0);

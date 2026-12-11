@@ -17,7 +17,7 @@ const BALANCE_SELECT = `
   COALESCE((SELECT SUM(i.sub_total) FROM sales_invoices i WHERE i.customer_id = c.id AND i.status = 'POSTED'), 0) AS gross_sales,
   COALESCE((SELECT SUM(r.amount) FROM customer_receipts r WHERE r.customer_id = c.id AND r.status = 'POSTED'), 0) AS received,
   COALESCE((SELECT SUM(r.amount) FROM customer_receipts r WHERE r.customer_id = c.id AND r.status = 'POSTED' AND r.invoice_id IS NULL), 0) AS received_on_opening,
-  COALESCE((SELECT SUM(cn.total_amount) FROM sales_credit_notes cn WHERE cn.customer_id = c.id AND cn.status = 'POSTED' AND cn.resolution IN ${S.CN_MONEY_SQL}), 0) AS credited,
+  COALESCE((SELECT SUM(cn.total_amount) FROM sales_credit_notes cn WHERE cn.customer_id = c.id AND cn.status = 'POSTED' AND ${S.cnBalanceSql('cn')}), 0) AS credited,
   COALESCE((SELECT SUM(cn.sub_total) FROM sales_credit_notes cn WHERE cn.customer_id = c.id AND cn.status = 'POSTED' AND cn.resolution IN ${S.CN_MONEY_SQL}), 0) AS credited_taxable`;
 
 const shape = (c) => {

@@ -1,62 +1,104 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { View, ScrollView, Pressable, RefreshControl, StyleSheet } from 'react-native';
+import { View, StyleSheet } from 'react-native';
 import { Text } from 'react-native-paper';
+import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import api, { errMsg } from '../../api';
 import useLayout from '../../hooks/useLayout';
 import PageToolbar from '../../components/PageToolbar';
-import StatCard from '../../components/StatCard';
 import FilterChips from '../../components/FilterChips';
 import FormRow from '../../components/FormRow';
 import DateField from '../../components/DateField';
-import LoadingView from '../../components/LoadingView';
-import EmptyView from '../../components/EmptyView';
-import FadeIn from '../../components/FadeIn';
+import DataTable, { CellMain } from '../../components/ui/DataTable';
 import { REPORT_PRESETS, rangeFor, n } from '../../stall';
 import { COLORS, SHADOW, fmt, money } from '../../theme';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const dayLabel = (d) => { const x = String(d || '').slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(x) ? `${Number(x.slice(8))} ${MONTHS[Number(x.slice(5, 7)) - 1]} ${x.slice(0, 4)}` : String(d || ''); };
 const monthLabel = (m) => { const x = String(m || '').slice(0, 7); return /^\d{4}-\d{2}$/.test(x) ? `${MONTHS[Number(x.slice(5, 7)) - 1]} ${x.slice(0, 4)}` : String(m || ''); };
+const pct = (a, b) => (n(b) > 0 ? Math.round((n(a) / n(b)) * 100) : 0);
 
 const TABS = [
-  { value: 'daily', label: 'Daily', icon: 'calendar-today' },
-  { value: 'monthly', label: 'Monthly', icon: 'calendar-month-outline' },
-  { value: 'products', label: 'Product-wise', icon: 'tag-multiple-outline' },
-  { value: 'stalls', label: 'Stall-wise', icon: 'storefront-outline' },
-];
-const SERIES = [
-  { key: 'issued', label: 'Issued', color: COLORS.info },
-  { key: 'sold', label: 'Sold', color: COLORS.green },
-  { key: 'returned', label: 'Stall Return', color: COLORS.accent },
+  { value: 'daily', label: 'Daily' },
+  { value: 'monthly', label: 'Monthly' },
+  { value: 'products', label: 'Product-wise' },
+  { value: 'stalls', label: 'Stall-wise' },
 ];
 
-// one group of rows: title ........ sales amount, then three bars (issued / sold / returned) on the same scale
-function CompareRow({ title, sub, row, max, amount, onPress }) {
+/* ---------- top: "where did the packets go?" ---------- */
+function PacketsCard({ t }) {
+  const parts = [
+    { label: 'Sold', value: t.sold, color: COLORS.green, icon: 'cart-arrow-up' },
+    { label: 'Returned', value: t.returned, color: COLORS.accent, icon: 'keyboard-return' },
+    { label: 'Still at stalls', value: t.left, color: COLORS.info, icon: 'storefront-outline' },
+  ];
+  const base = Math.max(t.issued, t.sold + t.returned + t.left, 1);
   return (
-    <Pressable onPress={onPress} disabled={!onPress} accessibilityRole={onPress ? 'button' : undefined}
-      style={({ hovered }) => [s.row, hovered && onPress && { backgroundColor: COLORS.surface2 }]}>
-      <View style={s.rowHead}>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={s.rowT} numberOfLines={1}>{title}</Text>
-          {!!sub && <Text style={s.rowS} numberOfLines={1}>{sub}</Text>}
-        </View>
-        <Text style={s.rowV}>{money(amount)}</Text>
+    <View style={[s.card, SHADOW.sm]}>
+      <Text style={s.cardK}>PACKETS</Text>
+      <View style={s.bigLine}>
+        <Text style={s.big}>{fmt(t.issued)}</Text>
+        <Text style={s.bigSub}>packets issued to stalls</Text>
       </View>
-      {SERIES.map((x) => (
-        <View key={x.key} style={s.barLine} accessibilityLabel={`${x.label} ${fmt(row[x.key])} packets`}>
-          <Text style={s.barL}>{x.label}</Text>
-          <View style={s.track}><View style={[s.fill, { backgroundColor: x.color, width: `${n(row[x.key]) > 0 ? Math.max(2, (n(row[x.key]) / max) * 100) : 0}%` }]} /></View>
-          <Text style={s.barV}>{fmt(row[x.key])}</Text>
-        </View>
-      ))}
-    </Pressable>
+      <View style={s.split}>
+        {parts.map((p) => (p.value > 0 ? <View key={p.label} style={{ width: `${(p.value / base) * 100}%`, backgroundColor: p.color }} /> : null))}
+      </View>
+      <View style={s.parts}>
+        {parts.map((p) => (
+          <View key={p.label} style={s.part}>
+            <View style={[s.partIcon, { backgroundColor: `${p.color}18` }]}><MCI name={p.icon} size={16} color={p.color} /></View>
+            <View>
+              <Text style={s.partV}>{fmt(p.value)} <Text style={s.partP}>{`${pct(p.value, t.issued)}%`}</Text></Text>
+              <Text style={s.partL}>{p.label}</Text>
+            </View>
+          </View>
+        ))}
+      </View>
+    </View>
   );
 }
 
-// Daily / monthly / product-wise / stall-wise reports with issued vs sold vs returned comparisons.
+/* ---------- top: money ---------- */
+function MoneyCard({ sales, paid, balance }) {
+  const got = pct(paid, sales);
+  return (
+    <View style={[s.card, SHADOW.sm]}>
+      <Text style={s.cardK}>MONEY</Text>
+      <View style={s.bigLine}>
+        <Text style={s.big}>{money(sales)}</Text>
+        <Text style={s.bigSub}>sales at stalls</Text>
+      </View>
+      <View style={s.split}><View style={{ width: `${Math.min(100, got)}%`, backgroundColor: COLORS.ok }} /></View>
+      <View style={s.parts}>
+        <View style={s.part}>
+          <View style={[s.partIcon, { backgroundColor: COLORS.okBg }]}><MCI name="cash-check" size={16} color={COLORS.ok} /></View>
+          <View><Text style={s.partV}>{money(paid)} <Text style={s.partP}>{`${got}%`}</Text></Text><Text style={s.partL}>Received</Text></View>
+        </View>
+        <View style={s.part}>
+          <View style={[s.partIcon, { backgroundColor: balance > 0 ? COLORS.dangerBg : COLORS.okBg }]}><MCI name="cash-clock" size={16} color={balance > 0 ? COLORS.danger : COLORS.ok} /></View>
+          <View><Text style={[s.partV, balance > 0 && { color: COLORS.danger }]}>{money(balance)}</Text><Text style={s.partL}>Balance to collect</Text></View>
+        </View>
+      </View>
+    </View>
+  );
+}
+
+/* ---------- table cell: sold % with a small bar ---------- */
+function SoldPct({ sold, issued }) {
+  if (!n(issued)) return <Text style={s.dim}>—</Text>;
+  const p = pct(sold, issued);
+  const color = p >= 75 ? COLORS.ok : p >= 40 ? COLORS.accentDeep : COLORS.danger;
+  return (
+    <View style={{ alignItems: 'flex-end' }}>
+      <Text style={[s.pctT, { color }]}>{`${p}%`}</Text>
+      <View style={s.mini}><View style={{ width: `${Math.min(100, p)}%`, height: 4, backgroundColor: color, borderRadius: 2 }} /></View>
+    </View>
+  );
+}
+
+// Stall reports: two summary cards (packets, money) and one table for the chosen view (day / month / product / stall).
 export default function StallReportsScreen({ navigation }) {
-  const { isWide, isPhone, contentWidth, width } = useLayout();
+  const { isWide, contentWidth, width } = useLayout();
   const [tab, setTab] = useState('daily');
   const [preset, setPreset] = useState('month');
   const [custom, setCustom] = useState({ from: '', to: '' });
@@ -72,89 +114,90 @@ export default function StallReportsScreen({ navigation }) {
   }, [range.from, range.to]);
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
-  // backend: daily[], monthly[], product_wise_sales[], stall_wise_sales[]
+  const perItem = tab === 'products' || tab === 'stalls';   // "still at stall" only makes sense per product / stall
   const rows = useMemo(() => {
     if (!d) return [];
-    if (tab === 'products') return (d.product_wise_sales || []).map((r) => ({ ...r, sales_amount: n(r.sales_amount ?? r.amount) }));
-    if (tab === 'stalls') return (d.stall_wise_sales || []).map((r) => ({ ...r, name: r.stall_name, sales_amount: n(r.amount) }));
-    return d[tab] || [];
-  }, [d, tab]);
-  const max = Math.max(1, ...rows.flatMap((r) => SERIES.map((x) => n(r[x.key]))));
+    const left = (r) => (perItem ? Math.max(0, n(r.issued) - n(r.sold) - n(r.returned)) : 0);
+    const src = tab === 'products' ? d.product_wise_sales : tab === 'stalls' ? d.stall_wise_sales : d[tab];
+    return (src || []).map((r, i) => ({ ...r, _k: `${tab}-${r.date || r.month || r.packing_rate_id || r.id || i}`, sales: n(r.sales_amount ?? r.amount), left: left(r) }));
+  }, [d, tab, perItem]);
+
   const T = d?.totals || {};
-  const total = (k) => n({ issued: T.total_issued_packets, sold: T.total_sold_packets, returned: T.total_returned_packets, sales_amount: T.total_sales_amount }[k]);
-  const room = isWide ? contentWidth : width;
-  const tileW = room >= 900 ? '25%' : '50%';
-  const kpis = [
-    ['package-variant-closed', COLORS.info, fmt(total('issued')), 'Issued Packets'],
-    ['cart-arrow-up', COLORS.green, fmt(total('sold')), 'Sold Packets'],
-    ['keyboard-return', COLORS.accentDeep, fmt(total('returned')), 'Stall Return Packets'],
-    ['cash-multiple', COLORS.green, money(total('sales_amount')), 'Sales Amount'],
+  const t = { issued: n(T.total_issued_packets), sold: n(T.total_sold_packets), returned: n(T.total_returned_packets) };
+  t.left = Math.max(0, t.issued - t.sold - t.returned);
+  const sales = n(T.total_sales_amount);
+  const paid = n(T.total_paid_amount);
+  const balance = n(T.total_balance_amount);
+
+  const name = {
+    daily: { title: 'Date', render: (r) => <CellMain title={dayLabel(r.date)} icon="calendar-today" />, sort: (r) => String(r.date) },
+    monthly: { title: 'Month', render: (r) => <CellMain title={monthLabel(r.month)} icon="calendar-month-outline" />, sort: (r) => String(r.month) },
+    products: { title: 'Product · Pack', render: (r) => <CellMain title={r.product_name} sub={r.packing_size_label} letter={String(r.product_name || '?').trim().charAt(0).toUpperCase()} />, sort: (r) => r.product_name },
+    stalls: { title: 'Stall', render: (r) => <CellMain title={r.stall_name || r.stall_no} sub={[r.stall_no, r.stall_date && dayLabel(r.stall_date)].filter(Boolean).join(' · ')} icon="storefront-outline" />, sort: (r) => String(r.stall_date || '') },
+  }[tab];
+  const num = (key, title, color, extra = {}) => ({ key, title, flex: 0.8, align: 'right', mono: true, render: (r) => fmt(r[key]), sort: (r) => n(r[key]), color: color ? () => color : undefined, ...extra });
+  const columns = [
+    { key: 'name', flex: 2, ...name },
+    num('issued', 'Issued', null, { strong: true }),
+    num('sold', 'Sold', COLORS.green),
+    num('returned', 'Returned', COLORS.accentDeep),
+    ...(perItem ? [num('left', 'At stall', COLORS.info)] : []),
+    { key: 'pct', title: 'Sold %', flex: 0.8, align: 'right', render: (r) => <SoldPct sold={r.sold} issued={r.issued} />, sort: (r) => pct(r.sold, r.issued) },
+    { key: 'sales', title: 'Sales', flex: 1, align: 'right', strong: true, mono: true, render: (r) => money(r.sales), sort: (r) => r.sales },
+    ...(tab === 'stalls' ? [{ key: 'balance', title: 'Balance', flex: 1, align: 'right', mono: true, render: (r) => money(r.balance), sort: (r) => n(r.balance), color: (r) => (n(r.balance) > 0 ? COLORS.danger : COLORS.ok) }] : []),
   ];
 
-  const titleOf = (r) => (tab === 'daily' ? dayLabel(r.date) : tab === 'monthly' ? monthLabel(r.month) : tab === 'products' ? `${r.product_name}${r.packing_size_label ? ` · ${r.packing_size_label}` : ''}` : `${r.stall_no}${r.name ? ` · ${r.name}` : ''}`);
-  const subOf = (r) => (tab === 'stalls' ? [r.stall_date && String(r.stall_date).slice(0, 10), r.location].filter(Boolean).join(' · ')
-    : n(r.issued) ? `${Math.round((n(r.sold) / n(r.issued)) * 100)}% of issued packets sold` : '');
-  const keyOf = (r, i) => String(r.date || r.month || r.packing_rate_id || r.product_id || r.id || r.product_name || i) + (tab === 'products' ? `-${r.packing_size_label || ''}` : '');
-
-  let body;
-  if (error && !d) body = <EmptyView error={error} onRetry={load} />;
-  else if (!d) body = <LoadingView />;
-  else {
-    body = (
-      <ScrollView contentContainerStyle={{ paddingHorizontal: isPhone ? 14 : 28, paddingTop: 10, paddingBottom: 48 }}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={load} colors={[COLORS.primary]} />}>
-        <View style={s.tiles}>
-          {kpis.map(([icon, color, value, label]) => (
-            <View key={label} style={{ width: tileW, padding: 6 }}><StatCard compact={isPhone} icon={icon} color={color} value={value} label={label} /></View>
-          ))}
-        </View>
-        <FadeIn from={10} style={[s.card, SHADOW.sm]}>
-          <View style={s.legend}>
-            {SERIES.map((x) => <View key={x.key} style={s.legendItem}><View style={[s.dot, { backgroundColor: x.color }]} /><Text style={s.legendT}>{x.label}</Text></View>)}
-            <Text style={[s.legendT, { marginLeft: 'auto' }]}>{`${rows.length} ${rows.length === 1 ? 'entry' : 'entries'}`}</Text>
-          </View>
-          {!rows.length && <EmptyView icon="chart-box-outline" title="No stall data" message="Nothing was issued, sold or returned in this period. Try a wider date range." />}
-          {rows.map((r, i) => (
-            <CompareRow key={keyOf(r, i)} title={titleOf(r)} sub={subOf(r)} row={r} max={max} amount={n(r.sales_amount)}
-              onPress={tab === 'stalls' && r.id ? () => navigation.navigate('StallDetail', { id: r.id }) : undefined} />
-          ))}
-        </FadeIn>
-      </ScrollView>
-    );
-  }
+  const room = isWide ? contentWidth : width;
+  const header = d ? (
+    <View style={[s.top, room >= 900 && { flexDirection: 'row' }]}>
+      <View style={room >= 900 ? { flex: 1.2, marginRight: 12 } : { marginBottom: 12 }}><PacketsCard t={t} /></View>
+      <View style={room >= 900 ? { flex: 1 } : { marginBottom: 4 }}><MoneyCard sales={sales} paid={paid} balance={balance} /></View>
+    </View>
+  ) : null;
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
-      <PageToolbar icon="chart-box-outline" title="Stall Reports" desc="Issued vs sold vs returned packets by day, month, product and stall">
-        <FilterChips value={tab} onChange={setTab} style={{ marginTop: 12 }} options={TABS.map(({ value, label }) => ({ value, label }))} />
-        <FilterChips value={preset} onChange={setPreset} options={REPORT_PRESETS} />
+      <PageToolbar icon="chart-box-outline" title="Stall Reports" desc="Packets sent to stalls, what was sold or came back, and the money">
+        <FilterChips value={preset} onChange={setPreset} style={{ marginTop: 12 }} options={REPORT_PRESETS} />
         {preset === 'custom' && (
           <FormRow>
             <DateField label="From" value={custom.from} onChangeText={(v) => setCustom((p) => ({ ...p, from: v }))} />
             <DateField label="To" value={custom.to} onChangeText={(v) => setCustom((p) => ({ ...p, to: v }))} min={custom.from || undefined} />
           </FormRow>
         )}
+        <FilterChips value={tab} onChange={setTab} options={TABS} />
       </PageToolbar>
-      {body}
+      <DataTable columns={columns} data={rows} keyExtractor={(r) => r._k} header={header}
+        loading={!d && !error} error={error} onRetry={load} refreshing={loading} onRefresh={load}
+        noun={tab === 'daily' ? 'day' : tab === 'monthly' ? 'month' : tab === 'products' ? 'pack size' : 'stall'}
+        emptyIcon="chart-box-outline" emptyTitle="No stall data" emptyMessage="Nothing was issued, sold or returned in this period. Try a wider date range."
+        onRowPress={tab === 'stalls' ? (r) => r.id && navigation.navigate('StallDetail', { id: r.id }) : undefined}
+        card={(r) => ({
+          ...(tab === 'products' ? { letter: String(r.product_name || '?').trim().charAt(0).toUpperCase() } : { icon: tab === 'stalls' ? 'storefront-outline' : 'calendar-today' }),
+          title: tab === 'daily' ? dayLabel(r.date) : tab === 'monthly' ? monthLabel(r.month) : tab === 'products' ? `${r.product_name} · ${r.packing_size_label || ''}` : (r.stall_name || r.stall_no),
+          subtitle: n(r.issued) ? `${pct(r.sold, r.issued)}% sold` : undefined,
+          right: money(r.sales), rightSub: tab === 'stalls' && n(r.balance) > 0 ? `Balance ${money(r.balance)}` : undefined,
+          meta: [{ icon: 'package-variant-closed', text: `Issued ${fmt(r.issued)}  ·  Sold ${fmt(r.sold)}  ·  Returned ${fmt(r.returned)}${perItem ? `  ·  At stall ${fmt(r.left)}` : ''}` }],
+        })} />
     </View>
   );
 }
 
 const s = StyleSheet.create({
-  tiles: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -6, marginBottom: 8 },
-  card: { backgroundColor: '#fff', borderRadius: 16, borderWidth: 1, borderColor: COLORS.border, overflow: 'hidden' },
-  legend: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: COLORS.line, backgroundColor: COLORS.surface2 },
-  legendItem: { flexDirection: 'row', alignItems: 'center', marginRight: 16 },
-  dot: { width: 9, height: 9, borderRadius: 5, marginRight: 6 },
-  legendT: { fontSize: 12, fontWeight: '700', color: COLORS.grey },
-  row: { paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: COLORS.line },
-  rowHead: { flexDirection: 'row', alignItems: 'center', marginBottom: 6 },
-  rowT: { fontSize: 14, fontWeight: '800', color: COLORS.text },
-  rowS: { fontSize: 12, fontWeight: '500', color: COLORS.grey, marginTop: 1 },
-  rowV: { fontSize: 14, fontWeight: '800', color: COLORS.text, marginLeft: 10, fontVariant: ['tabular-nums'] },
-  barLine: { flexDirection: 'row', alignItems: 'center', marginTop: 4 },
-  barL: { width: 62, fontSize: 11.5, fontWeight: '600', color: COLORS.grey },
-  track: { flex: 1, height: 8, borderRadius: 4, backgroundColor: COLORS.greyBg, overflow: 'hidden' },
-  fill: { height: 8, borderRadius: 4 },
-  barV: { width: 64, textAlign: 'right', fontSize: 12.5, fontWeight: '700', color: COLORS.textSoft, fontVariant: ['tabular-nums'] },
+  top: { marginBottom: 14 },
+  card: { backgroundColor: '#fff', borderRadius: 16, borderWidth: 1, borderColor: COLORS.border, padding: 18, flex: 1 },
+  cardK: { fontSize: 11, fontWeight: '800', letterSpacing: 0.8, color: COLORS.grey },
+  bigLine: { flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', marginTop: 6, marginBottom: 12 },
+  big: { fontSize: 28, fontWeight: '800', color: COLORS.text, marginRight: 8, fontVariant: ['tabular-nums'] },
+  bigSub: { fontSize: 13, fontWeight: '600', color: COLORS.grey },
+  split: { flexDirection: 'row', height: 10, borderRadius: 5, backgroundColor: COLORS.greyBg, overflow: 'hidden' },
+  parts: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 14 },
+  part: { flexDirection: 'row', alignItems: 'center', marginRight: 22, marginBottom: 4 },
+  partIcon: { width: 32, height: 32, borderRadius: 9, alignItems: 'center', justifyContent: 'center', marginRight: 9 },
+  partV: { fontSize: 16, fontWeight: '800', color: COLORS.text, fontVariant: ['tabular-nums'] },
+  partP: { fontSize: 12, fontWeight: '700', color: COLORS.grey },
+  partL: { fontSize: 12, fontWeight: '600', color: COLORS.grey },
+  pctT: { fontSize: 13, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  mini: { width: 56, height: 4, borderRadius: 2, backgroundColor: COLORS.greyBg, marginTop: 3, overflow: 'hidden' },
+  dim: { color: COLORS.greyLight },
 });

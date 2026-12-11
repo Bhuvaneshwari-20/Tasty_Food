@@ -1,5 +1,6 @@
 const router = require('express').Router();
 const svc = require('../services/jobWorkService');
+const proc = require('../services/jobWorkProcessService');
 const wrap = require('../utils/asyncWrap');
 const { authenticate, authorize } = require('../middleware/auth');
 
@@ -12,4 +13,22 @@ router.get('/issues', authorize('job_work', 'view'), wrap(() => svc.issueList())
 router.post('/issues', authorize('job_work', 'create'), wrap((req) => svc.issueCreate(req.body, req.user.id, req.ip), 201));
 router.get('/receipts', authorize('job_work', 'view'), wrap(() => svc.receiptList()));
 router.post('/receipts', authorize('job_work', 'create'), wrap((req) => svc.receiptCreate(req.body, req.user.id, req.ip), 201));
+
+// Semiya: covers -> send to vendor -> receive filled packets -> Finished Goods (separate from Asafoetida)
+router.get('/semiya/lookups', authorize('job_work', 'view'), wrap(() => proc.semiyaLookups()));
+router.get('/semiya/covers', authorize('job_work', 'view'), wrap(() => proc.coverList()));
+router.post('/semiya/covers/inward', authorize('job_work', 'create'), wrap((req) => proc.coverInward(req.body, req.user.id, req.ip), 201));
+router.get('/semiya/issues', authorize('job_work', 'view'), wrap(() => proc.issueList()));
+router.post('/semiya/issues', authorize('job_work', 'create'), wrap((req) => proc.issueCreate(req.body, req.user.id, req.ip), 201));
+router.get('/semiya/receipts', authorize('job_work', 'view'), wrap(() => proc.receiptList()));
+router.post('/semiya/receipts', authorize('job_work', 'create'), wrap((req) => proc.receiptCreate(req.body, req.user.id, req.ip), 201));
+router.get('/semiya/balances', authorize('job_work', 'view'), wrap(() => proc.balances()));
+router.get('/semiya/finished-goods', authorize('job_work', 'view'), wrap(() => proc.semiyaFinishedGoods()));
+
+// Asafoetida: ready-filled packs from the vendor -> our label -> Finished Goods (no covers, no vendor filling)
+router.get('/asafoetida/lookups', authorize('job_work', 'view'), wrap(() => proc.asaLookups()));
+router.get('/asafoetida/receipts', authorize('job_work', 'view'), wrap(() => proc.asaReceiptList()));
+router.post('/asafoetida/receipts', authorize('job_work', 'create'), wrap((req) => proc.asaReceiptCreate(req.body, req.user.id, req.ip), 201));
+router.post('/asafoetida/receipts/:id/labels', authorize('job_work', 'create'), wrap((req) => proc.asaLabelCreate(req.params.id, req.body, req.user.id, req.ip), 201));
+router.get('/asafoetida/finished-goods', authorize('job_work', 'view'), wrap(() => proc.asaFinishedGoods()));
 module.exports = router;

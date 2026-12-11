@@ -172,17 +172,17 @@ async function create(body, userId, ip) {
     const code = d.sku ? d.sku : await nextNumber(conn, 'MATERIAL');
     const [r] = await conn.query(
       `INSERT INTO materials (material_code, material_name, sku, place, category_id, unit, opening_stock,
-         minimum_stock, default_filter_stages, purchase_rate, current_stock, is_active, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         minimum_stock, default_filter_stages, purchase_rate, avg_cost, current_stock, is_active, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [code, d.material_name, d.sku ?? null, d.place ?? null, categoryId, d.unit, opening, d.minimum_stock ?? 0, d.default_filter_stages ?? 0,
-        d.purchase_rate ?? 0, opening, d.is_active === undefined ? 1 : d.is_active, userId]);
+        d.purchase_rate ?? 0, opening > 0 ? (d.purchase_rate ?? 0) : 0, opening, d.is_active === undefined ? 1 : d.is_active, userId]);   // opening stock starts at the purchase rate (= first average cost)
     await saveSpecs(conn, r.insertId, d.specifications);
 
     if (opening > 0) {
       await conn.query(
         `INSERT INTO material_stock_transactions (material_id, txn_date, txn_type, opening_stock, inward_qty, total_qty,
-           despatch_qty, closing_stock, purpose, reference_type, reference_no, entered_by, remarks)
-         VALUES (?, CURDATE(), 'OPENING', ?, 0, ?, 0, ?, 'Opening stock', 'MANUAL', ?, ?, 'Created with material')`,
-        [r.insertId, opening, opening, opening, code, userId]);
+           despatch_qty, closing_stock, purpose, reference_type, reference_no, unit_cost, entered_by, remarks)
+         VALUES (?, CURDATE(), 'OPENING', ?, 0, ?, 0, ?, 'Opening stock', 'MANUAL', ?, ?, ?, 'Created with material')`,
+        [r.insertId, opening, opening, opening, code, d.purchase_rate > 0 ? d.purchase_rate : null, userId]);
     }
     const created = await getById(r.insertId, conn);
     await audit({ userId, action: 'CREATE', table: 'materials', recordId: r.insertId, newValues: created, ip }, conn);
@@ -259,4 +259,4 @@ async function remove(idRaw, userId, ip) {
   });
 }
 
-module.exports = { listCategories, createCategory, listUnits, createUnit, list, getById, create, update, setStatus, remove };
+module.exports = { listCategories, createCategory, listUnits, createUnit, list, getById, create, update, setStatus, remove };

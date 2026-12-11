@@ -141,7 +141,7 @@ async function create(body, userId, ip) {
                 completed_at = NOW() WHERE id = ?`, [h.r3(rejectedKg + unapprovedKg), batch.id]);
       if (looseKg > 0.001) {
         await conn.query(
-          'INSERT INTO remaining_masala (batch_id, product_id, packing_id, quantity_kg, created_by) VALUES (?,?,?,?,?)',
+          'INSERT INTO loose_masala (batch_id, product_id, packing_id, quantity_kg, created_by) VALUES (?,?,?,?,?)',
           [batch.id, batch.product_id, pk.insertId, looseKg, userId]);
       }
     } else {
@@ -228,8 +228,8 @@ async function queue(q) {
             COALESCE(pk.packed_kg, 0) AS packed_kg, COALESCE(pk.runs, 0) AS runs,
             COALESCE(pk.accepted_bags, 0) AS accepted_bags, COALESCE(pk.rejected_bags, 0) AS rejected_bags,
             COALESCE(pk.cover_wastage, 0) AS cover_wastage,
-            COALESCE((SELECT SUM(lm.quantity_kg) FROM remaining_masala lm WHERE lm.batch_id = b.id), 0) AS loose_kg,
-            COALESCE((SELECT SUM(lm.quantity_kg) FROM remaining_masala lm WHERE lm.batch_id = b.id AND lm.given_to IS NULL), 0) AS loose_pending_kg,
+            COALESCE((SELECT SUM(lm.quantity_kg) FROM loose_masala lm WHERE lm.batch_id = b.id), 0) AS loose_kg,
+            COALESCE((SELECT SUM(lm.quantity_kg) FROM loose_masala lm WHERE lm.batch_id = b.id AND lm.given_to IS NULL), 0) AS loose_pending_kg,
             pk.sizes, DATE_FORMAT(pk.last_date, '%Y-%m-%d') AS last_date,
             (SELECT MIN(r.weight_grams) FROM product_packing_rates r WHERE r.product_id = b.product_id AND r.is_active = 1) AS min_pack_g
        FROM batch_master b
@@ -307,7 +307,7 @@ async function closeBatch(id, userId, ip) {
          completed_at = NOW() WHERE id = ?`, [unapprovedKg, batch.id]);
     if (left > 0.001) {
       await conn.query(
-        'INSERT INTO remaining_masala (batch_id, product_id, quantity_kg, created_by) VALUES (?,?,?,?)',
+        'INSERT INTO loose_masala (batch_id, product_id, quantity_kg, created_by) VALUES (?,?,?,?)',
         [batch.id, batch.product_id, left, userId]);
     }
 
@@ -325,12 +325,12 @@ async function giveLoose(id, body, userId, ip) {
   const remarks = v.optStr(body.remarks, 'Remarks', 255);
   return withTransaction(async (conn) => {
     const [[{ kg }]] = await conn.query(
-      'SELECT COALESCE(SUM(quantity_kg), 0) AS kg FROM remaining_masala WHERE batch_id = ? AND given_to IS NULL FOR UPDATE', [batchId]);
+      'SELECT COALESCE(SUM(quantity_kg), 0) AS kg FROM loose_masala WHERE batch_id = ? AND given_to IS NULL FOR UPDATE', [batchId]);
     if (!(Number(kg) > 0.001)) throw new AppError('No remaining masala is waiting to be given for this batch');
     await conn.query(
-      'UPDATE remaining_masala SET given_to = ?, remarks = ?, given_at = NOW() WHERE batch_id = ? AND given_to IS NULL', [givenTo, remarks, batchId]);
+      'UPDATE loose_masala SET given_to = ?, remarks = ?, given_at = NOW() WHERE batch_id = ? AND given_to IS NULL', [givenTo, remarks, batchId]);
     const result = { batch_id: batchId, given_kg: Number(kg), given_to: givenTo };
-    await audit({ userId, action: 'UPDATE', table: 'remaining_masala', recordId: batchId, newValues: result, ip }, conn);
+    await audit({ userId, action: 'UPDATE', table: 'loose_masala', recordId: batchId, newValues: result, ip }, conn);
     return result;
   });
 }

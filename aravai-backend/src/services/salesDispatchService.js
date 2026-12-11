@@ -20,8 +20,13 @@ const n = (x) => Number(x) || 0;
 const SENT_PER_LINE = `(SELECT dd.invoice_detail_id, SUM(dd.quantity) AS sent, SUM(IF(d.status = 'DELIVERED', dd.quantity, 0)) AS delivered
                           FROM sales_dispatch_details dd JOIN sales_dispatches d ON d.id = dd.dispatch_id
                          WHERE d.status <> 'CANCELLED' GROUP BY dd.invoice_detail_id)`;
+// packets returned before they were ever dispatched, per invoice line: nothing to send for these
+const UNSENT_RETURNED = `(SELECT cd.invoice_detail_id, SUM(cd.undispatched_qty) AS q
+                            FROM sales_credit_note_details cd JOIN sales_credit_notes cn ON cn.id = cd.credit_note_id
+                           WHERE cn.status = 'POSTED' GROUP BY cd.invoice_detail_id)`;
 
 function statusOf(total, sent, delivered) {
+  if (total <= 0 && sent <= 0) return null; // everything came back before it was sent
   if (sent <= 0) return 'PENDING';
   if (sent < total) return 'PARTIAL';
   return delivered >= total ? 'DELIVERED' : 'IN_TRANSIT';
@@ -32,8 +37,9 @@ async function statusForInvoices(ids, db = pool) {
   const map = new Map();
   if (!ids || !ids.length) return map;
   const [rows] = await db.query(
-    `SELECT d.invoice_id, SUM(d.quantity) AS total, COALESCE(SUM(s.sent), 0) AS sent, COALESCE(SUM(s.delivered), 0) AS delivered
+    `SELECT d.invoice_id, SUM(d.quantity - COALESCE(u.q, 0)) AS total, COALESCE(SUM(s.sent), 0) AS sent, COALESCE(SUM(s.delivered), 0) AS delivered
        FROM sales_invoice_details d LEFT JOIN ${SENT_PER_LINE} s ON s.invoice_detail_id = d.id
+       LEFT JOIN ${UNSENT_RETURNED} u ON u.invoice_detail_id = d.id
       WHERE d.invoice_id IN (?) GROUP BY d.invoice_id`, [ids]);
   rows.forEach((r) => map.set(r.invoice_id, { total: n(r.total), sent: n(r.sent), delivered: n(r.delivered), status: statusOf(n(r.total), n(r.sent), n(r.delivered)) }));
   return map;
@@ -49,12 +55,13 @@ async function pendingInvoices(q = {}) {
     `SELECT i.id AS invoice_id, i.invoice_no, i.invoice_date, i.vehicle_no, i.transport, c.id AS customer_id, c.customer_name, c.mobile,
             NULLIF(o.delivery_address, '') AS order_address, c.address, c.city, c.state, c.pin_code,
             d.id AS invoice_detail_id, d.packing_rate_id, p.product_name, r.sku_code, r.packing_size_label, r.weight_grams,
-            d.quantity, COALESCE(x.sent, 0) AS sent
+            d.quantity, COALESCE(x.sent, 0) AS sent, COALESCE(u.q, 0) AS unsent_returned
        FROM sales_invoices i JOIN customers c ON c.id = i.customer_id JOIN sales_orders o ON o.id = i.order_id
        JOIN sales_invoice_details d ON d.invoice_id = i.id
        JOIN product_master p ON p.id = d.product_id JOIN product_packing_rates r ON r.id = d.packing_rate_id
        LEFT JOIN ${SENT_PER_LINE} x ON x.invoice_detail_id = d.id
-      WHERE ${w.join(' AND ')} AND d.quantity - COALESCE(x.sent, 0) > 0
+       LEFT JOIN ${UNSENT_RETURNED} u ON u.invoice_detail_id = d.id
+      WHERE ${w.join(' AND ')} AND d.quantity - COALESCE(x.sent, 0) - COALESCE(u.q, 0) > 0
       ORDER BY i.invoice_date DESC, i.id DESC, d.id LIMIT 1000`, a);
   const out = []; const idx = new Map();
   for (const l of lines) {
@@ -65,7 +72,7 @@ async function pendingInvoices(q = {}) {
       idx.set(l.invoice_id, inv); out.push(inv);
     }
     const inv = idx.get(l.invoice_id);
-    const remaining = n(l.quantity) - n(l.sent);
+    const remaining = n(l.quantity) - n(l.sent) - n(l.unsent_returned);
     const kg = S.r3((remaining * n(l.weight_grams)) / 1000);
     inv.lines.push({ invoice_detail_id: l.invoice_detail_id, packing_rate_id: l.packing_rate_id, product_name: l.product_name, sku_code: l.sku_code,
       packing_size_label: l.packing_size_label, weight_grams: n(l.weight_grams), quantity: n(l.quantity), sent: n(l.sent), remaining, remaining_kg: kg });
@@ -131,9 +138,11 @@ async function summary(db = pool) {
             COALESCE(SUM(status <> 'CANCELLED' AND dispatch_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')), 0) AS month_dispatches
        FROM sales_dispatches`);
   const [[p]] = await db.query(
-    `SELECT COUNT(DISTINCT d.invoice_id) AS invoices, COALESCE(SUM(d.quantity - COALESCE(x.sent, 0)), 0) AS packets
+    `SELECT COUNT(DISTINCT d.invoice_id) AS invoices, COALESCE(SUM(d.quantity - COALESCE(x.sent, 0) - COALESCE(u.q, 0)), 0) AS packets
        FROM sales_invoice_details d JOIN sales_invoices i ON i.id = d.invoice_id
-       LEFT JOIN ${SENT_PER_LINE} x ON x.invoice_detail_id = d.id WHERE i.status = 'POSTED' AND d.quantity - COALESCE(x.sent, 0) > 0`);
+       LEFT JOIN ${SENT_PER_LINE} x ON x.invoice_detail_id = d.id
+       LEFT JOIN ${UNSENT_RETURNED} u ON u.invoice_detail_id = d.id
+      WHERE i.status = 'POSTED' AND d.quantity - COALESCE(x.sent, 0) - COALESCE(u.q, 0) > 0`);
   return { DISPATCHED: n(t.in_transit), DELIVERED: n(t.delivered), CANCELLED: n(t.cancelled), in_transit: n(t.in_transit), delivered: n(t.delivered), cancelled: n(t.cancelled),
     delivered_today: n(t.delivered_today), month_dispatches: n(t.month_dispatches), pending_invoices: n(p.invoices), pending_packets: n(p.packets) };
 }
@@ -167,9 +176,10 @@ async function create(body, userId, ip) {
     if (inv.status !== 'POSTED') throw new AppError(`Invoice ${inv.invoice_no} is cancelled and cannot be dispatched`);
     if (d.dispatch_date < day(inv.invoice_date)) throw new AppError('Dispatch date cannot be before the invoice date');
     const [lines] = await conn.query(
-      `SELECT x.id, x.quantity, COALESCE(s.sent, 0) AS sent, p.product_name, r.packing_size_label
+      `SELECT x.id, x.quantity - COALESCE(u.q, 0) AS quantity, COALESCE(s.sent, 0) AS sent, p.product_name, r.packing_size_label
          FROM sales_invoice_details x JOIN product_master p ON p.id = x.product_id JOIN product_packing_rates r ON r.id = x.packing_rate_id
-         LEFT JOIN ${SENT_PER_LINE} s ON s.invoice_detail_id = x.id WHERE x.invoice_id = ? ORDER BY x.id`, [inv.id]);
+         LEFT JOIN ${SENT_PER_LINE} s ON s.invoice_detail_id = x.id
+         LEFT JOIN ${UNSENT_RETURNED} u ON u.invoice_detail_id = x.id WHERE x.invoice_id = ? ORDER BY x.id`, [inv.id]);
 
         // second guard: nothing from a batch that is not QC-approved can leave the godown
     const [badQc] = await conn.query(
@@ -241,6 +251,15 @@ async function setStatus(idRaw, body, userId, ip) {
         "UPDATE sales_dispatches SET status = 'DELIVERED', delivered_at = NOW(), received_by = ?, receipt_id = ?, remarks = COALESCE(?, remarks) WHERE id = ?",
         [receivedBy, receipt ? receipt.id : null, remarks, id]);
     } else {
+      // packets of this challan that were already returned: cancelling it would let them be sent again
+      await conn.query('SELECT id FROM sales_invoices WHERE id = ? FOR UPDATE', [d.invoice_id]);
+      const [short] = await conn.query(
+        `SELECT dd.invoice_detail_id FROM sales_dispatch_details dd WHERE dd.dispatch_id = ?
+            AND (SELECT COALESCE(SUM(o.quantity), 0) FROM sales_dispatch_details o JOIN sales_dispatches s ON s.id = o.dispatch_id
+                  WHERE o.invoice_detail_id = dd.invoice_detail_id AND s.status <> 'CANCELLED' AND s.id <> dd.dispatch_id)
+              < (SELECT COALESCE(SUM(c.quantity - c.undispatched_qty), 0) FROM sales_credit_note_details c JOIN sales_credit_notes cn ON cn.id = c.credit_note_id
+                  WHERE c.invoice_detail_id = dd.invoice_detail_id AND cn.status = 'POSTED') LIMIT 1`, [id]);
+      if (short.length) throw new AppError(`Packets of ${d.dispatch_no} are already returned. Cancel those sales returns first`, 409);
       await conn.query("UPDATE sales_dispatches SET status = 'CANCELLED', cancel_reason = ?, cancelled_by = ?, cancelled_at = NOW() WHERE id = ?", [reason, userId, id]);
     }
     await audit({ userId, action: to === 'CANCELLED' ? 'CANCEL' : 'STATUS_CHANGE', table: 'sales_dispatches', recordId: id, oldValues: { status: d.status },

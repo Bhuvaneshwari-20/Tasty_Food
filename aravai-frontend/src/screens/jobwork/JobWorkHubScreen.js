@@ -15,6 +15,8 @@ import DataTable, { CellMain } from '../../components/ui/DataTable';
 import { ErrorBox, ModalFooter } from '../../components/FormBits';
 import { todayStr } from '../../productionUtils';
 import { COLORS, fmt } from '../../theme';
+import { CoverStockTab, SendCoversTab, ReceiveFilledTab, VendorBalanceTab, SemiyaFgTab } from './SemiyaTabs';
+import { ReceiveReadyTab, LabelStatusTab, AsafoetidaFgTab } from './AsafoetidaTabs';
 
 /* Packing & Job Work - ONE screen, three tabs (the covers / boxes themselves are normal materials in Material Master):
  *   1. Seal Printing   : covers sealed by us. Damaged covers are reduced from the material stock.
@@ -26,6 +28,27 @@ const TABS = [
   { key: 'issue', label: 'Send to Vendor', icon: 'truck-delivery-outline' },
   { key: 'receipt', label: 'Receive Goods', icon: 'package-variant-closed-plus' },
 ];
+
+// Two extra processes sit beside the general screens. Each has its own tabs and its own API (/job-work/semiya, /job-work/asafoetida).
+const PROCESSES = [
+  { key: 'general', label: 'Seal & Job Work', icon: 'stamper' },
+  { key: 'semiya', label: 'Semiya', icon: 'noodles' },
+  { key: 'asafoetida', label: 'Asafoetida', icon: 'label-outline' },
+];
+const SEMIYA_TABS = [
+  { key: 'covers', label: 'Cover Stock', icon: 'package-variant' },
+  { key: 'send', label: 'Send Covers to Vendor', icon: 'truck-delivery-outline' },
+  { key: 'receive', label: 'Receive Filled Semiya', icon: 'package-variant-closed-plus' },
+  { key: 'balance', label: 'Vendor Pending Balance', icon: 'scale-balance' },
+  { key: 'fg', label: 'Semiya Finished Goods', icon: 'warehouse' },
+];
+const ASAFOETIDA_TABS = [
+  { key: 'receive', label: 'Receive Ready-filled', icon: 'package-variant-closed-plus' },
+  { key: 'label', label: 'Label Status', icon: 'label-outline' },
+  { key: 'fg', label: 'Asafoetida Finished Goods', icon: 'warehouse' },
+];
+const TABS_OF = { general: TABS, semiya: SEMIYA_TABS, asafoetida: ASAFOETIDA_TABS };
+const FIRST_TAB = { general: 'seal', semiya: 'covers', asafoetida: 'receive' };
 
 const unitOf = (u) => String(u || '').toLowerCase();
 const day = (d) => String(d).slice(0, 10);
@@ -302,23 +325,45 @@ function ReceiptTab({ lk, canAdd, onToast }) {
 export default function JobWorkHubScreen() {
   const { can } = useAuth();
   const canAdd = can('job_work', 'create');
+  const [process, setProcess] = useState('general');
   const [tab, setTab] = useState('seal');
   const [lk, setLk] = useState({ materials: [], vendors: [], packs: [] });
   const [note, setNote] = useState('');
 
-  // dropdown data (stock figures change after every entry, so it is read again whenever the tab changes)
+  const pickProcess = (p) => { setProcess(p); setTab(FIRST_TAB[p]); setNote(''); };
+
+  // dropdown data of the general screens (stock figures change after every entry, so it is read again whenever the tab changes).
+  // Semiya / Asafoetida forms load their own dropdown data each time a form opens.
   useEffect(() => {
+    if (process !== 'general') return undefined;
     let live = true;
     api.get('/job-work/lookups').then((r) => { if (live) setLk(r.data.data); }).catch(() => {});
     return () => { live = false; };
-  }, [tab, note]);
+  }, [process, tab, note]);
   useEffect(() => { if (!note) return undefined; const t = setTimeout(() => setNote(''), 4000); return () => clearTimeout(t); }, [note]);
 
+  const tabs = TABS_OF[process];
+  const bar = { backgroundColor: '#fff', borderBottomWidth: 1, borderBottomColor: COLORS.border };
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
-      <View style={{ backgroundColor: '#fff', borderBottomWidth: 1, borderBottomColor: COLORS.border }}>
+      <View style={bar}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 12, paddingVertical: 8 }}>
+          {PROCESSES.map((p) => {
+            const on = p.key === process;
+            return (
+              <Pressable key={p.key} onPress={() => pickProcess(p.key)} accessibilityRole="button" accessibilityState={{ selected: on }}
+                style={({ hovered }) => [{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, height: 36, borderRadius: 999, marginRight: 8, borderWidth: 1, borderColor: on ? COLORS.primary : COLORS.border, backgroundColor: on ? COLORS.primarySoft : '#fff' },
+                  hovered && !on && { backgroundColor: COLORS.greyBg }]}>
+                <MCI name={p.icon} size={17} color={on ? COLORS.primary : COLORS.textSoft} />
+                <Text style={{ marginLeft: 7, fontSize: 13.5, fontWeight: on ? '800' : '600', color: on ? COLORS.primary : COLORS.textSoft }}>{p.label}</Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      </View>
+      <View style={bar}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 12 }}>
-          {TABS.map((t) => {
+          {tabs.map((t) => {
             const on = t.key === tab;
             return (
               <Pressable key={t.key} onPress={() => setTab(t.key)} accessibilityRole="tab" accessibilityState={{ selected: on }}
@@ -337,9 +382,17 @@ export default function JobWorkHubScreen() {
           <Text style={{ marginLeft: 8, color: COLORS.ok, fontWeight: '700', fontSize: 13.5 }}>{note}</Text>
         </View>
       )}
-      {tab === 'seal' && <SealTab lk={lk} canAdd={canAdd} onToast={setNote} />}
-      {tab === 'issue' && <IssueTab lk={lk} canAdd={canAdd} onToast={setNote} />}
-      {tab === 'receipt' && <ReceiptTab lk={lk} canAdd={canAdd} onToast={setNote} />}
+      {process === 'general' && tab === 'seal' && <SealTab lk={lk} canAdd={canAdd} onToast={setNote} />}
+      {process === 'general' && tab === 'issue' && <IssueTab lk={lk} canAdd={canAdd} onToast={setNote} />}
+      {process === 'general' && tab === 'receipt' && <ReceiptTab lk={lk} canAdd={canAdd} onToast={setNote} />}
+      {process === 'semiya' && tab === 'covers' && <CoverStockTab canAdd={canAdd} onToast={setNote} />}
+      {process === 'semiya' && tab === 'send' && <SendCoversTab canAdd={canAdd} onToast={setNote} />}
+      {process === 'semiya' && tab === 'receive' && <ReceiveFilledTab canAdd={canAdd} onToast={setNote} />}
+      {process === 'semiya' && tab === 'balance' && <VendorBalanceTab />}
+      {process === 'semiya' && tab === 'fg' && <SemiyaFgTab />}
+      {process === 'asafoetida' && tab === 'receive' && <ReceiveReadyTab canAdd={canAdd} onToast={setNote} />}
+      {process === 'asafoetida' && tab === 'label' && <LabelStatusTab canAdd={canAdd} onToast={setNote} />}
+      {process === 'asafoetida' && tab === 'fg' && <AsafoetidaFgTab />}
     </View>
   );
 }

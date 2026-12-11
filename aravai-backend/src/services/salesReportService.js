@@ -35,13 +35,13 @@ async function lookups() {
 const monthStart = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`; };
 const n = (x) => Number(x || 0);
 
-// opening balances + invoices - receipts - REFUND / CREDIT credit notes
+// opening balances + invoices - receipts - CREDIT notes - REFUND notes whose refund is still to be paid
 async function receivable(db = pool) {
   const [[r]] = await db.query(
     `SELECT COALESCE(SUM(c.opening_balance), 0)
           + COALESCE((SELECT SUM(total_amount) FROM sales_invoices WHERE status = 'POSTED'), 0)
           - COALESCE((SELECT SUM(amount) FROM customer_receipts WHERE status = 'POSTED'), 0)
-          - COALESCE((SELECT SUM(total_amount) FROM sales_credit_notes WHERE status = 'POSTED' AND resolution IN ${S.CN_MONEY_SQL}), 0) AS due
+          - COALESCE((SELECT SUM(cn.total_amount) FROM sales_credit_notes cn WHERE cn.status = 'POSTED' AND ${S.cnBalanceSql('cn')}), 0) AS due
        FROM customers c`);
   return S.r2(r.due);
 }
@@ -163,16 +163,20 @@ async function report(q = {}) {
        JOIN product_master p ON p.id = d.product_id JOIN product_packing_rates r ON r.id = d.packing_rate_id
       WHERE cn.status = 'POSTED' AND cn.cn_date BETWEEN ? AND ? GROUP BY r.id, p.id`, range);
   const [repByRate] = await pool.query(
-    `SELECT d.packing_rate_id AS rate_id, SUM(k.quantity * k.unit_cost) AS cost
+    `SELECT d.packing_rate_id AS rate_id, p.product_name, r.sku_code, r.packing_size_label, SUM(k.quantity * k.unit_cost) AS cost
        FROM sales_credit_note_picks k JOIN sales_credit_note_details d ON d.id = k.credit_note_detail_id JOIN sales_credit_notes cn ON cn.id = d.credit_note_id
-      WHERE k.kind = 'REPLACE' AND cn.status = 'POSTED' AND DATE(cn.settled_at) BETWEEN ? AND ? GROUP BY d.packing_rate_id`, range);
+       JOIN product_master p ON p.id = d.product_id JOIN product_packing_rates r ON r.id = d.packing_rate_id
+      WHERE k.kind = 'REPLACE' AND cn.status = 'POSTED' AND DATE(cn.settled_at) BETWEEN ? AND ? GROUP BY d.packing_rate_id, p.id`, range);
   const prodMap = new Map(byProductRaw.map((r) => [r.rate_id, { ...r, packets: n(r.packets), kg: n(r.kg), sales: n(r.sales), cost: n(r.cost) }]));
   cnByRate.forEach((c) => {
     const x = prodMap.get(c.rate_id) || { rate_id: c.rate_id, product_name: c.product_name, sku_code: c.sku_code, packing_size_label: c.packing_size_label, packets: 0, kg: 0, sales: 0, cost: 0 };
     x.packets -= n(c.packets); x.kg -= (n(c.packets) * n(c.weight_grams)) / 1000; x.sales -= n(c.sales); x.cost -= n(c.restock);
     prodMap.set(c.rate_id, x);
   });
-  repByRate.forEach((c) => { const x = prodMap.get(c.rate_id); if (x) x.cost += n(c.cost); });
+  repByRate.forEach((c) => {
+    const x = prodMap.get(c.rate_id) || { rate_id: c.rate_id, product_name: c.product_name, sku_code: c.sku_code, packing_size_label: c.packing_size_label, packets: 0, kg: 0, sales: 0, cost: 0 };
+    x.cost += n(c.cost); prodMap.set(c.rate_id, x);
+  });
   const byProduct = [...prodMap.values()].sort((a, b) => b.sales - a.sales);
 
   const [byCustomerRaw] = await pool.query(
@@ -184,16 +188,19 @@ async function report(q = {}) {
             SUM(IF(cn.resolution IN ${S.CN_MONEY_SQL}, cn.total_amount, 0)) AS billed, SUM(cn.cost_value) AS restock
        FROM sales_credit_notes cn JOIN customers c ON c.id = cn.customer_id WHERE cn.status = 'POSTED' AND cn.cn_date BETWEEN ? AND ? GROUP BY cn.customer_id`, range);
   const [repByCustomer] = await pool.query(
-    `SELECT cn.customer_id, SUM(k.quantity * k.unit_cost) AS cost
-       FROM sales_credit_note_picks k JOIN sales_credit_note_details d ON d.id = k.credit_note_detail_id JOIN sales_credit_notes cn ON cn.id = d.credit_note_id
-      WHERE k.kind = 'REPLACE' AND cn.status = 'POSTED' AND DATE(cn.settled_at) BETWEEN ? AND ? GROUP BY cn.customer_id`, range);
+    `SELECT cn.customer_id, c.customer_name, SUM(k.quantity * k.unit_cost) AS cost
+       FROM sales_credit_note_picks k JOIN sales_credit_note_details d ON d.id = k.credit_note_detail_id JOIN sales_credit_notes cn ON cn.id = d.credit_note_id JOIN customers c ON c.id = cn.customer_id
+      WHERE k.kind = 'REPLACE' AND cn.status = 'POSTED' AND DATE(cn.settled_at) BETWEEN ? AND ? GROUP BY cn.customer_id, c.id`, range);
   const custMap = new Map(byCustomerRaw.map((r) => [r.id, { ...r, invoices: n(r.invoices), sales: n(r.sales), billed: n(r.billed), cost: n(r.cost) }]));
   cnByCustomer.forEach((c) => {
     const x = custMap.get(c.customer_id) || { id: c.customer_id, customer_name: c.customer_name, invoices: 0, sales: 0, billed: 0, cost: 0 };
     x.sales -= n(c.sales); x.billed -= n(c.billed); x.cost -= n(c.restock);
     custMap.set(c.customer_id, x);
   });
-  repByCustomer.forEach((c) => { const x = custMap.get(c.customer_id); if (x) x.cost += n(c.cost); });
+  repByCustomer.forEach((c) => {
+    const x = custMap.get(c.customer_id) || { id: c.customer_id, customer_name: c.customer_name, invoices: 0, sales: 0, billed: 0, cost: 0 };
+    x.cost += n(c.cost); custMap.set(c.customer_id, x);
+  });
   const byCustomer = [...custMap.values()].sort((a, b) => b.sales - a.sales).slice(0, 20);
   const ret = await returnsIn(from, to);
   const [recBy] = await pool.query(
@@ -444,7 +451,7 @@ async function orderDispatch(q = {}) {
       ORDER BY o.order_date, c.customer_name, o.id`, cid ? [from, to, cid] : [from, to]);
   const ids = heads.map((h) => h.id);
   const [items] = ids.length ? await pool.query(
-    `SELECT d.id, d.order_id, p.product_name, r.packing_size_label, d.quantity AS ordered, COALESCE(x.dispatched, 0) AS dispatched
+    `SELECT d.id, d.order_id, p.product_name, r.packing_size_label, d.quantity AS ordered, COALESCE(x.dispatched, 0) AS dispatched, COALESCE(u.q, 0) AS unsent_returned
        FROM sales_order_details d
        JOIN product_master p ON p.id = d.product_id
        JOIN product_packing_rates r ON r.id = d.packing_rate_id
@@ -453,6 +460,11 @@ async function orderDispatch(q = {}) {
                     JOIN sales_dispatches ds ON ds.id = dd.dispatch_id AND ds.status <> 'CANCELLED'
                     JOIN sales_invoice_details idt ON idt.id = dd.invoice_detail_id
                    GROUP BY idt.order_detail_id) x ON x.order_detail_id = d.id
+       LEFT JOIN (SELECT idt.order_detail_id, SUM(cd.undispatched_qty) AS q
+                    FROM sales_credit_note_details cd
+                    JOIN sales_credit_notes cn ON cn.id = cd.credit_note_id AND cn.status = 'POSTED'
+                    JOIN sales_invoice_details idt ON idt.id = cd.invoice_detail_id
+                   GROUP BY idt.order_detail_id) u ON u.order_detail_id = d.id
       WHERE d.order_id IN (?) ORDER BY d.id`, [ids]) : [[]];
   const [notes] = ids.length ? await pool.query(
     `SELECT i.order_id, ds.dispatch_no, ds.dispatch_date, ds.status, ds.vehicle_no, ds.total_qty
@@ -462,12 +474,12 @@ async function orderDispatch(q = {}) {
   const orders = heads.map((h) => {
     const its = items.filter((x) => x.order_id === h.id).map((x) => ({
       product: `${x.product_name} ${x.packing_size_label || ''}`.trim(), ordered: Number(x.ordered), dispatched: Number(x.dispatched),
-      pending: h.status === 'CLOSED' ? 0 : Math.max(Number(x.ordered) - Number(x.dispatched), 0) }));
+      pending: h.status === 'CLOSED' ? 0 : Math.max(Number(x.ordered) - Number(x.dispatched) - Number(x.unsent_returned), 0) }));
     const ordered = its.reduce((t, i) => t + i.ordered, 0);
     const sent = its.reduce((t, i) => t + i.dispatched, 0);
     return {
       id: h.id, order_no: h.order_no, order_date: dayText(h.order_date), status: h.status, customer_id: h.customer_id, customer_name: h.customer_name,
-      fully: h.status === 'CLOSED' || sent >= ordered - 0.0005, items: its,
+      fully: h.status === 'CLOSED' || its.every((i) => i.pending <= 0), items: its,
       dispatches: notes.filter((n) => n.order_id === h.id).map((n) => ({ dispatch_no: n.dispatch_no, date: dayText(n.dispatch_date), status: n.status, vehicle_no: n.vehicle_no, qty: Number(n.total_qty) })),
     };
   });

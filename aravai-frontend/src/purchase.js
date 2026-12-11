@@ -141,3 +141,24 @@ export async function loadCompany() {
 
 // slow calls (approval that also e-mails the vendor)
 export const LONG = { timeout: 90000 };
+
+// ---- Costing values: ALWAYS the backend's numbers. The frontend never works out weighted-average / historical cost.
+// Each reader returns the first field the API sends, or null when the backend does not send it (screens then show "-").
+const pickNum = (o, keys) => {
+  for (const k of keys) { const v = o && o[k]; if (v !== undefined && v !== null && v !== '') return Number(v); }
+  return null;
+};
+// one material (stock list / material overview): latest purchase rate, weighted average cost, total value of the stock
+export const costOf = (m) => ({
+  latest: pickNum(m, ['latest_purchase_rate', 'last_purchase_rate', 'latest_rate']),
+  avg: pickNum(m, ['average_cost', 'avg_cost', 'weighted_avg_cost']),
+  value: pickNum(m, ['stock_value', 'total_purchase_value']),
+});
+// one purchase / stock-in transaction: its own rate and value
+export const txnRate = (x) => pickNum(x, ['purchase_rate', 'unit_rate', 'unit_cost']);
+export const txnValue = (x) => {
+  const v = pickNum(x, ['total_purchase_value', 'total_value', 'line_value']);
+  if (v !== null) return v;
+  const r = txnRate(x); const q = pickNum(x, ['inward_qty', 'quantity']);
+  return r !== null && q !== null ? Math.round(r * q * 100) / 100 : null; // one line: qty x its own rate (not a costing calculation)
+};

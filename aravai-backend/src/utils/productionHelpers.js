@@ -80,26 +80,19 @@ async function checkUsers(conn, ids) {
 }
 
 // Reduce raw-material stock and write the ledger row (Material Stock Card). Returns the ledger row id.
+// Goes through stockService.postTxn, so the issue is saved with the average cost BEFORE the deduction like every other issue.
 // Weights on the forms are in kg, so only KG / GRAM stocked materials can be issued here.
 async function issueRawMaterial(conn, { materialId, weightKg, date, batch, userId, purpose }) {
-  const [rows] = await conn.query(
-    'SELECT id, material_name, unit, current_stock, is_active FROM materials WHERE id = ? FOR UPDATE', [materialId]);
+  const [rows] = await conn.query('SELECT id, material_name, unit FROM materials WHERE id = ?', [materialId]);
   if (!rows.length) throw new AppError('Material not found', 404);
   const m = rows[0];
-  if (!m.is_active) throw new AppError(`${m.material_name} is inactive`);
   const factor = m.unit === 'KG' ? 1 : m.unit === 'GRAM' ? 1000 : null;
   if (!factor) throw new AppError(`${m.material_name} is stocked in ${m.unit}, so it cannot be issued by weight (kg)`);
-  const qty = r3(weightKg * factor);
-  const opening = Number(m.current_stock);
-  if (qty > opening) throw new AppError(`Not enough stock for ${m.material_name}: available ${opening} ${m.unit}, needed ${qty} ${m.unit}`);
-  const closing = r3(opening - qty);
-  const [t] = await conn.query(
-    `INSERT INTO material_stock_transactions (material_id, txn_date, txn_type, opening_stock, inward_qty, total_qty,
-       despatch_qty, closing_stock, purpose, reference_type, reference_no, batch_id, entered_by)
-     VALUES (?,?,'ISSUE',?,0,?,?,?,?,'BATCH',?,?,?)`,
-    [m.id, date, opening, opening, qty, closing, purpose, batch.batch_no, batch.id, userId]);
-  await conn.query('UPDATE materials SET current_stock = ? WHERE id = ?', [closing, m.id]);
-  return t.insertId;
+  const res = await require('../services/stockService').postTxn(conn, {
+    material_id: m.id, direction: 'OUT', txn_type: 'ISSUE', qty: r3(weightKg * factor), txn_date: date, issue_type: 'PRODUCTION', purpose,
+    reference_type: 'BATCH', reference_no: batch.batch_no, batch_id: batch.id, entered_by: userId, skip_lot_sync: true,
+  });
+  return res.txn_id;
 }
 
-module.exports = { r2, r3, reqDate, reqTime, wholeNum, dateTimeStr, lockBatch, checkMachine, stageMachine, checkUsers, issueRawMaterial };
+module.exports = { r2, r3, reqDate, reqTime, wholeNum, dateTimeStr, lockBatch, checkMachine, stageMachine, checkUsers, issueRawMaterial };

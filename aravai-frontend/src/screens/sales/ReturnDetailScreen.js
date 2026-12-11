@@ -54,7 +54,7 @@ export default function ReturnDetailScreen({ route, navigation }) {
           onPress={() => setModal({ title: `Settle ${d.credit_note_no}?`, message: settleText, label: 'Remarks', confirmText: 'Settle', color: COLORS.ok, icon: 'check-decagram',
             run: (t) => api.patch(`/sales/returns/${id}/settle`, { remarks: t }), msg: 'Return settled' })} />
       )}
-      {posted && !(d.resolution === 'REPLACEMENT' && d.settlement_status === 'COMPLETED') && can('sales_return', 'edit') && (
+      {posted && !(['REPLACEMENT', 'REFUND'].includes(d.resolution) && d.settlement_status === 'COMPLETED') && can('sales_return', 'edit') && (
         <ActionBtn outline icon="cancel" color={COLORS.danger} label="Cancel"
           onPress={() => setModal({ title: `Cancel ${d.credit_note_no}?`, message: d.restocked_packets ? `${d.restocked_packets} packet(s) put back to stock are taken out again (only if still in stock).` : 'The credit note no longer counts.',
             required: true, label: 'Reason', confirmText: 'Cancel credit note', color: COLORS.danger, icon: 'cancel',

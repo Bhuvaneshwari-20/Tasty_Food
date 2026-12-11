@@ -24,6 +24,8 @@ import { kgText, pktText } from '../../sales';
 import { COLORS, colorFor, money, fmt } from '../../theme';
 import { todayStr, DATE_RE, num } from '../../productionUtils';
 
+// where the stock came from, when the server says so (Semiya / Asafoetida job work). Packing stock has no label.
+const SOURCE_LABEL = { SEMIYA: 'Semiya · vendor filled', ASAFOETIDA: 'Asafoetida · vendor filled, our label' };
 const kg3 = (n) => `${(Number(n) || 0).toFixed(3)} kg`;
 const dmy = (d) => { const m = /(\d{4})-(\d{2})-(\d{2})/.exec(String(d || '')); return m ? `${m[3]}/${m[2]}/${m[1]}` : (d || '–'); };
 const PAY = [{ value: 'PENDING', label: 'Pay later' }, { value: 'PAID', label: 'Paid now' }];
@@ -50,7 +52,7 @@ function LotsModal({ sku, canDelete, onDismiss, onChanged }) {
     <>
       <ModalShell visible={!!sku && !del} onDismiss={onDismiss} icon="layers-outline" maxWidth={620}
         title={sku ? `${sku.product_name} · ${sku.packing_size_label}` : 'Batch-wise stock'}
-        subtitle={sku ? `${sku.sku_code} · batch-wise stock, oldest first` : ''}>
+        subtitle={sku ? 'Batch-wise stock, oldest first' : ''}>
         <View>
           {!!sku && !lotsOf.length && <Text style={s.sub}>No batch-wise stock.</Text>}
           {lotsOf.map((l) => (
@@ -305,7 +307,7 @@ export default function FinishedGoodsScreen() {
 
   const columns = [
     { key: 'product_name', title: 'Product · pack', flex: 2.6, render: (it) => (
-      <CellMain title={`${it.product_name} · ${it.packing_size_label}`} sub={it.sku_code} letter={it.product_name.trim().charAt(0).toUpperCase()} color={colorFor(it.product_name)} />
+      <CellMain title={`${it.product_name} · ${it.packing_size_label}`} sub={SOURCE_LABEL[it.source_process]} letter={it.product_name.trim().charAt(0).toUpperCase()} color={colorFor(it.product_name)} />
     ) },
     { key: 'available', title: 'In stock', flex: 1.1, align: 'right', sort: (it) => Number(it.available) || 0, render: (it) => (
       <CellSub align="right" text={`${fmt(it.available)} pkts`} sub={kgText(it.available_kg)} />
@@ -379,7 +381,7 @@ export default function FinishedGoodsScreen() {
       <PageToolbar icon="warehouse" title="Finished Goods"
         desc={tab === 'packed' ? 'Packed stock per pack size. Packing adds to it, invoices take it out (oldest first).'
           : 'Masala left after packing (kg). Note who it is given to, with the amount.'}
-        search={search} onSearch={setSearch} placeholder={tab === 'packed' ? 'Search product / SKU' : 'Search product / batch'}
+        search={search} onSearch={setSearch} placeholder={tab === 'packed' ? 'Search product' : 'Search product / batch'}
         actions={tab === 'packed' && canCreate ? <View style={{ marginRight: 10 }}><Act icon="plus" label="Opening stock" onPress={() => setOpening({})} /></View> : null}>
         {tabs}
         {kpis}
@@ -391,7 +393,7 @@ export default function FinishedGoodsScreen() {
           emptyIcon="warehouse" emptyTitle="No pack sizes" emptyMessage="Add a product size & MRP in Product & MRP first."
           card={(it) => ({
             letter: it.product_name.trim().charAt(0).toUpperCase(), color: colorFor(it.product_name),
-            title: `${it.product_name} · ${it.packing_size_label}`, subtitle: it.sku_code,
+            title: `${it.product_name} · ${it.packing_size_label}`, subtitle: SOURCE_LABEL[it.source_process],
             right: `${fmt(it.available)} pkts`, rightSub: kgText(it.available_kg),
             meta: [
               { icon: 'factory', text: `Made ${pktText(it.produced)}  ·  Sold ${pktText(it.sold)}  ·  At stalls ${pktText(it.at_stalls)}` },
@@ -422,7 +424,7 @@ export default function FinishedGoodsScreen() {
         onDismiss={() => setLotsId(null)} onChanged={() => load()} />
       <FgStockCardModal sku={ledger} onDismiss={() => setLedger(null)} />
       <OpeningStockModal visible={!!opening} packingRateId={opening?.packingRateId} onDismiss={() => setOpening(null)}
-        onSaved={(r) => { setOpening(null); load(); toast(`${r.quantity} packets of ${r.sku_code} added`); }} />
+        onSaved={(r) => { setOpening(null); load(); toast(`${r.quantity} packets added to stock`); }} />
       <SellLooseModal row={sell} onDismiss={() => setSell(null)}
         onSaved={(r) => { setSell(null); load(); toast(`${kg3(r.quantity_kg)} given to ${r.given_to} for ${money(r.amount)}`); }} />
       <LooseHistoryModal row={histRow} canEdit={canCreate} onDismiss={() => setHistId(null)} onChanged={load} onGive={(r) => { setHistId(null); setSell(r); }} />

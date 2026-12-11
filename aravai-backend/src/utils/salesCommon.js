@@ -34,8 +34,11 @@ const unitFactor = (unit) => UNIT_FACTOR[String(unit || '').toUpperCase()] || 1;
 const CN_MONEY = ['REFUND', 'CREDIT'];
 const CN_MONEY_SQL = "('REFUND','CREDIT')";
 // money credited on one invoice by posted credit notes: use with an invoice alias, e.g. creditedSql('i')
+// What lowers the balance: a CREDIT note always; a REFUND note only until the refund is paid (money handed back = the customer is square again).
+// Net sales still count every REFUND / CREDIT note (CN_MONEY_SQL).
+const cnBalanceSql = (cn = 'cn') => `(${cn}.resolution = 'CREDIT' OR (${cn}.resolution = 'REFUND' AND ${cn}.settlement_status = 'PENDING'))`;
 const creditedSql = (inv) => `COALESCE((SELECT SUM(cn.total_amount) FROM sales_credit_notes cn
-   WHERE cn.invoice_id = ${inv}.id AND cn.status = 'POSTED' AND cn.resolution IN ${CN_MONEY_SQL}), 0)`;
+   WHERE cn.invoice_id = ${inv}.id AND cn.status = 'POSTED' AND ${cnBalanceSql('cn')}), 0)`;
 
 /* ---------- customers ---------- */
 const CUSTOMER_TYPES = ['CUSTOMER', 'AGENCY', 'WHOLESALE', 'DISTRIBUTOR', 'RETAIL'];
@@ -73,5 +76,5 @@ function hsnSummary(lines, taxType) {
 
 module.exports = {
   r2, r3, r4, EPS, priceLine, enumOf, cleanLines, TAX_TYPES, PAYMENT_MODES, ORDER_OPEN, invoiceTotals, packKg, unitFactor,
-  CN_MONEY, CN_MONEY_SQL, creditedSql, CUSTOMER_TYPES, GST_STATES, stateFromGstin, stateCode, panFromGstin, hsnSummary,
+  CN_MONEY, CN_MONEY_SQL, cnBalanceSql, creditedSql, CUSTOMER_TYPES, GST_STATES, stateFromGstin, stateCode, panFromGstin, hsnSummary,
 };

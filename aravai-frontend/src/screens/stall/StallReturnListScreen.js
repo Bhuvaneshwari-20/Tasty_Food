@@ -44,7 +44,7 @@ export default function StallReturnListScreen({ navigation }) {
 
   const columns = [
     { key: 'return_no', title: 'Return', flex: 1.7, render: (r) => <CellMain letter={initial(r.stall_name)} color={colorFor(r.stall_name)} title={r.return_no} sub={stallText(r)} /> },
-    { key: 'return_date', title: 'Date', flex: 0.9, sort: (r) => String(r.return_date), render: (r) => <CellSub text={ymdOnly(r.return_date)} sub={r.created_by_name} /> },
+    { key: 'return_date', title: 'Date', flex: 0.9, sort: (r) => String(r.return_date), render: (r) => ymdOnly(r.return_date) },
     { key: 'products', title: 'Products returned', flex: 2, optional: true, render: (r) => <CellSub text={prodText(r)} sub={r.remarks} /> },
     { key: 'total_return_qty', title: 'Packets', flex: 0.7, align: 'right', mono: true, strong: true, sort: (r) => n(r.total_return_qty), render: (r) => fmt(r.total_return_qty) },
     { key: 'sales_amount', title: 'Stall sales', flex: 1, align: 'right', mono: true, optional: true, render: (r) => money(r.sales_amount) },

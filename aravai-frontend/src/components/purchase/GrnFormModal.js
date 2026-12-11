@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { Text } from 'react-native-paper';
 import api, { errMsg } from '../../api';
@@ -11,7 +11,7 @@ import useOptions from '../../hooks/useOptions';
 import { ErrorBox, ModalFooter, Label, InfoBox, todayStr } from '../FormBits';
 import { LineCard, TotalsBox } from './FormParts';
 import { num, qtyText } from '../../purchase';
-import { COLORS } from '../../theme';
+import { COLORS, money } from '../../theme';
 
 // Goods Receipt Note against an approved PO. received = accepted + rejected. Part deliveries = several GRNs.
 // Raw material POs: the accepted quantity is added to Material Stock.
@@ -23,6 +23,7 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
+  const lock = useRef(false); // one tap = one GRN = one stock inward
   const set = (k) => (val) => setF((p) => ({ ...p, [k]: val }));
   const setLine = (i, k) => (val) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: val } : l)));
 
@@ -33,13 +34,13 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
       const p = (await api.get(`/purchase/orders/${id}`)).data.data;
       setPo(p);
       setLines(p.lines.map((l) => ({ po_detail_id: l.id, name: l.material_description, unit: l.unit, ordered: l.ordered_qty, accepted_before: l.accepted_qty,
-        pending: l.pending_qty, unit_cost: l.unit_cost, received_qty: '', accepted_qty: '', remarks: '' })));
+        pending: l.pending_qty, unit_cost: l.unit_cost, po_rate: l.rate, received_qty: '', accepted_qty: '', remarks: '' })));
     } catch (x) { setErr(errMsg(x)); }
   };
 
   useEffect(() => {
     if (!visible) return;
-    setErrors({}); setErr(''); setSaving(false);
+    setErrors({}); setErr(''); setSaving(false); lock.current = false;
     setF({ po_id: poId || null, grn_date: todayStr(), invoice_no: '', invoice_date: '', challan_no: '', vehicle_no: '', remarks: '' });
     if (poId) loadPo(poId); else { setPo(null); setLines([]); }
   }, [visible, poId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -49,6 +50,7 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
   const raw = po?.indent_type === 'RAW_MATERIAL';
 
   const save = async () => {
+    if (lock.current) return;
     const e = {};
     if (!f.po_id) e.po = 'Select the purchase order';
     if (!f.invoice_no?.trim() && !f.challan_no?.trim()) e.invoice = 'Enter the invoice no or the challan no';
@@ -63,13 +65,13 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
     if (!any) e.lines = 'Enter the received quantity of at least one item';
     setErrors(e);
     if (Object.keys(e).length) return;
-    setSaving(true); setErr('');
+    lock.current = true; setSaving(true); setErr('');
     const body = { ...f, lines: lines.filter((l) => num(l.received_qty) > 0).map((l) => ({ po_detail_id: l.po_detail_id, received_qty: l.received_qty, accepted_qty: l.accepted_qty === '' ? l.received_qty : l.accepted_qty, remarks: l.remarks })) };
     try {
       const r = await api.post('/purchase/grns', body);
-      setSaving(false);
+      setSaving(false); lock.current = false;
       onSaved && onSaved(r.data.data);
-    } catch (x) { setErr(errMsg(x)); setSaving(false); }
+    } catch (x) { setErr(errMsg(x)); setSaving(false); lock.current = false; }
   };
 
   return (
@@ -108,13 +110,21 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
                         <FormField label="Rejected / damaged" value={rej ? String(Math.round(rej * 1000) / 1000) : ''} editable={false} onChangeText={() => {}} hint="Received - accepted" />
                       </FormRow>
                       <FormField label="Remarks" value={l.remarks} onChangeText={setLine(i, 'remarks')} maxLength={255} />
+                      <View style={{ backgroundColor: COLORS.surface2, borderRadius: 10, borderWidth: 1, borderColor: COLORS.line, padding: 10, marginBottom: 6 }}>
+                        <Text style={{ fontSize: 12.5, color: COLORS.textSoft, fontWeight: '600' }}>{`PO rate ${money(l.po_rate)} · GRN unit cost ${money(l.unit_cost)} (net, incl. GST)`}</Text>
+                        {acc(l) > 0 && (
+                          <Text style={{ fontSize: 12.5, color: COLORS.text, fontWeight: '700', marginTop: 4 }}>
+                            {raw ? `Stock inward: ${qtyText(acc(l), l.unit)} at ${money(l.unit_cost)} = ${money(Math.round(acc(l) * l.unit_cost * 100) / 100)}` : `Purchase value: ${qtyText(acc(l), l.unit)} × ${money(l.unit_cost)} = ${money(Math.round(acc(l) * l.unit_cost * 100) / 100)}`}
+                          </Text>
+                        )}
+                      </View>
                     </>
                   )}
                 </LineCard>
               );
             })}
             <ErrorBox text={errors.lines} />
-            <TotalsBox rows={[{ label: 'Value of accepted goods (incl. GST)', value: Math.round(value * 100) / 100, grand: true }]} />
+            <TotalsBox rows={[{ label: 'Total purchase value of accepted goods (incl. GST)', value: Math.round(value * 100) / 100, grand: true }]} />
           </>
         )}
         <FormField label="Remarks" value={f.remarks || ''} onChangeText={set('remarks')} maxLength={255} />
