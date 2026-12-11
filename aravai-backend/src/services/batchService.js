@@ -209,8 +209,7 @@ async function start(body, userId, ip) {
   const planId = body.prebatch_plan_id ? v.toId(body.prebatch_plan_id, 'pre-batch plan') : null;
   if (!planId && PREBATCH_REQUIRED) throw new AppError('Pre-batching lab testing is required. Create a pre-batch plan, get every raw material approved by the lab, then start batching', 409);
   // Filtering per material comes from the recipe (recipe rows are never edited after they are saved, so reading them here is safe).
-  const [recFlags] = await pool.query('SELECT material_id, needs_filtering, process_type FROM recipe_details WHERE recipe_id = ?', [recipeId]);
-  // processing of each material (Filtering Only / Filtering + Roasting / Roasting Only) is read from the recipe; needs_filtering follows it
+const [recFlags] = await pool.query('SELECT material_id, needs_filtering, process_type, needs_roasting, needs_grinding, needs_blending, needs_packing FROM recipe_details WHERE recipe_id = ?', [recipeId]);  // processing of each material (Filtering Only / Filtering + Roasting / Roasting Only) is read from the recipe; needs_filtering follows it
   const recipeProc = new Map(recFlags.map((r) => [r.material_id, r.process_type || (Number(r.needs_filtering) === 1 ? 'FILTER_ROAST' : 'ROAST_ONLY')]));
   const recipeFilter = new Map([...recipeProc].map(([k, p]) => [k, p !== 'ROAST_ONLY']));
 
@@ -260,8 +259,14 @@ async function start(body, userId, ip) {
   const processMode = 'SEQUENTIAL';
   const roastingMode = needsFiltering ? 'AFTER_FILTERING' : 'DIRECT';
   // the stage the batch waits at (the Filtering / Roasting cards decide what each material can do)
-  const nextStage = roastingMode === 'AFTER_FILTERING' ? 'FILTERING' : 'ROASTING';
-
+  // first stage = the first process that any material of this batch has ticked in the recipe (old recipes keep the old rule)
+  const picked = new Set(items.map((i) => i.material_id));
+  const exp = recFlags.filter((r) => picked.has(r.material_id) && r.needs_packing !== null && r.needs_packing !== undefined);
+  const anyFlag = (k) => exp.some((r) => Number(r[k]) === 1);
+  const nextStage = exp.length
+    ? (anyFlag('needs_filtering') ? 'FILTERING' : anyFlag('needs_roasting') ? 'ROASTING' : anyFlag('needs_grinding') ? 'GRINDING'
+      : anyFlag('needs_blending') ? 'BLENDING' : anyFlag('needs_packing') ? 'PACKING' : 'COMPLETED')
+    : (roastingMode === 'AFTER_FILTERING' ? 'FILTERING' : 'ROASTING');
   return withTransaction(async (conn) => {
     const [prod] = await conn.query('SELECT id, is_active FROM product_master WHERE id = ?', [productId]);
     if (!prod.length) throw new AppError('Product not found', 404);

@@ -478,8 +478,8 @@ async function advanceBatch(conn, batchId, user, ip) {
     const loss = Math.max(r3(held - totalKg), 0);
     const next = mats.some((m) => m.blend) ? 'BLENDING' : (mats.some((m) => m.pack) ? 'PACKING' : 'COMPLETED');
     const keepKg = next === 'COMPLETED' ? sideKg : goKg;
-    await conn.query('UPDATE batch_master SET current_stage = ?, current_output_kg = ?, total_wastage_kg = total_wastage_kg + ? WHERE id = ?', [next, keepKg, loss, batchId]);
-    if (next === 'PACKING') {
+    await conn.query("UPDATE batch_master SET current_stage = ?, current_output_kg = ?, total_wastage_kg = total_wastage_kg + ?, status = IF(? = 'COMPLETED', 'COMPLETED', status) WHERE id = ?", [next, keepKg, loss, next, batchId]);
+        if (next === 'PACKING') {
       const lab = require('./labTestService');
       if (typeof lab.createForFilterOnly === 'function') await lab.createForFilterOnly(conn, { batch_id: batchId, user_id: user.id });   // Packing without Blending: the finished-product lab test is created here
     }

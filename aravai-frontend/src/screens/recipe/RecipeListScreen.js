@@ -23,14 +23,8 @@ import { COLORS } from '../../theme';
 /* =====================================================================================================
  * Recipe Management (product-wise)
  *   The product is CREATED here (just the name). Its size + MRP are added later in Product & MRP.
- *   Every material of a product has a PROCESSES dropdown (checkboxes). Packing is always the last step.
- *   Blending is its own checkbox. It needs Grinding: ticking Blending ticks Grinding, unticking Grinding unticks Blending.
- *   Ticking Grinding ticks Blending by default (the old behaviour); untick it to skip Blending for that material.
- *   Supported combinations (they are saved with the same fields the backend already uses + needs_blending):
- *     Filtering + Roasting + Grinding : Filtering > Roasting > Grinding > (Blending) > Packing   (filter ticked, roast_type ROAST_ONLY)
- *     Roasting + Grinding             : Roasting > Grinding > (Blending) > Packing               (no filtering, roast_type ROAST_ONLY)
- *     Filtering only                  : Filtering > Packing                                      (roast_type FILTER_ONLY, no blending)
- *     Filtering + Grinding            : Filtering > Grinding > (Blending) > Packing              (filter ticked, no roasting)
+ *   Every material of a product has a PROCESSES dropdown (checkboxes: Filtering, Roasting, Grinding, Blending, Packing).
+ *   The material goes through the ticked processes ONLY. Nothing is ticked automatically and any combination is allowed (at least one must be ticked).
  *   Every change is saved as a new recipe version. KG PER 1 KG = kg of the material for 1 kg of finished product.
  * APIs: GET /products?include=recipe, GET /recipes?product_id=, GET /recipes/:id, POST /products, POST /recipes, PUT /recipes/:id,
  *       DELETE /products/:id?with_recipe=true, GET /materials
@@ -44,33 +38,23 @@ const SHOW = 8; // ingredient chips shown on a product card
 const PAL = { filter: COLORS.info, filterSoft: COLORS.infoBg, roast: COLORS.accentDeep, roastSoft: COLORS.accentSoft, partner: '#0E7490', blend: '#6D4FA3',
   line: COLORS.border, ink: COLORS.text, mute: COLORS.grey, bg: COLORS.surface2 };
 
-// processes a material can go through (Packing is always the last step and is not a choice)
+// processes a material can go through. Every box is independent: the material goes through the ticked processes only, nothing is added or ticked automatically
 const STEPS = [
   { key: 'F', label: 'Filtering', icon: 'filter-variant', c: PAL.filter },
   { key: 'R', label: 'Roasting', icon: 'fire', c: PAL.roast },
   { key: 'G', label: 'Grinding', icon: 'grain', c: PAL.partner },
   { key: 'B', label: 'Blending', icon: 'blender', c: PAL.blend },
+  { key: 'P', label: 'Packing', icon: 'package-variant-closed', c: PAL.mute },
 ];
-// selected processes -> the fields the backend saves. null = a combination that is not supported
-// (Blending without Grinding is not possible; Filtering only never has Blending)
+// selected processes -> the fields the backend keeps (null = nothing ticked)
 const deriveFR = (st) => {
-  if (st.B && !st.G) return null;
-  const blend = !!(st.G && st.B);
-  if (st.F && !st.R && !st.G) return { filter: true, roast: 'FILTER_ONLY', blend: false };
-  if (st.F && st.R && st.G) return { filter: true, roast: 'ROAST_ONLY', blend };
-  if (!st.F && st.R && st.G) return { filter: false, roast: 'ROAST_ONLY', blend };
-  if (st.F && !st.R && st.G) return { filter: true, roast: null, blend };
-  return null;
+  if (!st.F && !st.R && !st.G && !st.B && !st.P) return null;
+  return { filter: !!st.F, roast: st.R ? 'ROAST_ONLY' : (st.F && !st.G && !st.B && st.P ? 'FILTER_ONLY' : null), blend: !!st.B };
 };
-// saved fields -> selected processes (blend defaults to ticked, like old recipes)
-const stepsFrom = (filter, roast, blend = true) => {
-  if (filter && roast === 'FILTER_ONLY') return { F: true, R: false, G: false, B: false };
-  if (filter && roast) return { F: true, R: true, G: true, B: blend };
-  if (!filter && roast) return { F: false, R: true, G: true, B: blend };
-  return { F: true, R: false, G: true, B: blend };
-};
-const stepsText = (st) => [st.F && 'Filtering', st.R && 'Roasting', st.G && 'Grinding', st.B && 'Blending'].filter(Boolean).join(', ') || 'Select processes';
-const pathOf = (st) => [st.F && 'Filtering', st.R && 'Roasting', st.G && 'Grinding', st.B && st.G && 'Blending', 'Packing'].filter(Boolean).join(' → ');
+// saved recipe line -> selected processes (the backend sends `flow`; old lines get it derived there)
+const stepsFrom = (flow) => ({ F: !!flow.F, R: !!flow.R, G: !!flow.G, B: !!flow.B, P: !!flow.P });
+const stepsText = (st) => [st.F && 'Filtering', st.R && 'Roasting', st.G && 'Grinding', st.B && 'Blending', st.P && 'Packing'].filter(Boolean).join(', ') || 'Select processes';
+const pathOf = (st) => [st.F && 'Filtering', st.R && 'Roasting', st.G && 'Grinding', st.B && 'Blending', st.P && 'Packing'].filter(Boolean).join(' → ');
 const PROC_W = 380; // width of the Processes column
 
 export default function IngredientListScreen() {
@@ -162,8 +146,7 @@ export default function IngredientListScreen() {
               const r = roastOf(i);
               const old = r === 'ROAST_PARTNER';   // partner roasting was removed: such materials roast alone
               const roast = old ? 'ROAST_ONLY' : r;
-              const blend = i.needs_blending !== false && Number(i.needs_blending) !== 0;   // old recipes: ticked
-              const steps = stepsFrom(filterOf(i), roast, blend);
+              const steps = stepsFrom(i.flow || { F: filterOf(i), R: !!roast && roast !== 'FILTER_ONLY', G: roast !== 'FILTER_ONLY', B: Number(i.needs_blending) !== 0, P: true });
               return { material_id: i.material_id, name: i.material_name, filter: filterOf(i), roast, blend: steps.B, steps,
                 roast0: i.roast_type || null, rtouched: old, qty: Number(i.quantity_kg) ? String(Number(i.quantity_kg)) : '' };
             }));
@@ -179,23 +162,16 @@ export default function IngredientListScreen() {
     if (!usable(m)) { setErrs((e) => ({ ...e, list: `${m.name} is in ${m.unit}. Only GRAM or KG materials can be used in a recipe.` })); return; }
     if (items.some((i) => i.material_id === m.id)) return;
     // new material starts with nothing ticked: choose its processes in the dropdown
-    setItems((l) => [...l, { material_id: m.id, name: m.name, filter: false, roast: null, blend: false, steps: { F: false, R: false, G: false, B: false }, roast0: null, rtouched: true, qty: '' }]);
+    setItems((l) => [...l, { material_id: m.id, name: m.name, filter: false, roast: null, blend: false, steps: { F: false, R: false, G: false, B: false, P: false }, roast0: null, rtouched: true, qty: '' }]);
     setOpenRow(m.id);
     setErrs((e) => ({ ...e, list: '' }));
   };
-  // tick / untick one process of a material; the saved fields follow when the combination is supported
-  //   Grinding ticked   -> Blending ticked too (default); Grinding unticked -> Blending unticked
-  //   Blending ticked   -> Grinding ticked too (nothing to blend without Grinding)
-// tick / untick one process of a material; the saved fields follow when the combination is supported
-//   Grinding ticked   -> Blending is NOT ticked automatically (tick it yourself if needed)
-//   Grinding unticked -> Blending is unticked too (nothing to blend without Grinding)
-//   Blending ticked   -> Grinding is ticked too
-const toggleStep = (k, key) => setItems((l) => l.map((x, j) => {
-  if (j !== k) return x;
-  const steps = { ...x.steps, [key]: !x.steps[key] };
-  if (key === 'G' && !steps.G) steps.B = false;   // unticking Grinding also clears Blending
-  return { ...x, steps, ...(deriveFR(steps) || {}), rtouched: true };
-}));
+  // tick / untick one process of a material. Each box is independent (no automatic ticking)
+  const toggleStep = (k, key) => setItems((l) => l.map((x, j) => {
+    if (j !== k) return x;
+    const steps = { ...x.steps, [key]: !x.steps[key] };
+    return { ...x, steps, ...(deriveFR(steps) || { filter: false, roast: null, blend: false }), rtouched: true };
+  }));
   // kg of the material for 1 kg of finished product (used by Sales > Product Preparation to check ingredient stock)
   const setQty = (k, t) => setItems((l) => l.map((x, j) => (j === k ? { ...x, qty: t.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1') } : x)));
   const drop = (i) => { setItems((l) => l.filter((_, k) => k !== i)); setErrs((e) => ({ ...e, list: '' })); };
@@ -215,9 +191,7 @@ const toggleStep = (k, key) => setItems((l) => l.map((x, j) => {
     const bad = items.find((x) => !deriveFR(x.steps));
     if (!norm(pname) && !productId) e.product = 'Enter the product name';
     else if (!items.length) e.list = 'Add at least one ingredient';
-else if (bad) e.list = (!bad.steps.F && !bad.steps.R && !bad.steps.G && !bad.steps.B) ? `Select the processes for ${bad.name}`
-  : (bad.steps.B && !bad.steps.G) ? `${bad.name}: Blending needs Grinding. Tick Grinding too, or untick Blending`
-  : `${bad.name}: this combination of processes is not supported. See the red note under it`;
+else if (bad) e.list = `Select at least one process for ${bad.name}`;
       else if (!productId && !canNewProduct) e.product = 'This product does not exist and you cannot add new products. Ask an admin.';
     setErrs(e);
     if (Object.keys(e).length) return;
@@ -233,10 +207,10 @@ else if (bad) e.list = (!bad.steps.F && !bad.steps.R && !bad.steps.G && !bad.ste
       }
       // 1) save the ingredient list; the selected processes are turned into the fields the backend knows
       const next = items.map((x) => ({ ...x, ...deriveFR(x.steps) }));
-      const body = { ingredients: next.map((x) => ({ material_id: x.material_id, process_type: processOf(x.filter, x.roast), needs_filtering: x.filter,
+      const body = { ingredients: next.map((x) => ({ material_id: x.material_id, process_type: processOf(x.filter, x.roast), needs_filtering: !!x.steps.F,
         quantity_kg: x.qty === '' || x.qty === undefined ? 0 : x.qty,
         roast_type: x.roast,
-        needs_blending: !!x.blend })) };
+        needs_blending: !!x.steps.B, needs_roasting: !!x.steps.R, needs_grinding: !!x.steps.G, needs_packing: !!x.steps.P })) };
       if (rec) await api.put(`/recipes/${rec.id}`, body);
       else await api.post('/recipes', { product_id: pid, ...body });
       toast(productId ? 'Ingredients saved' : 'Recipe saved');
@@ -370,7 +344,7 @@ else if (bad) e.list = (!bad.steps.F && !bad.steps.R && !bad.steps.G && !bad.ste
                     <View style={{ marginTop: 10 }}>
                       <View style={s.legend}>
                         {[['Filtering', items.filter((x) => x.steps.F).length, PAL.filter], ['Roasting', items.filter((x) => x.steps.R).length, PAL.roast],
-                          ['Grinding', items.filter((x) => x.steps.G).length, PAL.partner], ['Blending', items.filter((x) => x.steps.B).length, PAL.blend]].map(([l, n, col]) => (
+                          ['Grinding', items.filter((x) => x.steps.G).length, PAL.partner], ['Blending', items.filter((x) => x.steps.B).length, PAL.blend], ['Packing', items.filter((x) => x.steps.P).length, PAL.mute]].map(([l, n, col]) => (
                           <View key={l} style={s.lg}><View style={[s.lgDot, { backgroundColor: col }]} /><Text style={s.lgText}>{`${n} ${l}`}</Text></View>
                         ))}
                       </View>
@@ -387,7 +361,7 @@ else if (bad) e.list = (!bad.steps.F && !bad.steps.R && !bad.steps.G && !bad.ste
                         {items.map((it, k) => {
                           const st = it.steps;
                           const okSteps = !!deriveFR(st);
-const none = !st.F && !st.R && !st.G && !st.B;
+const none = !st.F && !st.R && !st.G && !st.B && !st.P;
                           const isOpen = openRow === it.material_id;
                           const accent = st.R ? PAL.roast : st.F ? PAL.filter : PAL.mute;
                           const accentSoft = st.R ? PAL.roastSoft : st.F ? PAL.filterSoft : PAL.bg;
@@ -409,7 +383,7 @@ const none = !st.F && !st.R && !st.G && !st.B;
                               <Pressable onPress={() => setOpenRow(isOpen ? null : it.material_id)} accessibilityRole="button" accessibilityLabel={`Processes of ${it.name}`}
                                 style={[s.tFilt, { justifyContent: 'space-between' }, isOpen && { borderColor: PAL.filter }]}>
                                 <Text style={{ flex: 1, fontSize: 13, fontWeight: '800', color: okSteps ? COLORS.text : COLORS.danger }} numberOfLines={1}>
-                                  {none ? 'Select processes' : `${stepsText(st)}  +  Packing`}
+                                  {none ? 'Select processes' : stepsText(st)}
                                 </Text>
                                 <MCI name={isOpen ? 'chevron-up' : 'chevron-down'} size={20} color={PAL.mute} />
                               </Pressable>
@@ -422,18 +396,10 @@ const none = !st.F && !st.R && !st.G && !st.B;
                                       <Text style={s.dropText}>{o.label}</Text>
                                     </Pressable>
                                   ))}
-                                  <View style={[s.dropRow, { opacity: 0.55 }]}>
-                                    <MCI name="checkbox-marked" size={22} color={PAL.mute} />
-                                    <MCI name="package-variant-closed" size={15} color={PAL.mute} style={{ marginLeft: 8 }} />
-                                    <Text style={s.dropText}>Packing (always last)</Text>
-                                  </View>
                                 </View>
                               )}
                               <Text style={{ fontSize: 11.5, fontWeight: '700', marginTop: 4, color: okSteps ? PAL.mute : COLORS.danger }}>
-{none ? 'Tick the processes this material goes through'
-  : okSteps ? pathOf(st)
-  : (st.B && !st.G) ? 'Blending needs Grinding. Tick Grinding too, or untick Blending'
-  : 'Not supported. Use Filtering + Roasting + Grinding, Roasting + Grinding, Filtering only, or Filtering + Grinding'}                              </Text>
+{none ? 'Tick the processes this material goes through' : pathOf(st)}                              </Text>
                             </View>
                           );
                           const remove = <Pressable onPress={() => drop(k)} hitSlop={8} accessibilityLabel={`Remove ${it.name}`} style={s.nx}><MCI name="trash-can-outline" size={16} color={COLORS.danger} /></Pressable>;
@@ -452,7 +418,7 @@ const none = !st.F && !st.R && !st.G && !st.B;
                         })}
                       </ScrollView>
                       <Text style={s.hint}>{`KG PER 1 KG = how much of the material is needed to make 1 kg of the finished product (include loss in processing). Total now: ${(Math.round(items.reduce((a, x) => a + (Number(x.qty) || 0), 0) * 1000) / 1000)} kg per kg. Sales uses it to check ingredient stock before production.`}</Text>
-                      <Text style={s.hint}>Open PROCESSES and tick the steps the material goes through. Packing is always last. Blending needs Grinding: ticking Grinding ticks Blending too (untick it to skip Blending), and ticking Blending ticks Grinding. Allowed: Filtering + Roasting + Grinding, Roasting + Grinding, Filtering only (straight to Packing), Filtering + Grinding. Every change is saved as a new recipe version.</Text>
+                      <Text style={s.hint}>Open PROCESSES and tick the steps the material goes through. The material goes through the ticked processes only, in the order Filtering, Roasting, Grinding, Blending, Packing. Nothing is ticked automatically. Tick at least one. Every change is saved as a new recipe version.</Text>
                     </View>
                   )}
                   {!!errs.list && <Text style={s.error}>{errs.list}</Text>}
