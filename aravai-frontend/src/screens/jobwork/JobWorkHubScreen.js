@@ -15,7 +15,6 @@ import DataTable, { CellMain } from '../../components/ui/DataTable';
 import { ErrorBox, ModalFooter } from '../../components/FormBits';
 import { todayStr } from '../../productionUtils';
 import { COLORS, fmt } from '../../theme';
-import { CoverStockTab, SendCoversTab, ReceiveFilledTab, VendorBalanceTab, SemiyaFgTab } from './SemiyaTabs';
 import { ReceiveReadyTab, LabelStatusTab, AsafoetidaFgTab } from './AsafoetidaTabs';
 
 /* Packing & Job Work - ONE screen, three tabs (the covers / boxes themselves are normal materials in Material Master):
@@ -29,26 +28,18 @@ const TABS = [
   { key: 'receipt', label: 'Receive Goods', icon: 'package-variant-closed-plus' },
 ];
 
-// Two extra processes sit beside the general screens. Each has its own tabs and its own API (/job-work/semiya, /job-work/asafoetida).
+// Asafoetida sits beside the general screens with its own tabs and its own API (/job-work/asafoetida). Semiya uses the general Seal & Job Work screens.
 const PROCESSES = [
   { key: 'general', label: 'Seal & Job Work', icon: 'stamper' },
-  { key: 'semiya', label: 'Semiya', icon: 'noodles' },
   { key: 'asafoetida', label: 'Asafoetida', icon: 'label-outline' },
-];
-const SEMIYA_TABS = [
-  { key: 'covers', label: 'Cover Stock', icon: 'package-variant' },
-  { key: 'send', label: 'Send Covers to Vendor', icon: 'truck-delivery-outline' },
-  { key: 'receive', label: 'Receive Filled Semiya', icon: 'package-variant-closed-plus' },
-  { key: 'balance', label: 'Vendor Pending Balance', icon: 'scale-balance' },
-  { key: 'fg', label: 'Semiya Finished Goods', icon: 'warehouse' },
 ];
 const ASAFOETIDA_TABS = [
   { key: 'receive', label: 'Receive Ready-filled', icon: 'package-variant-closed-plus' },
   { key: 'label', label: 'Label Status', icon: 'label-outline' },
   { key: 'fg', label: 'Asafoetida Finished Goods', icon: 'warehouse' },
 ];
-const TABS_OF = { general: TABS, semiya: SEMIYA_TABS, asafoetida: ASAFOETIDA_TABS };
-const FIRST_TAB = { general: 'seal', semiya: 'covers', asafoetida: 'receive' };
+const TABS_OF = { general: TABS, asafoetida: ASAFOETIDA_TABS };
+const FIRST_TAB = { general: 'seal', asafoetida: 'receive' };
 
 const unitOf = (u) => String(u || '').toLowerCase();
 const day = (d) => String(d).slice(0, 10);
@@ -77,7 +68,7 @@ function SealModal({ visible, lk, onDismiss, onSaved }) {
       footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} label="Save Entry" />}>
       <View>
         <SelectField label="Cover (from Material Master) *" value={f.material_id} options={options} onChange={set('material_id')} />
-        {!lk.materials.length && <Text style={{ color: COLORS.warn, fontSize: 12.5, fontWeight: '600', marginBottom: 6 }}>No material yet. Add the cover in Material Master first.</Text>}
+        {!lk.materials.length && <Text style={{ color: COLORS.warn, fontSize: 12.5, fontWeight: '600', marginBottom: 6 }}>No cover yet. Add a material with "cover" in its name (e.g. semiya cover) in Material Master.</Text>}
         <DateField label="Date *" value={f.seal_date} onChangeText={set('seal_date')} />
         <FormRow>
           <FormField label="Sealed quantity *" digits value={f.sealed_qty} onChangeText={set('sealed_qty')} />
@@ -142,9 +133,11 @@ function IssueModal({ visible, lk, onDismiss, onSaved }) {
   const set = (k) => (x) => setF((p) => ({ ...p, [k]: x }));
   useEffect(() => { if (visible) { setF(blank()); setErr(''); setSaving(false); } }, [visible]); // eslint-disable-line
   const vendors = lk.vendors.map((x) => ({ value: x.id, label: x.vendor_name }));
-  const mats = lk.materials.map((m) => ({ value: m.id, label: `${m.material_name} (stock ${fmt(m.current_stock)} ${unitOf(m.unit)})` }));
+  // only covers that are already sealed can be sent (unsealed stock is not listed)
+  const sealedCovers = lk.materials.filter((m) => m.sealed_available > 0);
+  const mats = sealedCovers.map((m) => ({ value: m.id, label: `${m.material_name} (sealed ${fmt(m.sealed_available)} ${unitOf(m.unit)})` }));
   const packs = lk.packs.map((p) => ({ value: p.id, label: `${p.product_name} ${p.packing_size_label}` }));
-  const mat = lk.materials.find((m) => m.id === f.material_id);
+  const mat = sealedCovers.find((m) => m.id === f.material_id);
   const save = async () => {
     if (!f.vendor_id) return setErr('Select the vendor');
     if (!f.material_id) return setErr('Select the cover');
@@ -159,12 +152,13 @@ function IssueModal({ visible, lk, onDismiss, onSaved }) {
       footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} label="Send" />}>
       <View>
         <SelectField label="Vendor *" value={f.vendor_id} options={vendors} onChange={set('vendor_id')} />
-        <SelectField label="Cover (from Material Master) *" value={f.material_id} options={mats} onChange={set('material_id')} />
+        <SelectField label="Sealed cover *" value={f.material_id} options={mats} onChange={set('material_id')} />
+        {!mats.length && <Text style={{ color: COLORS.warn, fontSize: 12.5, fontWeight: '600', marginBottom: 6 }}>No sealed cover yet. Do Seal Printing first.</Text>}
         <FormRow>
           <FormField label={`Quantity sent${mat ? ` (${unitOf(mat.unit)})` : ''} *`} numeric value={f.quantity} onChangeText={set('quantity')} />
           <DateField label="Date *" value={f.issue_date} onChangeText={set('issue_date')} />
         </FormRow>
-        {!!mat && <Text style={hint}>{`In stock now: ${fmt(mat.current_stock)} ${unitOf(mat.unit)}`}</Text>}
+        {!!mat && <Text style={hint}>{`Sealed and ready to send: ${fmt(mat.sealed_available)} ${unitOf(mat.unit)}`}</Text>}
         <SelectField label="Goods expected back (optional)" value={f.packing_rate_id} options={packs} onChange={set('packing_rate_id')} />
         <FormField label="Challan / reference no" value={f.reference_no} onChangeText={set('reference_no')} maxLength={60} />
         <FormField label="Remarks" value={f.remarks} onChangeText={set('remarks')} maxLength={255} />
@@ -221,7 +215,7 @@ function IssueTab({ lk, canAdd, onToast }) {
 
 /* ---------------- 3. Receive goods ---------------- */
 function ReceiptModal({ visible, lk, openIssues, onDismiss, onSaved }) {
-  const blank = () => ({ issue_id: null, receipt_date: todayStr(), goods_qty: '', packing_rate_id: null, unit_cost: '', covers_returned: '', covers_damaged: '', reference_no: '', remarks: '', close_issue: false });
+  const blank = () => ({ issue_id: null, receipt_date: todayStr(), goods_qty: '', goods_weight: '', packing_rate_id: null, unit_cost: '', covers_returned: '', covers_damaged: '', reference_no: '', remarks: '', close_issue: false });
   const [f, setF] = useState(blank());
   const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
@@ -235,6 +229,13 @@ function ReceiptModal({ visible, lk, openIssues, onDismiss, onSaved }) {
   const issues = openIssues.map((i) => ({ value: i.id, label: `${i.issue_no} · ${i.vendor_name} · ${i.material_name} (with vendor ${fmt(i.balance)})` }));
   const packs = lk.packs.map((p) => ({ value: p.id, label: `${p.product_name} ${p.packing_size_label}` }));
   const incoming = (Number(f.goods_qty) || 0) + (Number(f.covers_returned) || 0) + (Number(f.covers_damaged) || 0);
+  // weighed kg -> packets we should have (kg x 1000 / pack grams) so a wrong count is noticed
+  const pk = lk.packs.find((p) => p.id === f.packing_rate_id);
+  const kg = Number(f.goods_weight) || 0;
+  const grams = pk ? Number(pk.weight_grams) || 0 : 0;
+  const expected = kg > 0 && grams > 0 ? Math.round((kg * 1000) / grams) : 0;
+  const counted = Number(f.goods_qty) || 0;
+  const diff = expected && counted ? counted - expected : 0;
   const left = issue ? Math.round((issue.balance - incoming) * 1000) / 1000 : 0;
   const save = async () => {
     if (!f.issue_id) return setErr('Select the job work sent to the vendor');
@@ -254,15 +255,19 @@ function ReceiptModal({ visible, lk, openIssues, onDismiss, onSaved }) {
         <DateField label="Date *" value={f.receipt_date} onChangeText={set('receipt_date')} />
         <SelectField label="Goods that came back (product + pack) *" value={f.packing_rate_id} options={packs} onChange={set('packing_rate_id')} />
         <FormRow>
-          <FormField label="Goods received (packets) *" digits value={f.goods_qty} onChangeText={set('goods_qty')} />
+          <FormField label="Weight received (kg)" numeric value={f.goods_weight} onChangeText={set('goods_weight')} hint="Weigh first, then count" />
+          <FormField label="Packets counted (nos) *" digits value={f.goods_qty} onChangeText={set('goods_qty')} />
+        </FormRow>
+        {!!expected && <Text style={diff ? { color: COLORS.warn, fontSize: 12.5, fontWeight: '700', marginBottom: 6 } : hint}>{`${fmt(kg)} kg ÷ ${fmt(grams)} g = ${fmt(expected)} packets expected${diff ? ` · you entered ${fmt(counted)} (${diff < 0 ? `${fmt(-diff)} less` : `${fmt(diff)} more`})` : ''}`}</Text>}
+        <FormRow>
           <FormField label="Cost per packet (optional)" numeric value={f.unit_cost} onChangeText={set('unit_cost')} />
+          <FormField label="Challan / reference no" value={f.reference_no} onChangeText={set('reference_no')} maxLength={60} />
         </FormRow>
         <FormRow>
           <FormField label="Unused covers returned" numeric value={f.covers_returned} onChangeText={set('covers_returned')} hint="Go back to the material stock" />
           <FormField label="Covers damaged" numeric value={f.covers_damaged} onChangeText={set('covers_damaged')} hint="Spoiled at the vendor" />
         </FormRow>
         {!!issue && <Text style={hint}>{`With vendor now: ${fmt(issue.balance)} ${unitOf(issue.unit)} · after this receipt: ${fmt(Math.max(left, 0))}`}</Text>}
-        <FormField label="Challan / reference no" value={f.reference_no} onChangeText={set('reference_no')} maxLength={60} />
         <FormField label="Remarks" value={f.remarks} onChangeText={set('remarks')} maxLength={255} />
         <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 6 }}>
           <Switch value={!!f.close_issue} onValueChange={set('close_issue')} color={COLORS.green} />
@@ -299,6 +304,7 @@ function ReceiptTab({ lk, canAdd, onToast }) {
     { key: 'receipt_date', title: 'Date', flex: 0.8, render: (r) => day(r.receipt_date) },
     { key: 'issue_no', title: 'Job work', flex: 1.2, render: (r) => <CellMain title={r.issue_no} sub={r.vendor_name} icon="package-variant-closed-plus" /> },
     { key: 'goods_name', title: 'Goods', flex: 1.4, render: (r) => r.goods_name || '-' },
+    { key: 'goods_weight', title: 'Weight (kg)', flex: 0.8, align: 'right', render: (r) => (r.goods_weight ? fmt(r.goods_weight) : '-') },
     { key: 'goods_qty', title: 'Packets added', flex: 0.9, align: 'right', strong: true, render: (r) => fmt(r.goods_qty) },
     { key: 'covers_returned', title: 'Returned', flex: 0.7, align: 'right', render: (r) => fmt(r.covers_returned) },
     { key: 'covers_damaged', title: 'Damaged', flex: 0.7, align: 'right', color: (r) => (r.covers_damaged > 0 ? COLORS.danger : COLORS.text), render: (r) => fmt(r.covers_damaged) },
@@ -333,7 +339,7 @@ export default function JobWorkHubScreen() {
   const pickProcess = (p) => { setProcess(p); setTab(FIRST_TAB[p]); setNote(''); };
 
   // dropdown data of the general screens (stock figures change after every entry, so it is read again whenever the tab changes).
-  // Semiya / Asafoetida forms load their own dropdown data each time a form opens.
+  // The Asafoetida forms load their own dropdown data each time a form opens.
   useEffect(() => {
     if (process !== 'general') return undefined;
     let live = true;
@@ -385,11 +391,6 @@ export default function JobWorkHubScreen() {
       {process === 'general' && tab === 'seal' && <SealTab lk={lk} canAdd={canAdd} onToast={setNote} />}
       {process === 'general' && tab === 'issue' && <IssueTab lk={lk} canAdd={canAdd} onToast={setNote} />}
       {process === 'general' && tab === 'receipt' && <ReceiptTab lk={lk} canAdd={canAdd} onToast={setNote} />}
-      {process === 'semiya' && tab === 'covers' && <CoverStockTab canAdd={canAdd} onToast={setNote} />}
-      {process === 'semiya' && tab === 'send' && <SendCoversTab canAdd={canAdd} onToast={setNote} />}
-      {process === 'semiya' && tab === 'receive' && <ReceiveFilledTab canAdd={canAdd} onToast={setNote} />}
-      {process === 'semiya' && tab === 'balance' && <VendorBalanceTab />}
-      {process === 'semiya' && tab === 'fg' && <SemiyaFgTab />}
       {process === 'asafoetida' && tab === 'receive' && <ReceiveReadyTab canAdd={canAdd} onToast={setNote} />}
       {process === 'asafoetida' && tab === 'label' && <LabelStatusTab canAdd={canAdd} onToast={setNote} />}
       {process === 'asafoetida' && tab === 'fg' && <AsafoetidaFgTab />}

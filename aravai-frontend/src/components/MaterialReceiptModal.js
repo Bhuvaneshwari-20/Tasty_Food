@@ -83,7 +83,7 @@ export default function MaterialReceiptModal({ visible, materialId, editReceipt,
     if (Object.keys(e).length) return;
     lock.current = true; setSaving(true); setErr('');
     try {
-      const body = { ...f, unit: needsUnit ? f.unit : undefined, quantity: Number(f.quantity), purchase_rate: rateN, reference_no: f.reference_no.trim(), remarks: (f.remarks || '').trim() };
+      const body = { ...f, unit: needsUnit ? f.unit : undefined, quantity: Number(f.quantity), purchase_rate: rateN, unit_cost: rateN, reference_no: f.reference_no.trim(), remarks: (f.remarks || '').trim() };
       const r = receiptId ? await api.put(`/stock/receipts/${receiptId}`, body) : await api.post('/stock/receipts', body);
       setSaving(false); lock.current = false;
       onSaved && onSaved({ ...r.data.data, edited: !!receiptId });

@@ -82,4 +82,7 @@ module.exports = async function ensureJobWorkProcess(pool) {
       KEY idx_jwal_receipt (receipt_id),
       UNIQUE KEY uq_jwal_client_ref (client_ref)
     )`);
+  // weight (kg) of the filled goods the vendor gave back (Semiya) and number of boxes received (Asafoetida)
+  await addColumn(pool, 'jw_receipt', 'goods_weight', 'DECIMAL(12,3) NULL');
+  await addColumn(pool, 'jw_asa_receipt', 'received_boxes', 'INT NULL');
 };

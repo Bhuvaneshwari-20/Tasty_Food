@@ -38,7 +38,8 @@ const kpis = (t) => [
   ['close-circle-outline', COLORS.danger, fmt(t.rejected), 'Rejected'],
 ];
 const qtyCols = [
-  { key: 'received_qty', title: 'Received', flex: 0.8, align: 'right', strong: true, sort: (r) => n0(r.received_qty), render: (r) => fmt(r.received_qty) },
+  { key: 'received_boxes', title: 'Boxes', flex: 0.6, align: 'right', sort: (r) => n0(r.received_boxes), render: (r) => (r.received_boxes ? fmt(r.received_boxes) : '-') },
+  { key: 'received_qty', title: 'Received (nos)', flex: 0.9, align: 'right', strong: true, sort: (r) => n0(r.received_qty), render: (r) => fmt(r.received_qty) },
   { key: 'pending_qty', title: 'Pending label', flex: 0.9, align: 'right', sort: (r) => n0(r.pending_qty), color: (r) => (n0(r.pending_qty) > 0 ? COLORS.warn : COLORS.textSoft), render: (r) => fmt(r.pending_qty) },
   { key: 'completed_qty', title: 'Completed', flex: 0.8, align: 'right', sort: (r) => n0(r.completed_qty), color: (r) => (n0(r.completed_qty) > 0 ? COLORS.ok : COLORS.textSoft), render: (r) => fmt(r.completed_qty) },
   { key: 'rejected_qty', title: 'Rejected', flex: 0.8, align: 'right', sort: (r) => n0(r.rejected_qty), color: (r) => (n0(r.rejected_qty) > 0 ? COLORS.danger : COLORS.textSoft), render: (r) => fmt(r.rejected_qty) },
@@ -50,7 +51,7 @@ const rowMeta = (r) => [
 
 /* ---------------- 1. Receive ready-filled products ---------------- */
 function ReceiveModal({ visible, onDismiss, onSaved }) {
-  const blank = () => ({ vendor_id: null, product_id: null, packing_rate_id: null, received_qty: '', receipt_date: todayStr(), reference_no: '', label_name: '', label_details: '', remarks: '' });
+  const blank = () => ({ vendor_id: null, product_id: null, packing_rate_id: null, received_boxes: '', received_qty: '', receipt_date: todayStr(), reference_no: '', label_name: '', label_details: '', remarks: '' });
   const [f, setF] = useState(blank());
   const [errs, setErrs] = useState({});
   const ref = useRef('');
@@ -60,6 +61,7 @@ function ReceiveModal({ visible, onDismiss, onSaved }) {
   useEffect(() => { if (visible) { setF(blank()); setErrs({}); setErr(''); ref.current = newRef('arec'); } }, [visible]); // eslint-disable-line
   const product = lk.products.find((p) => p.id === f.product_id);
   const packs = ((product && product.packs) || []).map((k) => ({ value: k.id, label: k.packing_size_label }));
+  const packLabel = ((packs.find((k) => k.value === f.packing_rate_id)) || {}).label || '';
   const pickProduct = (id) => {
     const p = lk.products.find((x) => x.id === id);
     const one = p && p.packs && p.packs.length === 1 ? p.packs[0].id : null;
@@ -71,14 +73,15 @@ function ReceiveModal({ visible, onDismiss, onSaved }) {
     if (!f.vendor_id) e.vendor_id = 'Select the vendor';
     if (!f.product_id) e.product_id = 'Select the product';
     else if (!f.packing_rate_id) e.packing_rate_id = 'Select the pack size';
-    if (!(n0(f.received_qty) > 0)) e.received_qty = 'Enter the received quantity';
+    if (!(n0(f.received_boxes) > 0)) e.received_boxes = 'Enter the number of boxes';
+    if (!(n0(f.received_qty) > 0)) e.received_qty = 'Enter the number of packs (nos)';
     if (!DATE_RE.test(f.receipt_date)) e.receipt_date = 'Use YYYY-MM-DD';
     if (!f.label_name.trim()) e.label_name = 'Enter the company name on the sticker / label';
     setErrs(e);
     if (Object.keys(e).length) return;
     run(async () => {
       const r = await api.post(`${API}/receipts`, { ...f, label_name: f.label_name.trim(), label_details: f.label_details.trim(), client_ref: ref.current });
-      onSaved(`${r.data.data.receipt_no} · ${fmt(n0(f.received_qty))} packs received, label pending`);
+      onSaved(`${r.data.data.receipt_no} · ${fmt(n0(f.received_boxes))} boxes (${fmt(n0(f.received_qty))} packs) received, label pending`);
     });
   };
   return (
@@ -94,9 +97,11 @@ function ReceiveModal({ visible, onDismiss, onSaved }) {
           <DateField label="Date *" value={f.receipt_date} onChangeText={set('receipt_date')} error={errs.receipt_date} />
         </FormRow>
         <FormRow>
-          <FormField label="Received quantity (packs) *" digits value={f.received_qty} onChangeText={set('received_qty')} error={errs.received_qty} />
-          <FormField label="Challan / reference no" value={f.reference_no} onChangeText={set('reference_no')} maxLength={60} />
+          <FormField label="Boxes received *" digits value={f.received_boxes} onChangeText={set('received_boxes')} error={errs.received_boxes} />
+          <FormField label="Total packs (nos) *" digits value={f.received_qty} onChangeText={set('received_qty')} error={errs.received_qty} />
         </FormRow>
+        {n0(f.received_boxes) > 0 && n0(f.received_qty) > 0 && <Text style={hint}>{`${fmt(n0(f.received_boxes))} boxes = ${fmt(n0(f.received_qty))} packs${packLabel ? ` of ${packLabel}` : ''} (${fmt(Math.round((n0(f.received_qty) / n0(f.received_boxes)) * 100) / 100)} packs per box)`}</Text>}
+        <FormField label="Challan / reference no" value={f.reference_no} onChangeText={set('reference_no')} maxLength={60} />
         <FormField label="Company name on sticker / label *" value={f.label_name} onChangeText={set('label_name')} error={errs.label_name} maxLength={120} />
         <FormField label="Label details" value={f.label_details} onChangeText={set('label_details')} maxLength={255} hint="Sticker type, size, batch / MRP print etc." />
         <FormField label="Remarks" value={f.remarks} onChangeText={set('remarks')} maxLength={255} />
@@ -127,7 +132,7 @@ export function ReceiveReadyTab({ canAdd, onToast }) {
       <DataTable columns={columns} data={shown} noun="receipt" loading={loading} error={err} onRetry={reload}
         emptyIcon="package-variant-closed-plus" emptyTitle={search ? 'No match' : 'Nothing received yet'} emptyMessage={search ? 'Try another name.' : 'Press "Receive Products" when the vendor delivers ready-filled packs.'}
         card={(r) => ({ icon: 'package-variant-closed-plus', title: `${r.product_name} · ${r.packing_size_label}`, subtitle: `${r.receipt_no} · ${r.vendor_name} · ${day(r.receipt_date)}`,
-          right: `${fmt(r.received_qty)} packs`, rightSub: 'received', meta: rowMeta(r), badges: [statusBadge(r)] })} />
+          right: `${fmt(r.received_qty)} packs`, rightSub: r.received_boxes ? `${fmt(r.received_boxes)} boxes received` : 'received', meta: rowMeta(r), badges: [statusBadge(r)] })} />
       <ReceiveModal visible={add} onDismiss={() => setAdd(false)} onSaved={(m) => { setAdd(false); onToast(m); reload(); }} />
     </View>
   );

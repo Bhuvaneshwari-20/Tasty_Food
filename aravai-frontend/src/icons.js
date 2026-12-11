@@ -16,10 +16,6 @@ export const ICON = {
   "customer_receipt": "cash-plus",
   "sales_dashboard": "view-dashboard-outline",
   "sales_return": "keyboard-return",
-  "stall": "storefront-outline",
-  "stall_dashboard": "view-dashboard-outline",
-  "stall_reports": "chart-box-outline",
-  "stall_returns": "keyboard-return",
   "sales_dispatch": "truck-delivery-outline",
   "stock_flow": "swap-vertical-bold",
     "order_dispatch": "truck-check-outline",
@@ -41,14 +37,11 @@ export const ICON = {
   "blending": "blender",
   "machine": "cogs",
   "packing": "package-variant-closed",
-   "job_work": "stamper",
-
-
+  "job_work": "stamper",
    "bundling": "package-variant",
     "bundle_size": "format-list-numbered",
 
     "lab_test": "flask-outline",
-       "prebatch": 'flask-outline',
       "lab_config": "flask-outline",
   "finished_goods": "warehouse",
   "reports": "chart-line",

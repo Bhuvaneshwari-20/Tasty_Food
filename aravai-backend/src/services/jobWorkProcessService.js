@@ -281,7 +281,7 @@ async function asaLookups() {
 
 const ASA_SELECT = `
   SELECT a.id, a.receipt_no, a.receipt_date, a.vendor_id, ven.vendor_name, a.product_id, p.product_name, a.packing_rate_id, r.packing_size_label,
-         a.received_qty, COALESCE(l.done, 0) AS completed_qty, COALESCE(l.rej, 0) AS rejected_qty,
+         a.received_boxes, a.received_qty, COALESCE(l.done, 0) AS completed_qty, COALESCE(l.rej, 0) AS rejected_qty,
          a.label_name, a.label_details, a.reference_no, a.remarks, u.full_name AS user_name
     FROM jw_asa_receipt a
     JOIN vendors ven ON ven.id = a.vendor_id JOIN product_master p ON p.id = a.product_id JOIN product_packing_rates r ON r.id = a.packing_rate_id JOIN users u ON u.id = a.user_id
@@ -305,6 +305,8 @@ async function asaReceiptCreate(body, userId, ip) {
   const rateId = v.toId(body.packing_rate_id, 'pack size');
   const qty = v.intRange(body.received_qty, 'Received quantity', 1, MAX_QTY);
   if (!qty) throw new AppError('Enter the received quantity');
+  const boxes = v.intRange(body.received_boxes, 'Boxes received', 1, MAX_QTY, 0);
+  if (!boxes) throw new AppError('Enter the number of boxes received');
   const date = v.date(body.receipt_date, 'Date');
   const labelName = v.reqStr(body.label_name, 'Company name on the label', 120);
   const labelDetails = v.optStr(body.label_details, 'Label details', 255);
@@ -319,11 +321,11 @@ async function asaReceiptCreate(body, userId, ip) {
     const pk = await packOk(conn, rateId, 'BOUGHT_OUT');
     if (pk.product_id !== productId) throw new AppError('Select a pack size of this product', 409);
     const [r] = await conn.query(
-      `INSERT INTO jw_asa_receipt (receipt_date, vendor_id, product_id, packing_rate_id, received_qty, label_name, label_details, reference_no, remarks, client_ref, user_id)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?)`, [date, vendorId, productId, rateId, qty, labelName, labelDetails, refNo, remarks, ref, userId]);
+      `INSERT INTO jw_asa_receipt (receipt_date, vendor_id, product_id, packing_rate_id, received_boxes, received_qty, label_name, label_details, reference_no, remarks, client_ref, user_id)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, [date, vendorId, productId, rateId, boxes, qty, labelName, labelDetails, refNo, remarks, ref, userId]);
     const no = `AR-${String(r.insertId).padStart(4, '0')}`;
     await conn.query('UPDATE jw_asa_receipt SET receipt_no = ? WHERE id = ?', [no, r.insertId]);
-    await audit({ userId, action: 'CREATE', table: 'jw_asa_receipt', recordId: r.insertId, newValues: { receipt_no: no, vendor_id: vendorId, packing_rate_id: rateId, qty }, ip }, conn);
+    await audit({ userId, action: 'CREATE', table: 'jw_asa_receipt', recordId: r.insertId, newValues: { receipt_no: no, vendor_id: vendorId, packing_rate_id: rateId, boxes, qty }, ip }, conn);
     return { id: r.insertId, receipt_no: no, vendor_name: ven[0].vendor_name, received_qty: qty };
   });
 }
