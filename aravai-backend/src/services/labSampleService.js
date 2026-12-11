@@ -84,6 +84,8 @@ async function consume(conn, { sample, test, grams, userId }) {
     const [[b]] = await conn.query('SELECT current_output_kg FROM batch_master WHERE id = ? FOR UPDATE', [sample.batch_id]);
     if (kg > Number(d.weighed_qty) - Number(u.used) - EPS / 10 || kg > Number(b.current_output_kg)) throw new AppError('The sample is more than the batched quantity left', 409);
     await conn.query('UPDATE batch_master SET current_output_kg = current_output_kg - ? WHERE id = ?', [kg, sample.batch_id]);
+        const [run] = await conn.query("SELECT id FROM process_sessions WHERE batch_id = ? AND material_id = ? AND status <> 'CANCELLED' LIMIT 1", [sample.batch_id, sample.material_id]);
+    if (run.length) throw new AppError('Processing already started. The sample cannot be deducted now', 409);
   } else {
     const [[b]] = await conn.query('SELECT current_output_kg, batch_no FROM batch_master WHERE id = ? FOR UPDATE', [sample.batch_id]);
     const [[pk]] = await conn.query("SELECT COALESCE(SUM(total_packing_weight), 0) AS p FROM packing_details WHERE batch_id = ? AND status <> 'CANCELLED'", [sample.batch_id]);
@@ -129,7 +131,7 @@ async function saveMoisture(sampleIdRaw, body, userId, ip) {
     if (!sample) throw new AppError('Sample not found', 404);
     const t = await currentTest(conn, sample, 'MOISTURE');
     if (!t.is_current) throw new AppError('This attempt was replaced by a retest. Open the latest attempt', 409);
-    if (['PASS', 'FAIL'].includes(t.result) && t.approved_at) throw new AppError('This test is already approved / decided. Use Retest', 409);
+    if (t.approved_at || t.result === 'FAIL') throw new AppError('This test is already decided. Use Retest', 409);
     if (calc.sample_g * 1000 > Number(sample.sample_qty_g) * 1000 + 1) throw new AppError(`The tested portion (${calc.sample_g} g) is more than the sample collected (${sample.sample_qty_g} g)`, 409);
 
     const [[ex]] = await conn.query('SELECT sample_g FROM lab_sample_consumption WHERE lab_test_id = ? FOR UPDATE', [t.id]);
@@ -227,10 +229,41 @@ async function decideTest(idRaw, body, userId, ip, approve) {
     if (!t || t.stage !== 'SAMPLE') throw new AppError('Sample test not found', 404);
     if (!t.is_current) throw new AppError('This attempt was replaced by a retest', 409);
     if (t.result !== 'PASS') throw new AppError(`Approval is possible only after the result is PASS (now ${String(t.result).replace(/_/g, ' ')})`, 409);
-    if (t.approved_at) throw new AppError('This test has already been decided', 409);
+   if (t.approved_at || t.result === 'FAIL') throw new AppError('This test is already decided. Use Retest', 409);
     await conn.query('UPDATE lab_tests SET approved_by = ?, approved_at = NOW(), qc_approved_qty = ?, qc_remarks = ? WHERE id = ?', [userId, approve ? 1 : 0, remarks, id]);
     await audit({ userId, action: approve ? 'APPROVE' : 'REJECT', table: 'lab_tests', recordId: id, newValues: { test_type: t.test_type, remarks }, ip }, conn);
     return { id, approved: approve };
   });
 }
-module.exports = { createSample, saveMoisture, listSamples, STAGES ,saveMeasure, sieveDefaults,decideTest};
+
+async function assertBlendTestsDone(conn, batchId) {
+  const [[b]] = await conn.query('SELECT p.product_name FROM batch_master b JOIN product_master p ON p.id = b.product_id WHERE b.id = ?', [batchId]);
+  const need = ['MOISTURE', 'SIEVE', 'BULK_DENSITY', 'COLOUR', ...Object.keys(PRODUCT_RULE).filter((k) => PRODUCT_RULE[k].test(b.product_name))];
+  const [rows] = await conn.query(
+    `SELECT t.test_type, t.result, t.approved_at, t.qc_approved_qty FROM lab_tests t JOIN lab_samples s ON s.id = t.sample_id
+      WHERE s.stage = 'POST_BLEND' AND s.batch_id = ? AND t.is_current = 1 ORDER BY t.id`, [batchId]);
+  const latest = new Map(rows.map((r) => [r.test_type, r]));
+  const bad = need.filter((k) => { const t = latest.get(k); return !t || t.result !== 'PASS' || !t.approved_at || !(Number(t.qc_approved_qty) > 0); });
+  if (bad.length) throw new AppError(`Complete and approve these tests first: ${bad.join(', ')}`, 409);
+}
+async function sources(stageRaw) {
+  const stage = P.enumOf(stageRaw, STAGES, 'Stage');
+  const sql = {
+    PURCHASE: `SELECT d.id, CONCAT_WS(' - ', g.grn_no, m.material_name) AS label FROM grn_details d JOIN grn_master g ON g.id = d.grn_id JOIN materials m ON m.id = d.material_id
+      WHERE g.status = 'POSTED' AND d.raw_qc_status = 'PENDING' AND NOT EXISTS (SELECT 1 FROM lab_samples s WHERE s.grn_detail_id = d.id)`,
+    POST_BATCH: `SELECT d.id, CONCAT_WS(' - ', b.batch_no, m.material_name) AS label FROM batching_details d JOIN batch_master b ON b.id = d.batch_id JOIN materials m ON m.id = d.material_id
+      WHERE b.status IN ('IN_PROGRESS','ON_HOLD') AND b.current_stage IN ('FILTERING','ROASTING') AND NOT EXISTS (SELECT 1 FROM lab_samples s WHERE s.batching_detail_id = d.id)
+      AND NOT EXISTS (SELECT 1 FROM process_sessions x WHERE x.batch_id = d.batch_id AND x.material_id = d.material_id AND x.status <> 'CANCELLED')`,
+    POST_BLEND: `SELECT d.id, CONCAT_WS(' - ', b.batch_no, p.product_name) AS label FROM blending_details d JOIN batch_master b ON b.id = d.batch_id JOIN product_master p ON p.id = b.product_id
+      WHERE d.status = 'COMPLETED' AND b.current_stage = 'LAB_TESTING' AND NOT EXISTS (SELECT 1 FROM lab_samples s WHERE s.blending_id = d.id)`,
+  }[stage];
+  return (await pool.query(sql))[0];
+}
+async function tests(idRaw) {
+  const [rows] = await pool.query(
+    `SELECT id, test_type, result, approved_at, qc_approved_qty, inputs_json, results_json, observations,
+      DATE_FORMAT(started_at, '%Y-%m-%d %H:%i') AS started_at, DATE_FORMAT(ended_at, '%Y-%m-%d %H:%i') AS ended_at
+      FROM lab_tests WHERE sample_id = ? AND is_current = 1`, [v.toId(idRaw, 'sample')]);
+  return rows;
+}
+module.exports = { createSample, saveMoisture, listSamples, STAGES ,saveMeasure, sieveDefaults,decideTest,assertBlendTestsDone,sources,tests};

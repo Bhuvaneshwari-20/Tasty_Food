@@ -6,6 +6,8 @@
 //   * Sequential : Batching -> Filtering -> "Proceed to Roasting?" -> Roasting -> Grinding
 //   * Simultaneous: Filtering and Roasting are independent -> both done -> Grinding
 //   * Duration: configured (Material Master, never changed) / manual (optional override) / effective (timer) / actual
+//   * Post-batching lab sample: its weight (lab_sample_consumption, stage POST_BATCH) is taken off the batched weight of the material,
+//     and Filtering / Roasting wait for the moisture approval when LAB_POSTBATCH_REQUIRED=true.
 const { pool, withTransaction } = require('../config/db');
 const AppError = require('../utils/AppError');
 const { audit } = require('../utils/audit');
@@ -13,6 +15,7 @@ const v = require('../utils/validate');
 const { r2, r3, reqTime } = require('../utils/productionHelpers');
 const { resolveDuration } = require('../utils/durationHelper');
 const rp = require('../utils/roastPairs');   // saved roasting pairs + Sequential / Simultaneous eligibility
+const labSample = require('./labSampleService');   // post-batching moisture gate
 
 const TYPES = {
   FILTERING: { label: 'Filtering', machine: 'FILTERING', stages: ['FILTERING', 'ROASTING'] },
@@ -78,6 +81,14 @@ async function loadContext(db, batchIds) {
        FROM batching_details bd JOIN materials m ON m.id = bd.material_id WHERE bd.batch_id IN (?)
       GROUP BY bd.batch_id, bd.material_id, m.material_code, m.material_name ORDER BY MIN(bd.id)`, [batchIds]);
 
+  // Lab sample taken from the batched quantity (post-batching moisture test, kg). Filtering / Roasting work on weighed - sample.
+  const sampleKg = new Map();
+  try {
+    const [sl] = await db.query(
+      "SELECT batch_id, material_id, SUM(qty_kg) AS s FROM lab_sample_consumption WHERE stage = 'POST_BATCH' AND batch_id IN (?) GROUP BY batch_id, material_id", [batchIds]);
+    sl.forEach((x) => sampleKg.set(`${x.batch_id}:${x.material_id}`, Number(x.s)));
+  } catch (e) { if (e.code !== 'ER_NO_SUCH_TABLE') throw e; } // table not created yet
+
   // Roasting option (Only Roasting / Only Filtering) of each material, from the recipe version the batch was made with.
   const roastOpt = new Map();
   try {
@@ -98,8 +109,12 @@ async function loadContext(db, batchIds) {
 
   const byKey = new Map();
   mats.forEach((x) => {
+    const smp = sampleKg.get(`${x.batch_id}:${x.material_id}`) || 0;
     const m = {
-      material_id: x.material_id, material_code: x.material_code, material_name: x.material_name, weighed: Number(x.weighed), needs: Number(x.needs) === 1,
+      material_id: x.material_id, material_code: x.material_code, material_name: x.material_name,
+      weighed: Math.max(r3(Number(x.weighed) - smp), 0),   // batched weight minus the lab sample
+      sample_kg: r3(smp),
+      needs: Number(x.needs) === 1,
       roast: x.ptype !== 'FILTER_ONLY',
       roast_type: (() => { const t = roastOpt.get(`${x.batch_id}:${x.material_id}`) || null; return t === 'ROAST_PARTNER' ? 'ROAST_ONLY' : t; })(),   // partner roasting is removed: old partner materials roast alone
       s: {},      // configured durations (seconds). Roasting: the time used in this batch, else the one in Material Master
@@ -203,6 +218,7 @@ function toCard(b, m, type, ev) {
     batch_id: b.id, batch_no: b.batch_no, product_name: b.product_name, process_mode: b.process_mode === 'SIMULTANEOUS' ? 'SIMULTANEOUS' : 'SEQUENTIAL',
     material_id: m.material_id, material_code: m.material_code, material_name: m.material_name,
     quantity: ev.input == null ? null : r3(ev.input), status: ev.status, reason: ev.reason || '', awaiting_proceed: !!ev.awaiting_proceed,
+    lab_sample_kg: m.sample_kg || 0,   // lab sample already taken from this material (kg)
     roast_type: type === 'ROASTING' ? (m.roast_type || null) : null, partner_required: type === 'ROASTING' && partnerRequired(b, m),
     pair_managed: ['ROASTING', 'GRINDING'].includes(type) && rp.isManaged(m), pair_material_id: ['ROASTING', 'GRINDING'].includes(type) ? (m.pair_id || null) : null,
     delayed: ev.status === 'RUNNING' && s.remaining_sec < 0, batch_status: b.status,
@@ -326,6 +342,8 @@ async function start(type, body, user, ip) {
     if (ev.status === 'COMPLETED') throw new AppError(`${m.material_name} is already completed. Saved records cannot be started again`, 409);
     if (ev.status !== 'PENDING') throw new AppError(ev.reason || `${m.material_name} is not ready yet`, 409);
     if (!(ev.input > 0)) throw new AppError('There is no quantity to process for this material');
+    // post-batching lab gate: the first process of a material (Filtering, or Roasting when it is not filtered) needs the moisture approval
+    if (type === 'FILTERING' || (type === 'ROASTING' && !m.needs)) await labSample.assertPostBatchApproved(conn, batchId, materialId, m.material_name);
     if (['ROASTING', 'GRINDING'].includes(type) && m.pair_id) { const mate = rp.mateOf(b, m); throw new AppError(`${m.material_name} is paired with ${mate ? mate.material_name : 'its partner'}. They are processed together on one machine`, 409); }
     if (type === 'ROASTING' && partnerRequired(b, m)) throw new AppError(`${m.material_name} is set to Roasting with Partner. Use "Select Partner" to roast it together with its partner materials`, 409);
 
@@ -478,8 +496,8 @@ async function advanceBatch(conn, batchId, user, ip) {
     const loss = Math.max(r3(held - totalKg), 0);
     const next = mats.some((m) => m.blend) ? 'BLENDING' : (mats.some((m) => m.pack) ? 'PACKING' : 'COMPLETED');
     const keepKg = next === 'COMPLETED' ? sideKg : goKg;
-    await conn.query("UPDATE batch_master SET current_stage = ?, current_output_kg = ?, total_wastage_kg = total_wastage_kg + ?, status = IF(? = 'COMPLETED', 'COMPLETED', status) WHERE id = ?", [next, keepKg, loss, next, batchId]);
-        if (next === 'PACKING') {
+    await conn.query('UPDATE batch_master SET current_stage = ?, current_output_kg = ?, total_wastage_kg = total_wastage_kg + ? WHERE id = ?', [next, keepKg, loss, batchId]);
+    if (next === 'PACKING') {
       const lab = require('./labTestService');
       if (typeof lab.createForFilterOnly === 'function') await lab.createForFilterOnly(conn, { batch_id: batchId, user_id: user.id });   // Packing without Blending: the finished-product lab test is created here
     }
@@ -572,6 +590,12 @@ async function startGroup(body, user, ip) {
       if (!(ev.input > 0)) throw new AppError(`There is no quantity to roast for ${m.material_name}`);
       return { m, input: ev.input };
     });
+    // post-batching lab gate for materials that go straight to Roasting (not filtered first)
+    if (type === 'ROASTING') {
+      for (const x of picked) {
+        if (!x.m.needs) await labSample.assertPostBatchApproved(conn, batchId, x.m.material_id, x.m.material_name);
+      }
+    }
 
     // duration: longest configured Roasting time of the picked materials; manual override optional (reason mandatory when it differs)
     const cfgSec = Math.max(0, ...picked.map((x) => plannedFor(x.m, type) || 0)) || null;

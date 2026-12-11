@@ -8,7 +8,7 @@ const ISSUE_TYPES = ['PRODUCTION', 'SAMPLE', 'WASTAGE', 'RETURN_TO_VENDOR', 'OTH
 
 const EPS = 0.0005;
 const r2 = (n) => Math.round(n * 100) / 100;
-const r3 = (n) => Math.round(n * 1000) / 1000;
+const r3 = (n) => Math.round(n * 1e6) / 1e6;   // 6 decimals: gram samples
 const r4 = (n) => Math.round(n * 10000) / 10000;
 const hasCost = (x) => x !== undefined && x !== null && x !== '';
 

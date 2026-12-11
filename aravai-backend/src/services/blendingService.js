@@ -153,9 +153,12 @@ async function saveBlending(conn, d, userId, ip) {
   }
 
   // hand the blended weight to Packing
+  // hand the blended weight to Lab Testing (QC approval then moves the batch to Packing)
   await conn.query(
-    `UPDATE batch_master SET current_stage = 'PACKING', status = 'IN_PROGRESS', current_output_kg = ?,
+    `UPDATE batch_master SET current_stage = 'LAB_TESTING', status = 'IN_PROGRESS', current_output_kg = ?,
        total_wastage_kg = total_wastage_kg + ? WHERE id = ?`, [d.output_weight, wastage, batch.id]);
+  // one finished-product test per batch (a second call returns the existing one)
+  await require('./labTestService').createForBlending(conn, { batch_id: batch.id, blending_id: hd.insertId, user_id: userId });
 
   const result = { id: hd.insertId, batch_no: batch.batch_no, total_input_weight: totalInput, output_weight: d.output_weight, wastage_weight: wastage };
   await audit({ userId, action: 'CREATE', table: 'blending_details', recordId: hd.insertId, newValues: { ...result, lines: d.ingredients.length }, ip }, conn);
@@ -411,7 +414,7 @@ async function stop(body, userId, ip) {
               completed_by = ?, remarks = ?, blending_id = ? WHERE id = ?`, [Number(t.secs), Number(t.mins), out, userId, remarks, result.id, sessionId]);
     await audit({ userId, action: 'UPDATE', table: 'blending_sessions', recordId: sessionId,
       oldValues: { status: 'RUNNING' }, newValues: { status: 'COMPLETED', output_weight: out, actual_seconds: Number(t.secs), blending_id: result.id }, ip }, conn);
-    return { ...result, session_id: sessionId, batch_moved: { to: 'PACKING', weight_kg: out } };
+   return { ...result, session_id: sessionId, batch_moved: { to: 'LAB_TESTING', weight_kg: out } };
   });
 }
 

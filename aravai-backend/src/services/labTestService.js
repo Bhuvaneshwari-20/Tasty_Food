@@ -345,6 +345,7 @@ async function saveResults(idRaw, body, userId, ip) {
       `SELECT *, DATE_FORMAT(started_at, '%Y-%m-%d %H:%i:%s') AS started_s, DATE_FORMAT(ended_at, '%Y-%m-%d %H:%i:%s') AS ended_s
          FROM lab_tests WHERE id = ? FOR UPDATE`, [id]);
     if (!t) throw new AppError('Lab test not found', 404);
+        if (t.stage === 'SAMPLE') throw new AppError('Enter this result in the sample test form', 409);
     if (!t.is_current) throw new AppError('This attempt was replaced by a retest. Open the latest attempt');
     if (!['PENDING', 'HOLD'].includes(t.result)) throw new AppError(`Result is already ${t.result.replace(/_/g, ' ')}. Use Retest to test again`);
 
@@ -522,6 +523,7 @@ async function qcLock(conn, idRaw) {
 async function qcApprove(idRaw, body, userId, ip) {
   return withTransaction(async (conn) => {
     const { id, t, b } = await qcLock(conn, idRaw);
+    await require('./labSampleService').assertBlendTestsDone(conn, t.batch_id);
     const out = Number(t.output_weight);
     const qty = P.r3(body.approved_qty === undefined || body.approved_qty === '' ? out : v.num(body.approved_qty, 'Approved quantity', { max: 99999999 }));
     if (!(qty > 0)) throw new AppError('Approved quantity must be more than zero. Use Reject to refuse the batch');

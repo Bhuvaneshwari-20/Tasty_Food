@@ -9,4 +9,8 @@ router.get('/sieve-defaults', authorize('lab_test', 'view'), c.sieveDefaults);  
 router.post('/:id/tests/:type', authorize('lab_test', 'create'), c.measure);
 router.post('/tests/:id/approve', authorize('lab_test', 'create'), c.approve);
 router.post('/tests/:id/reject', authorize('lab_test', 'create'), c.reject);
+router.get('/sources', authorize('lab_test', 'view'), c.sources);
+router.get('/:id/tests', authorize('lab_test', 'view'), c.tests);
+router.post('/tests/:id/approve', authorize('qc', 'approve'), c.approve);
+router.post('/tests/:id/reject', authorize('qc', 'approve'), c.reject);
 module.exports = router;

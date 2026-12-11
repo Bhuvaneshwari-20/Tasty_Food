@@ -7,3 +7,5 @@ exports.measure = wrap((req) => svc.saveMeasure(req.params.id, req.params.type, 
 exports.sieveDefaults = wrap((req) => svc.sieveDefaults(req.query.product_id));
 exports.approve = wrap((req) => svc.decideTest(req.params.id, req.body, req.user.id, req.ip, true));
 exports.reject = wrap((req) => svc.decideTest(req.params.id, req.body, req.user.id, req.ip, false));
+exports.sources = wrap((req) => svc.sources(req.query.stage));
+exports.tests = wrap((req) => svc.tests(req.params.id));

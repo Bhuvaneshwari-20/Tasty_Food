@@ -429,6 +429,20 @@ module.exports = async function ensureLabTesting(pool, log = console) {
     const [r3s] = await q('INSERT IGNORE INTO document_sequences (series_code, prefix, year_scope, last_number, pad_length) VALUES (?,?,?,0,4)', ['LABSAMPLE', 'SMP-', new Date().getFullYear()]);
     if (r3s.affectedRows) log.log('Lab: number series LABSAMPLE');
   }
+    const widen = async (t, c) => {
+    const col = await one("SELECT NUMERIC_SCALE AS s, IS_NULLABLE AS nl, COLUMN_DEFAULT AS df, EXTRA AS ex FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ? AND DATA_TYPE = 'decimal'", [db, t, c]);
+    if (!col || Number(col.s) >= 6 || /(VIRTUAL|STORED) GENERATED/i.test(col.ex)) return;
+    const df = col.df == null || col.df === 'NULL' ? '' : ` DEFAULT ${Number(String(col.df).replace(/'/g, ''))}`;
+    await q(`ALTER TABLE ${t} MODIFY COLUMN ${c} DECIMAL(18,6) ${col.nl === 'NO' ? 'NOT NULL' : 'NULL'}${df}`);
+    log.log(`Lab: ${t}.${c} -> DECIMAL(18,6)`);
+  };
+  for (const [t, cols] of [
+    ['materials', ['current_stock']],
+    ['material_stock_transactions', ['opening_stock', 'inward_qty', 'total_qty', 'despatch_qty', 'closing_stock']],
+    ['stock_lots', ['initial_qty', 'remaining_qty']],
+    ['batch_master', ['current_output_kg']],
+    ['lab_tests', ['output_weight', 'tested_qty']],
+  ]) for (const c of cols) await widen(t, c);
 
   /* ---------- Number series ---------- */
   const year = new Date().getFullYear();

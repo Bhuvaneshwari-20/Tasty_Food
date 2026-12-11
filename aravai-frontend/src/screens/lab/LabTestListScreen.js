@@ -10,6 +10,7 @@ import Badge from '../../components/Badge';
 import LabTestModal, { RESULT_TONE, label, qcLabel, subOf } from '../../components/LabTestModal';
 import DataTable, { CellMain } from '../../components/ui/DataTable';
 import { COLORS, fmt } from '../../theme';
+import SamplePanel from './SamplePanel';
 
 export default function LabTestListScreen() {
   const [stage, setStage] = useState('FINISHED_PRODUCT');
@@ -33,25 +34,48 @@ export default function LabTestListScreen() {
         search={search} onSearch={setSearch} placeholder="Search test / batch / product / PO / material">
         <FilterChips
   options={[
-    { value: 'FINISHED_PRODUCT', label: 'Finished products' },
-    { value: 'RAW_MATERIAL', label: 'Raw materials (purchase)' },
-    { value: 'PRE_BATCH', label: 'Pre-batch (raw material lots)' },
-    { value: 'POST_BATCH', label: 'Batch samples' },
-  ]}
+  { value: 'FINISHED_PRODUCT', label: 'Finished products' },
+  { value: 'RAW_MATERIAL', label: 'Raw materials (purchase)' },
+  { value: 'SAMPLE', label: 'Samples (3 stages)' },
+]}
   value={stage}
   onChange={setStage}
   style={{ marginTop: 12 }}
 />
         <FilterChips options={['ALL', 'PENDING', 'PASS', 'FAIL', 'HOLD', 'RETEST_REQUIRED'].map((v) => ({ value: v, label: v === 'ALL' ? 'All' : label(v) }))} value={result} onChange={setResult} />
       </PageToolbar>
-      <DataTable columns={columns} data={list.items} noun="lab test" total={list.total} keyExtractor={(t) => String(t.id)}
-        loading={list.loading} error={list.error} onRetry={list.reload}
-        refreshing={list.refreshing} onRefresh={list.refresh} onEndReached={list.loadMore} loadingMore={list.loadingMore} hasMore={list.hasMore}
-        onRowPress={(t) => setOpenId(t.id)}
-        emptyIcon="flask-outline" emptyTitle="No lab tests"
-        emptyMessage={stage === 'PRE_BATCH' ? 'A test request is created for every stock lot when a Pre-Batch plan is made.' : 'A test request is created automatically when Blending is completed.'}
-        card={(t) => ({ icon: 'flask-outline', color: '#C2410C', title: t.test_no, subtitle: subOf(t),
-          right: label(t.result), rightSub: qcLabel(t), meta: [{ icon: 'repeat', text: `Attempt ${t.attempt_no}` }] })} />
+  {stage === 'SAMPLE' ? (
+  <SamplePanel />
+) : (
+  <DataTable
+    columns={columns}
+    data={list.items}
+    noun="lab test"
+    total={list.total}
+    keyExtractor={(t) => String(t.id)}
+    loading={list.loading}
+    error={list.error}
+    onRetry={list.reload}
+    refreshing={list.refreshing}
+    onRefresh={list.refresh}
+    onEndReached={list.loadMore}
+    loadingMore={list.loadingMore}
+    hasMore={list.hasMore}
+    onRowPress={(t) => setOpenId(t.id)}
+    emptyIcon="flask-outline"
+    emptyTitle="No lab tests"
+    emptyMessage="A test request is created automatically when Blending is completed."
+    card={(t) => ({
+      icon: 'flask-outline',
+      color: '#C2410C',
+      title: t.test_no,
+      subtitle: subOf(t),
+      right: label(t.result),
+      rightSub: qcLabel(t),
+      meta: [{ icon: 'repeat', text: `Attempt ${t.attempt_no}` }],
+    })}
+  />
+)}
       <LabTestModal id={openId} onDismiss={() => setOpenId(null)} onChanged={list.refresh} />
     </View>
   );

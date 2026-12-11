@@ -3,7 +3,7 @@
 const AppError = require('../utils/AppError');
 
 const EPS = 0.0005;
-const r3 = (n) => Math.round(Number(n || 0) * 1000) / 1000;
+const r3 = (n) => Math.round(Number(n || 0) * 1e6) / 1e6;
 const missing = (e) => e && e.code === 'ER_NO_SUCH_TABLE';
 const ORDER = "ORDER BY (source = 'OPENING') DESC, id";
 
