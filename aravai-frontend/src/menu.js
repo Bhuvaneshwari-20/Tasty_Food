@@ -67,7 +67,7 @@ export const GROUPS = [
   { title: 'Sales', icon: 'storefront-outline', color: '#0F7B63', modules: ['sales_dashboard', 'customer', 'sales_order', 'production_request', 'sales_invoice', 'sales_dispatch', 'sales_return', 'customer_receipt'] },
     { title: 'Stall', icon: 'store-outline', color: '#C2410C', modules: ['stall_dashboard', 'stall', 'stall_returns', 'stall_reports'] },
 
-  { title: 'Stock & Reports', icon: 'chart-box-outline', color: '#6D4FA3', modules: ['factory_dashboard', 'stock', 'tracking', 'process_loss', 'profit_report', 'stock_flow', 'wastage'] },
+  { title: 'Stock & Reports', icon: 'chart-box-outline', color: '#6D4FA3', modules: ['factory_dashboard', 'stock', 'tracking', 'process_loss', 'profit_report', 'stock_flow'] },
   { title: 'Admin', icon: 'shield-account-outline', color: '#4A433D', modules: ['users'] },
 ];
 
