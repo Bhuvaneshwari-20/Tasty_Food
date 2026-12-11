@@ -30,7 +30,7 @@ export const MENU = [
       M('finished_goods', 'Finished Goods', 'FinishedGoods'),
   M('lab_config', 'Lab Test Configuration', 'LabConfigList'),
   M('lab_test','Lab Testing & QC','LabTestList'),
-     M('prebatch', 'Pre-Batch Lab Test', 'PreBatchList'),
+
 
   M('tracking', 'Batch Tracking', 'TrackingList'),
   M('process_loss', 'Process Yield & Loss', 'ProcessLossList'),
@@ -62,7 +62,7 @@ export const MENU = [
 export const GROUPS = [
   { title: 'Masters', icon: 'database-outline', color: '#A8670A',modules: ['material', 'recipe', 'product', 'vendor', 'machine', 'lab_config'] },
   { title: 'Purchase', icon: 'cart-outline', color: '#2459C9', modules: ['indent', 'quotation', 'purchase_order', 'grn', 'vendor_payment', 'purchase_report'] },
-    { title: 'Production', icon: 'factory', color: '#B8261A', modules: ['prebatch', 'batching', 'filtering', 'roasting', 'grinding', 'blending', 'lab_test', 'packing', 'bundling', 'finished_goods'] },
+    { title: 'Production', icon: 'factory', color: '#B8261A', modules: [ 'batching', 'filtering', 'roasting', 'grinding', 'blending', 'lab_test', 'packing', 'bundling', 'finished_goods'] },
    { title: 'Packing & Job Work', icon: 'package-variant-closed', color: '#0E7490', modules: ['job_work'] },
   { title: 'Sales', icon: 'storefront-outline', color: '#0F7B63', modules: ['sales_dashboard', 'customer', 'sales_order', 'production_request', 'sales_invoice', 'sales_dispatch', 'sales_return', 'customer_receipt'] },
     { title: 'Stall', icon: 'store-outline', color: '#C2410C', modules: ['stall_dashboard', 'stall', 'stall_returns', 'stall_reports'] },

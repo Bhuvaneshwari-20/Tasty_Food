@@ -6,7 +6,7 @@ const v = require('../utils/validate');
 const stock = require('./stockService');
 const lots = require('./stockLotService');
 const prebatch = require('./prebatchService');
-const PREBATCH_REQUIRED = String(process.env.PREBATCH_REQUIRED ?? 'true').toLowerCase() !== 'false';
+const PREBATCH_REQUIRED = false;
 const BATCH_LAB_REQUIRED = String(process.env.BATCH_LAB_REQUIRED ?? 'true').toLowerCase() !== 'false';
 // Weight photo is OPTIONAL by default. It is mandatory only when .env explicitly says REQUIRE_WEIGHT_PHOTO=true (keep the frontend config.js flag the same).
 // A photo that IS sent is always checked: it must be a MATCH with the entered weight.
@@ -206,8 +206,7 @@ async function start(body, userId, ip) {
   const checkedBy = body.checked_by ? v.toId(body.checked_by, 'checked by') : null;
   if (checkedBy && doneBy === checkedBy) throw new AppError('Checked by must be a different person from Done by');
   const machineId = body.weighing_machine_id ? v.toId(body.weighing_machine_id, 'weighing machine') : null;
-  const planId = body.prebatch_plan_id ? v.toId(body.prebatch_plan_id, 'pre-batch plan') : null;
-  if (!planId && PREBATCH_REQUIRED) throw new AppError('Pre-batching lab testing is required. Create a pre-batch plan, get every raw material approved by the lab, then start batching', 409);
+   const planId = null; 
   // Filtering per material comes from the recipe (recipe rows are never edited after they are saved, so reading them here is safe).
 const [recFlags] = await pool.query('SELECT material_id, needs_filtering, process_type, needs_roasting, needs_grinding, needs_blending, needs_packing FROM recipe_details WHERE recipe_id = ?', [recipeId]);  // processing of each material (Filtering Only / Filtering + Roasting / Roasting Only) is read from the recipe; needs_filtering follows it
   const recipeProc = new Map(recFlags.map((r) => [r.material_id, r.process_type || (Number(r.needs_filtering) === 1 ? 'FILTER_ROAST' : 'ROAST_ONLY')]));
@@ -598,7 +597,8 @@ async function lockMaterialRow(conn, batchId, materialId) {
       WHERE bd.batch_id = ? AND bd.material_id = ? ORDER BY bd.id FOR UPDATE`, [batchId, materialId]);
   if (!rows.length) throw new AppError('This material is not weighed in this batch', 404);
     try {
-    const [sm] = await conn.query('SELECT id FROM batch_sample_ledger WHERE batching_detail_id = ? LIMIT 1', [rows[0].id]);
+    const [sm] = await conn.query("SELECT id FROM lab_samples WHERE stage = 'POST_BATCH' AND batching_detail_id = ? LIMIT 1", [rows[0].id]);
+
     if (sm.length) throw new AppError(`${rows[0].material_name}: the lab sample is already taken. It can no longer be changed`, 409);
   } catch (e) { if (e.code !== 'ER_NO_SUCH_TABLE') throw e; }
   const st = (await ms.materialStateMap(conn, b)).get(materialId);

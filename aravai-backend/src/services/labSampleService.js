@@ -1,0 +1,236 @@
+// Common sample collection for the 3 stages + the moisture test with its (one-time) sample consumption.
+const { pool, withTransaction } = require('../config/db');
+const { nextNumber } = require('../utils/numbering');
+const { audit } = require('../utils/audit');
+const AppError = require('../utils/AppError');
+const v = require('../utils/validate');
+const P = require('../utils/purchaseCommon');
+const F = require('../utils/labFormulas');
+const stock = require('./stockService');
+
+const STAGES = ['PURCHASE', 'POST_BATCH', 'POST_BLEND'];
+const EPS = 0.0005;
+const r3 = P.r3;
+const FACTOR = { KG: 1, GRAM: 1000 };
+const dtStr = (x) => { const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/.exec(String(x || '')); return m ? `${m[1]} ${m[2]}:00` : null; };
+
+/* ---------------- sample collection ---------------- */
+async function createSample(body, userId, ip) {
+  const stage = P.enumOf(body.stage, STAGES, 'Stage');
+  const qty = v.positive(body.sample_qty_g, 'Sample quantity (grams)', { max: 100000 });
+  const when = dtStr(body.collected_at) || v.date(null) + ' 00:00:00';
+  const remarks = v.optStr(body.remarks, 'Remarks', 255);
+  return withTransaction(async (conn) => {
+    const ref = { grn_detail_id: null, batching_detail_id: null, blending_id: null, batch_id: null, material_id: null, product_id: null };
+    if (stage === 'PURCHASE') {
+      const [[l]] = await conn.query(
+        `SELECT d.id, d.material_id, g.status, g.grn_no FROM grn_details d JOIN grn_master g ON g.id = d.grn_id WHERE d.id = ?`, [v.toId(body.grn_detail_id, 'GRN item')]);
+      if (!l || !l.material_id) throw new AppError('GRN item not found', 404);
+      if (l.status !== 'POSTED') throw new AppError(`GRN ${l.grn_no} is cancelled`, 409);
+      Object.assign(ref, { grn_detail_id: l.id, material_id: l.material_id });
+    } else if (stage === 'POST_BATCH') {
+      const [[d]] = await conn.query(
+        `SELECT bd.id, bd.batch_id, bd.material_id, b.status, b.current_stage, b.batch_no, b.product_id FROM batching_details bd JOIN batch_master b ON b.id = bd.batch_id WHERE bd.id = ?`,
+        [v.toId(body.batching_detail_id, 'batching row')]);
+      if (!d) throw new AppError('Batching row not found', 404);
+      if (d.status === 'CANCELLED' || d.current_stage === 'BATCHING') throw new AppError(`Batch ${d.batch_no}: batching is not completed yet`, 409);
+      Object.assign(ref, { batching_detail_id: d.id, batch_id: d.batch_id, material_id: d.material_id, product_id: d.product_id });
+    } else {
+      const [[bl]] = await conn.query(
+        `SELECT bd.id, bd.batch_id, bd.status, b.product_id, b.batch_no FROM blending_details bd JOIN batch_master b ON b.id = bd.batch_id WHERE bd.id = ?`, [v.toId(body.blending_id, 'blending')]);
+      if (!bl) throw new AppError('Blending not found', 404);
+      if (bl.status !== 'COMPLETED') throw new AppError(`Blending of ${bl.batch_no} is not completed yet`, 409);
+      Object.assign(ref, { blending_id: bl.id, batch_id: bl.batch_id, product_id: bl.product_id });
+    }
+    const no = await nextNumber(conn, 'LABSAMPLE');
+    const [r] = await conn.query(
+      `INSERT INTO lab_samples (sample_no, stage, grn_detail_id, batching_detail_id, blending_id, batch_id, material_id, product_id, sample_qty_g, collected_by, collected_at, remarks)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [no, stage, ref.grn_detail_id, ref.batching_detail_id, ref.blending_id, ref.batch_id, ref.material_id, ref.product_id, qty, userId, when, remarks]);
+    await audit({ userId, action: 'CREATE', table: 'lab_samples', recordId: r.insertId, newValues: { sample_no: no, stage, qty_g: qty, ...ref }, ip }, conn);
+    return { id: r.insertId, sample_no: no };
+  });
+}
+
+/* ---------------- sample consumption (moisture only) ---------------- */
+async function consume(conn, { sample, test, grams, userId }) {
+  const kg = Math.round((grams / 1000) * 1e6) / 1e6;  
+  // a retest dries a new portion: total of all attempts cannot be more than what was collected
+  const [[used]] = await conn.query('SELECT COALESCE(SUM(sample_g), 0) AS g FROM lab_sample_consumption WHERE sample_id = ?', [sample.id]);
+  if (Number(used.g) + grams > Number(sample.sample_qty_g) + 0.0005) {
+    throw new AppError(`Sample ${sample.sample_no}: only ${r3(Number(sample.sample_qty_g) - Number(used.g))} g is left to test`, 409);
+  }        // 5.050 g = 0.005050 kg
+  let txnId = null; let status = 'POSTED';
+  if (sample.stage === 'PURCHASE') {
+    const [[l]] = await conn.query('SELECT id, material_id, accepted_qty, stock_txn_id, raw_qc_status, grn_id FROM grn_details WHERE id = ? FOR UPDATE', [sample.grn_detail_id]);
+    const [[m]] = await conn.query('SELECT unit FROM materials WHERE id = ?', [l.material_id]);
+    const f = FACTOR[String(m.unit).toUpperCase()];
+    if (!f) throw new AppError(`Material is stocked in ${m.unit}; a gram sample cannot be deducted from it`, 409);
+    const [[g]] = await conn.query('SELECT grn_no, invoice_no, challan_no, po_id, vendor_id FROM grn_master WHERE id = ?', [l.grn_id]);
+    if (l.stock_txn_id) {                                      // already in stock: separate OUT transaction
+      const r = await stock.postTxn(conn, {
+        material_id: l.material_id, direction: 'OUT', txn_type: 'LAB_SAMPLE_CONSUMPTION', qty: Math.round(kg * f * 1e6) / 1e6, txn_date: v.date(null),
+        issue_type: 'SAMPLE', purpose: `Moisture sample ${sample.sample_no} (${g.grn_no})`, reference_type: 'LAB_SAMPLE', reference_no: sample.sample_no,
+        po_id: g.po_id, vendor_id: g.vendor_id, grn_no: g.grn_no, grn_detail_id: l.id, entered_by: userId,
+      });
+      txnId = r.txn_id;
+    } else {                                                   // not stocked yet (waiting for Final QC): taken off when stock is posted
+      if (kg * f > Number(l.accepted_qty) - EPS) throw new AppError('The sample is more than the GRN accepted quantity', 409);
+      status = 'NETTED';
+    }
+  } else if (sample.stage === 'POST_BATCH') {
+    const [[d]] = await conn.query('SELECT weighed_qty FROM batching_details WHERE id = ? FOR UPDATE', [sample.batching_detail_id]);
+    const [[u]] = await conn.query('SELECT COALESCE(SUM(qty_kg), 0) AS used FROM lab_sample_consumption WHERE batching_detail_id = ?', [sample.batching_detail_id]);
+    const [[b]] = await conn.query('SELECT current_output_kg FROM batch_master WHERE id = ? FOR UPDATE', [sample.batch_id]);
+    if (kg > Number(d.weighed_qty) - Number(u.used) - EPS / 10 || kg > Number(b.current_output_kg)) throw new AppError('The sample is more than the batched quantity left', 409);
+    await conn.query('UPDATE batch_master SET current_output_kg = current_output_kg - ? WHERE id = ?', [kg, sample.batch_id]);
+  } else {
+    const [[b]] = await conn.query('SELECT current_output_kg, batch_no FROM batch_master WHERE id = ? FOR UPDATE', [sample.batch_id]);
+    const [[pk]] = await conn.query("SELECT COALESCE(SUM(total_packing_weight), 0) AS p FROM packing_details WHERE batch_id = ? AND status <> 'CANCELLED'", [sample.batch_id]);
+    if (kg > Number(b.current_output_kg) - Number(pk.p) - EPS / 10) throw new AppError(`Batch ${b.batch_no}: the sample is more than the unpacked blended quantity`, 409);
+    await conn.query('UPDATE batch_master SET current_output_kg = current_output_kg - ? WHERE id = ?', [kg, sample.batch_id]);
+    await conn.query( // QC and Packing work on what is left
+      "UPDATE lab_tests SET output_weight = GREATEST(output_weight - ?, 0), tested_qty = GREATEST(tested_qty - ?, 0) WHERE stage = 'FINISHED_PRODUCT' AND batch_id = ? AND is_current = 1 AND approved_at IS NULL", [kg, kg, sample.batch_id]);
+  }
+  await conn.query(
+    `INSERT INTO lab_sample_consumption (sample_id, lab_test_id, stage, material_id, batch_id, batching_detail_id, blending_id, grn_detail_id, sample_g, qty_kg, stock_txn_id, status, created_by)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [sample.id, test.id, sample.stage, sample.material_id, sample.batch_id, sample.batching_detail_id, sample.blending_id, sample.grn_detail_id, grams, kg, txnId, status, userId]);
+  return { kg, txnId, status };
+}
+
+/* ---------------- moisture test ---------------- */
+async function currentTest(conn, sample, type) {
+  const key = `SMP-${sample.id}-${type}`;
+  const [[t]] = await conn.query('SELECT * FROM lab_tests WHERE active_key = ? FOR UPDATE', [key]);
+  if (t) return t;
+  const no = await nextNumber(conn, 'LABTEST');
+  const [r] = await conn.query(
+    `INSERT INTO lab_tests (test_no, stage, attempt_no, is_current, material_id, product_id, batch_id, batching_detail_id, blending_id, sample_id, test_type, result, active_key, created_by)
+     VALUES (?, 'SAMPLE', 1, 1, ?,?,?,?,?,?,?, 'PENDING', ?, ?)`,
+    [no, sample.material_id, sample.product_id, sample.batch_id, sample.batching_detail_id, sample.blending_id, sample.id, type, key, sample.collected_by]);
+  await conn.query('UPDATE lab_tests SET root_test_id = ? WHERE id = ?', [r.insertId, r.insertId]);
+  return (await conn.query('SELECT * FROM lab_tests WHERE id = ?', [r.insertId]))[0][0];
+}
+
+async function saveMoisture(sampleIdRaw, body, userId, ip) {
+  const sampleId = v.toId(sampleIdRaw, 'sample');
+  const input = { empty_dish_g: body.empty_dish_g, tar_g: body.tar_g, moisture_g: body.moisture_g };
+  let calc;
+  try { calc = F.moisture(input); } catch (e) { throw new AppError(e.message); }
+  const result = P.enumOf(body.result, ['PASS', 'FAIL', 'HOLD'], 'Result');
+  const started = dtStr(body.started_at); const ended = dtStr(body.ended_at);
+  if (!started || !ended) throw new AppError('Enter the drying start time and end time');
+  if (Date.parse(ended.replace(' ', 'T')) < Date.parse(started.replace(' ', 'T'))) throw new AppError('End time cannot be before the start time');
+  const obs = v.optStr(body.observations, 'Observations', 500);
+
+  return withTransaction(async (conn) => {
+    const [[sample]] = await conn.query('SELECT * FROM lab_samples WHERE id = ? FOR UPDATE', [sampleId]);
+    if (!sample) throw new AppError('Sample not found', 404);
+    const t = await currentTest(conn, sample, 'MOISTURE');
+    if (!t.is_current) throw new AppError('This attempt was replaced by a retest. Open the latest attempt', 409);
+    if (['PASS', 'FAIL'].includes(t.result) && t.approved_at) throw new AppError('This test is already approved / decided. Use Retest', 409);
+    if (calc.sample_g * 1000 > Number(sample.sample_qty_g) * 1000 + 1) throw new AppError(`The tested portion (${calc.sample_g} g) is more than the sample collected (${sample.sample_qty_g} g)`, 409);
+
+    const [[ex]] = await conn.query('SELECT sample_g FROM lab_sample_consumption WHERE lab_test_id = ? FOR UPDATE', [t.id]);
+    let consumed = null;
+    if (ex) {
+      if (Math.abs(Number(ex.sample_g) - calc.sample_g) > 0.0005) throw new AppError('The sample weight is locked after the sample was consumed. Use Retest to enter a new reading', 409);
+    } else {
+      consumed = await consume(conn, { sample, test: t, grams: calc.sample_g, userId });   // only the first save of this attempt
+    }
+    const old = t.inputs_json;
+    await conn.query(
+      `UPDATE lab_tests SET inputs_json = ?, results_json = ?, sample_weight_g = ?, temperature_c = ?, started_at = ?, ended_at = ?, duration_min = ?, observations = ?, result = ?, tested_by = ? WHERE id = ?`,
+      [JSON.stringify({ ...input, temperature_c: body.temperature_c ?? F.DEFAULTS.moisture_temp_c }), JSON.stringify(calc), calc.sample_g, Number(body.temperature_c ?? F.DEFAULTS.moisture_temp_c),
+        started, ended, Math.round((Date.parse(ended.replace(' ', 'T')) - Date.parse(started.replace(' ', 'T'))) / 600) / 100, obs, result, userId, t.id]);
+    await audit({ userId, action: 'UPDATE', table: 'lab_tests', recordId: t.id, oldValues: { inputs: old }, newValues: { type: 'MOISTURE', ...input, ...calc, result, consumed_kg: consumed ? consumed.kg : 0 }, ip }, conn);
+    return { test_id: t.id, test_no: t.test_no, ...calc, result, consumed_kg: consumed ? consumed.kg : null, consumption_status: consumed ? consumed.status : 'ALREADY_CONSUMED' };
+  });
+}
+
+async function listSamples(q) {
+  const { page, limit, offset } = v.paging(q);
+  const where = []; const args = [];
+  if (q.stage) { where.push('s.stage = ?'); args.push(P.enumOf(q.stage, STAGES, 'Stage')); }
+  const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const [[{ total }]] = await pool.query(`SELECT COUNT(*) AS total FROM lab_samples s ${w}`, args);
+  const [rows] = await pool.query(
+    `SELECT s.*, m.material_name, p.product_name, b.batch_no, u.full_name AS collected_by_name,
+            (SELECT COALESCE(SUM(c.qty_kg), 0) FROM lab_sample_consumption c WHERE c.sample_id = s.id) AS consumed_kg,
+            (SELECT t.test_no FROM lab_tests t WHERE t.sample_id = s.id AND t.test_type = 'MOISTURE' AND t.is_current = 1 LIMIT 1) AS moisture_test_no,
+            (SELECT t.result FROM lab_tests t WHERE t.sample_id = s.id AND t.test_type = 'MOISTURE' AND t.is_current = 1 LIMIT 1) AS moisture_result
+       FROM lab_samples s LEFT JOIN materials m ON m.id = s.material_id LEFT JOIN product_master p ON p.id = s.product_id
+       LEFT JOIN batch_master b ON b.id = s.batch_id JOIN users u ON u.id = s.collected_by ${w} ORDER BY s.id DESC LIMIT ? OFFSET ?`, [...args, limit, offset]);
+  return { items: rows, page, limit, total, total_pages: Math.max(Math.ceil(total / limit), 1) };
+}
+/* ---------------- measurement tests of the POST_BLEND sample (no stock movement, ever) ---------------- */
+const MEASURES = ['SIEVE', 'BULK_DENSITY', 'COLOUR', 'HEAT', 'CURCUMIN', 'PIPERINE'];
+const PRODUCT_RULE = { HEAT: /chilli|chili|milagai/i, CURCUMIN: /turmeric|manjal/i, PIPERINE: /pepper|milagu/i };   // product-specific tests only for these products
+const IDLI = /idli|idly/i;
+
+function measureCalc(type, b) {
+  switch (type) {
+    case 'SIEVE': return F.sieve(Array.isArray(b.rows) ? b.rows : [], b.sample_g ? Number(b.sample_g) : 500);
+    case 'BULK_DENSITY': return F.bulkDensity(Array.isArray(b.rows) ? b.rows : [], b.sample_g ? Number(b.sample_g) : 500);
+    case 'COLOUR': return F.colour({ absorbance: b.absorbance, sample_g: b.sample_g });
+    case 'HEAT': return F.heat(b);
+    case 'CURCUMIN': return F.curcumin({ absorbance: b.absorbance, sample_g: b.sample_g, dilution: b.dilution, e1: b.e1 });
+    case 'PIPERINE': { const st = F.piperineStandard(Array.isArray(b.standard) ? b.standard : []); return { ...st, ...F.piperine({ absorbance: b.absorbance, dilution: b.dilution, sample_g: b.sample_g, e1_avg: st.e1_avg }) }; }
+    default: throw new Error('Unknown test');
+  }
+}
+
+async function sieveDefaults(productIdRaw) {
+  const [[p]] = await pool.query('SELECT product_name FROM product_master WHERE id = ?', [v.toId(productIdRaw, 'product')]);
+  if (!p) throw new AppError('Product not found', 404);
+  const idli = IDLI.test(p.product_name);
+  return { sample_g: 500, rows: F.sieveRows(idli ? F.MESH_IDLI : F.MESH_OTHER) };
+}
+
+async function saveMeasure(sampleIdRaw, typeRaw, body, userId, ip) {
+  const type = String(typeRaw || '').toUpperCase();
+  if (!MEASURES.includes(type)) throw new AppError('Unknown test type', 404);
+  const sampleId = v.toId(sampleIdRaw, 'sample');
+  const result = P.enumOf(body.result, ['PASS', 'FAIL', 'HOLD'], 'Result');
+  let calc;
+  try { calc = measureCalc(type, body); } catch (e) { throw new AppError(e.message); }
+  const obs = v.optStr(body.observations, 'Observations', 500);
+
+  return withTransaction(async (conn) => {
+    const [[sample]] = await conn.query('SELECT * FROM lab_samples WHERE id = ? FOR UPDATE', [sampleId]);
+    if (!sample) throw new AppError('Sample not found', 404);
+    if (sample.stage !== 'POST_BLEND') throw new AppError('This test is done only on the after-blending sample', 409);
+    if (PRODUCT_RULE[type]) {
+      const [[p]] = await conn.query('SELECT product_name FROM product_master WHERE id = ?', [sample.product_id]);
+      if (!p || !PRODUCT_RULE[type].test(p.product_name)) throw new AppError(`${type.toLowerCase()} test is not applicable for ${p ? p.product_name : 'this product'}`, 409);
+    }
+    const t = await currentTest(conn, sample, type);
+    if (!t.is_current) throw new AppError('This attempt was replaced by a retest. Open the latest attempt', 409);
+    if (t.approved_at) throw new AppError('This test is already approved / decided. Use Retest', 409);
+    const { rows, ...rest } = body; const inputs = JSON.stringify(body);   // every manual reading is kept as entered
+    await conn.query(
+      'UPDATE lab_tests SET inputs_json = ?, results_json = ?, observations = ?, result = ?, tested_by = ? WHERE id = ?',
+      [inputs, JSON.stringify(calc), obs, result, userId, t.id]);
+    await audit({ userId, action: 'UPDATE', table: 'lab_tests', recordId: t.id, oldValues: { inputs: t.inputs_json, results: t.results_json },
+      newValues: { type, result, results: calc }, ip }, conn);
+    return { test_id: t.id, test_no: t.test_no, test_type: type, result, ...calc };
+  });
+}
+/* ---------------- lab approval of a sample test ---------------- */
+async function decideTest(idRaw, body, userId, ip, approve) {
+  const id = v.toId(idRaw, 'lab test');
+  const remarks = v.optStr(body.remarks, 'Remarks', 255);
+  if (!approve && !remarks) throw new AppError('Give the reason for rejecting');
+  return withTransaction(async (conn) => {
+    const [[t]] = await conn.query('SELECT * FROM lab_tests WHERE id = ? FOR UPDATE', [id]);
+    if (!t || t.stage !== 'SAMPLE') throw new AppError('Sample test not found', 404);
+    if (!t.is_current) throw new AppError('This attempt was replaced by a retest', 409);
+    if (t.result !== 'PASS') throw new AppError(`Approval is possible only after the result is PASS (now ${String(t.result).replace(/_/g, ' ')})`, 409);
+    if (t.approved_at) throw new AppError('This test has already been decided', 409);
+    await conn.query('UPDATE lab_tests SET approved_by = ?, approved_at = NOW(), qc_approved_qty = ?, qc_remarks = ? WHERE id = ?', [userId, approve ? 1 : 0, remarks, id]);
+    await audit({ userId, action: approve ? 'APPROVE' : 'REJECT', table: 'lab_tests', recordId: id, newValues: { test_type: t.test_type, remarks }, ip }, conn);
+    return { id, approved: approve };
+  });
+}
+module.exports = { createSample, saveMoisture, listSamples, STAGES ,saveMeasure, sieveDefaults,decideTest};

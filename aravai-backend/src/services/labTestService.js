@@ -239,9 +239,9 @@ async function list(q) {
   const args = [];
 if (q.stage) {
   where.push('t.stage = ?');
-  args.push(
-    P.enumOf(q.stage, [...STAGES, 'PRE_BATCH', 'POST_BATCH'], 'Stage')
-  );
+ args.push(
+  P.enumOf(q.stage, [...STAGES, 'PRE_BATCH', 'POST_BATCH', 'SAMPLE'], 'Stage')
+);
 }
   if (q.result) { where.push('t.result = ?'); args.push(P.enumOf(q.result, RESULTS, 'Result')); }
   if (q.batch_id) { where.push('t.batch_id = ?'); args.push(v.toId(q.batch_id, 'batch')); }
@@ -459,20 +459,44 @@ async function retest(idRaw, body, userId, ip) {
     if (!RETESTABLE.includes(t.result) && !qcRejected) throw new AppError(`A test with result ${t.result.replace(/_/g, ' ')} cannot be retested`);
     const [old] = await conn.query('SELECT * FROM lab_test_results WHERE test_id = ? ORDER BY id', [id]);
     const root = t.root_test_id || t.id;
-    const key = t.stage === 'FINISHED_PRODUCT' ? `FP-${t.batch_id}` : t.stage === 'POST_BATCH' ? `BT-${t.batching_detail_id}` : t.stage === 'PRE_BATCH' ? `PB-${t.lot_id}` : `RM-${t.po_detail_id}`;
+    const key = t.stage === 'SAMPLE'
+  ? `SMP-${t.sample_id}-${t.test_type}`
+  : t.stage === 'FINISHED_PRODUCT'
+    ? `FP-${t.batch_id}`
+    : t.stage === 'POST_BATCH'
+      ? `BT-${t.batching_detail_id}`
+      : t.stage === 'PRE_BATCH'
+        ? `PB-${t.lot_id}`
+        : `RM-${t.po_detail_id}`;
     await conn.query('UPDATE lab_tests SET is_current = 0, active_key = NULL WHERE id = ?', [id]); // old attempt stays as it is
     const no = await nextNumber(conn, 'LABTEST');
     let nid;
     try {
-        const [r] = await conn.query(
-        `INSERT INTO lab_tests (test_no, stage, root_test_id, attempt_no, is_current, material_id, po_id, po_detail_id, lot_id, plan_id, batching_detail_id, product_id, batch_id, blending_id,
-           recipe_name, output_weight, tested_qty, sample_weight_g, temperature_c, result, active_key, created_by)
-         VALUES (?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'PENDING', ?, ?)`,
-        [no, t.stage, root, t.attempt_no + 1, t.material_id, t.po_id, t.po_detail_id, t.lot_id, t.plan_id, t.batching_detail_id, t.product_id, t.batch_id, t.blending_id,
-          t.recipe_name, t.output_weight, t.tested_qty, t.sample_weight_g, t.temperature_c, key, userId]);
-      nid = r.insertId;
+  const [r] = await conn.query(
+  `INSERT INTO lab_tests (
+    test_no, stage, root_test_id, attempt_no, is_current,
+    material_id, po_id, po_detail_id, lot_id, plan_id,
+    batching_detail_id, product_id, batch_id, blending_id,
+    sample_id, test_type,
+    recipe_name, output_weight, tested_qty, sample_weight_g,
+    temperature_c, result, active_key, created_by
+  )
+  VALUES (?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'PENDING', ?, ?)`,
+  [
+    no, t.stage, root, t.attempt_no + 1,
+    t.material_id, t.po_id, t.po_detail_id, t.lot_id,
+    t.plan_id, t.batching_detail_id, t.product_id,
+    t.batch_id, t.blending_id,
+    t.sample_id, t.test_type,
+    t.recipe_name, t.output_weight, t.tested_qty,
+    t.sample_weight_g, t.temperature_c, key, userId
+  ]
+);
+nid = r.insertId;
     } catch (e) { dupMsg(e, 'Another lab test for this item is already open. Finish it first'); }
-    await copyParams(conn, nid, old);
+    if (t.stage !== 'SAMPLE') {
+  await copyParams(conn, nid, old);
+}
     if (t.stage === 'FINISHED_PRODUCT') {
       await conn.query("UPDATE batch_master SET fp_qc_status = 'PENDING', fp_qc_approved_kg = NULL WHERE id = ? AND fp_qc_status IN ('REJECTED','HOLD','PENDING')", [t.batch_id]);
     }

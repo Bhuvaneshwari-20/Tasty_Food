@@ -369,6 +369,67 @@ module.exports = async function ensureLabTesting(pool, log = console) {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
     log.log('Lab: created batch_sample_ledger');
   }
+
+  /* ---------- Stage-wise sample testing ---------- */
+  const stg3 = await one("SELECT COLUMN_TYPE AS ct FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'lab_tests' AND COLUMN_NAME = 'stage'", [db]);
+  if (stg3 && !String(stg3.ct).includes("'SAMPLE'")) {
+    await q("ALTER TABLE lab_tests MODIFY COLUMN stage ENUM('RAW_MATERIAL','FINISHED_PRODUCT','PRE_BATCH','POST_BATCH','SAMPLE') NOT NULL");
+    log.log('Lab: lab_tests.stage now allows SAMPLE');
+  }
+  for (const [c, def] of [['sample_id', 'INT UNSIGNED NULL'], ['test_type', "VARCHAR(20) NULL"], ['inputs_json', 'JSON NULL'], ['results_json', 'JSON NULL']]) {
+    if (!(await hasCol('lab_tests', c))) { await q(`ALTER TABLE lab_tests ADD COLUMN ${c} ${def}`); log.log(`Lab: added lab_tests.${c}`); }
+  }
+  if (!(await hasTable('lab_samples'))) {
+    await q(`
+      CREATE TABLE lab_samples (
+        id                 INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        sample_no          VARCHAR(25) NOT NULL,
+        stage              ENUM('PURCHASE','POST_BATCH','POST_BLEND') NOT NULL,
+        grn_detail_id      INT UNSIGNED NULL,
+        batching_detail_id INT UNSIGNED NULL,
+        blending_id        INT UNSIGNED NULL,
+        batch_id           INT UNSIGNED NULL,
+        material_id        INT UNSIGNED NULL,
+        product_id         INT UNSIGNED NULL,
+        sample_qty_g       DECIMAL(12,3) NOT NULL,
+        collected_by       INT UNSIGNED NOT NULL,
+        collected_at       DATETIME NOT NULL,
+        remarks            VARCHAR(255) NULL,
+        created_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_ls_no (sample_no),
+        KEY idx_ls_stage (stage, id),
+        KEY idx_ls_grn (grn_detail_id), KEY idx_ls_bd (batching_detail_id), KEY idx_ls_blend (blending_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+    log.log('Lab: created lab_samples');
+  }
+  if (!(await hasTable('lab_sample_consumption'))) {
+    await q(`
+      CREATE TABLE lab_sample_consumption (
+        id                 INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        sample_id          INT UNSIGNED NOT NULL,
+        lab_test_id        INT UNSIGNED NOT NULL,            -- one consumption per test attempt: the duplicate guard
+        stage              ENUM('PURCHASE','POST_BATCH','POST_BLEND') NOT NULL,
+        material_id        INT UNSIGNED NULL,
+        batch_id           INT UNSIGNED NULL,
+        batching_detail_id INT UNSIGNED NULL,
+        blending_id        INT UNSIGNED NULL,
+        grn_detail_id      INT UNSIGNED NULL,
+        sample_g           DECIMAL(12,3) NOT NULL,
+        qty_kg             DECIMAL(14,6) NOT NULL,
+        stock_txn_id       BIGINT UNSIGNED NULL,
+        status             ENUM('POSTED','NETTED') NOT NULL DEFAULT 'POSTED',  -- NETTED = taken off at Final QC stock posting
+        created_by         INT UNSIGNED NOT NULL,
+        created_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_lsc_test (lab_test_id),
+        KEY idx_lsc_sample (sample_id), KEY idx_lsc_bd (batching_detail_id), KEY idx_lsc_grn (grn_detail_id), KEY idx_lsc_batch (batch_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+    log.log('Lab: created lab_sample_consumption');
+  }
+  {
+    const [r3s] = await q('INSERT IGNORE INTO document_sequences (series_code, prefix, year_scope, last_number, pad_length) VALUES (?,?,?,0,4)', ['LABSAMPLE', 'SMP-', new Date().getFullYear()]);
+    if (r3s.affectedRows) log.log('Lab: number series LABSAMPLE');
+  }
+
   /* ---------- Number series ---------- */
   const year = new Date().getFullYear();
   const [r] = await q('INSERT IGNORE INTO document_sequences (series_code, prefix, year_scope, last_number, pad_length) VALUES (?,?,?,0,4)', ['LABTEST', 'LAB-', year]);

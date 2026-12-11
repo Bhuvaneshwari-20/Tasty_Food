@@ -32,6 +32,6 @@ router.use('/sales', require('./sales'));
 router.use('/stalls', require('./stalls'));
 router.use('/wastage', require('./wastage'));
 router.use('/dashboard', require('./dashboard'));
-router.use('/prebatch', require('./prebatch'));
 router.use('/batch-lab', require('./batchLab'));
+router.use('/lab-samples', require('./labSamples'));
 module.exports = router;
