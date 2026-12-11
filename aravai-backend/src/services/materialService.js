@@ -150,7 +150,7 @@ async function list(q) {
   if (q.active === 'true') where.push('m.is_active = 1');
   else if (q.active === 'false') where.push('m.is_active = 0');
   if (q.low_stock === 'true') where.push(`m.current_stock <= ${lowLevelSql('m')}`);
-    // Material Stock page: only materials that already have a Material Receipt (or opening stock)
+  // Material Stock page: only materials that already have a Material Receipt (or opening stock)
   if (q.received === 'true') where.push("EXISTS (SELECT 1 FROM material_stock_transactions t WHERE t.material_id = m.id AND t.txn_type IN ('INWARD','OPENING'))");
   const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
 
@@ -259,4 +259,53 @@ async function remove(idRaw, userId, ip) {
   });
 }
 
-module.exports = { listCategories, createCategory, listUnits, createUnit, list, getById, create, update, setStatus, remove };
+/* ---------- bulk upload ----------
+ * Every row is checked first. Nothing is saved when any row has a problem.
+ * body.check = true -> only check (nothing is saved). The upload popup uses it to show the problems before the user presses Add. */
+const CODE_RE = /^[A-Z0-9-]{1,10}$/;
+async function bulk(body, userId, ip) {
+  const rows = Array.isArray(body.rows) ? body.rows : null;
+  if (!rows || !rows.length) throw new AppError('No rows to add');
+  if (rows.length > 500) throw new AppError('Upload at most 500 materials at a time');
+  const [ex] = await pool.query('SELECT LOWER(material_name) AS n, UPPER(material_code) AS c, UPPER(sku) AS s FROM materials');
+  const dbNames = new Set(ex.map((x) => x.n));
+  const dbCodes = new Set(ex.flatMap((x) => [x.c, x.s]).filter(Boolean));
+  const seenNames = new Map(); const seenCodes = new Map();   // value -> first row that used it
+  const errors = []; const clean = [];
+  rows.forEach((r, i) => {
+    const row = i + 2;   // Excel row number (row 1 = headers)
+    const msgs = [];
+    const name = String(r.material_name == null ? '' : r.material_name).trim().replace(/\s+/g, ' ');
+    const code = String(r.sku == null ? '' : r.sku).trim().toUpperCase();
+    const lowRaw = r.minimum_stock == null ? '' : String(r.minimum_stock).trim();
+    if (!name) msgs.push('Material name is required');
+    else if (name.length > 150) msgs.push('Material name is too long (maximum 150 characters)');
+    else {
+      const k = name.toLowerCase();
+      if (dbNames.has(k)) msgs.push('A material with this name already exists');
+      else if (seenNames.has(k)) msgs.push(`Same name as row ${seenNames.get(k)}`);
+      else seenNames.set(k, row);
+    }
+    if (code) {
+      if (!CODE_RE.test(code)) msgs.push('Material code can have letters, numbers and - only (maximum 10 characters)');
+      else if (dbCodes.has(code)) msgs.push(`Code ${code} is already used`);
+      else if (seenCodes.has(code)) msgs.push(`Code ${code} is also in row ${seenCodes.get(code)}`);
+      else seenCodes.set(code, row);
+    }
+    let low;
+    if (lowRaw !== '') {
+      const n = Number(lowRaw);
+      if (!Number.isFinite(n) || n < 0) msgs.push('Low stock level must be a number, 0 or more');
+      else if (n > 99999999) msgs.push('Low stock level is too large');
+      else low = Math.round(n * 1000) / 1000;
+    }
+    if (msgs.length) errors.push({ row, message: msgs.join('. ') });
+    else clean.push({ material_name: name, sku: code, minimum_stock: low });
+  });
+  if (body.check) return { ok: !errors.length, count: rows.length, errors };
+  if (errors.length) throw new AppError(`Not saved. ${errors.slice(0, 5).map((x) => `Row ${x.row}: ${x.message}`).join('. ')}${errors.length > 5 ? ` (+${errors.length - 5} more)` : ''}`, 422);
+  for (const c of clean) await create(c, userId, ip);
+  return { created: clean.length };
+}
+
+module.exports = { listCategories, createCategory, listUnits, createUnit, list, getById, create, update, setStatus, remove, bulk };

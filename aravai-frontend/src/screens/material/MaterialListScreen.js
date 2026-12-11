@@ -18,7 +18,7 @@ import Badge from '../../components/Badge';
 import StockBar from '../../components/StockBar';
 import DataTable, { CellMain } from '../../components/ui/DataTable';
 import { COLORS, fmt } from '../../theme';
-
+import MaterialBulkModal from '../../components/MaterialBulkModal';
 const count = (params) => api.get('/materials', { params: { ...params, limit: 1 } }).then((r) => r.data.data.total);
 
 // category -> icon + colour (harmonised palette)
@@ -52,6 +52,7 @@ export default function MaterialListScreen({ navigation, route }) {
   const { can } = useAuth();
   const { toast } = useUi();
   const [showForm, setShowForm] = useState(false);
+    const [showBulk, setShowBulk] = useState(false);
   const { isPhone, pad } = useLayout();
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState(route.params?.lowOnly ? 'low' : 'all');
@@ -123,6 +124,12 @@ export default function MaterialListScreen({ navigation, route }) {
     <View style={s.wrap}>
       <PageToolbar icon="package-variant" title="Material Master" desc="Manage raw materials used in production" subtitle={subtitle} search={search} onSearch={setSearch}
         placeholder="Search material, code…" addLabel="Add Material" onAdd={can('material', 'create') ? () => setShowForm(true) : null}>
+     {can('material', 'create') && (
+  <Pressable onPress={() => setShowBulk(true)} style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', marginTop: 12, borderWidth: 1, borderColor: COLORS.border, borderRadius: 10, paddingHorizontal: 14, height: 38, backgroundColor: '#fff' }}>
+    <MCI name="file-excel-outline" size={17} color={COLORS.primary} /><Text style={{ marginLeft: 8, fontWeight: '700', color: COLORS.text }}>Upload Excel</Text>
+  </Pressable>
+)}
+     
         {!isPhone && (
           <View style={s.stats}>
             <View style={{ flex: 1 }}><StatCard icon="package-variant" color="#A8670A" value={counts.all === undefined ? undefined : fmt(counts.all)} label="Total materials" active={filter === 'all'} onPress={() => setFilter('all')} /></View>
@@ -163,10 +170,14 @@ export default function MaterialListScreen({ navigation, route }) {
         confirmText="Delete" onConfirm={remove} onCancel={() => setDel(null)} />
       <MaterialFormModal visible={showForm} onDismiss={() => setShowForm(false)}
         onSaved={() => { setShowForm(false); list.reload(); loadCounts(); toast('Material added'); }} />
+   
+      <MaterialFormModal visible={showForm} onDismiss={() => setShowForm(false)}
+        onSaved={() => { setShowForm(false); list.reload(); loadCounts(); toast('Material added'); }} />
+      <MaterialBulkModal visible={showBulk} onDismiss={() => setShowBulk(false)}
+        onDone={(n) => { setShowBulk(false); list.reload(); loadCounts(); toast(`${n} materials added`); }} />
     </View>
   );
 }
-
 const s = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: COLORS.bg },
   stats: { flexDirection: 'row', marginTop: 18 },
