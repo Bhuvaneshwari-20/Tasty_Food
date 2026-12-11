@@ -53,7 +53,6 @@ export const MENU = [
   M('stock_flow', 'Stock Flow', 'StockFlowReport'),                   // follows the Business Report right
   M('profit_report', 'Business Report', 'BusinessReport'),
   M('factory_dashboard', 'Factory Dashboard', 'FactoryDashboard'),   // follows the Business Report right
-  M('wastage', 'Wastage & Fill Report', 'WastageList'),
   M('reports', 'Reports', undefined),
   M('users', 'Users & Access', 'AccountList'),
 ];
