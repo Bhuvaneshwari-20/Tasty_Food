@@ -7,6 +7,7 @@ const stock = require('./stockService');
 const lots = require('./stockLotService');
 const prebatch = require('./prebatchService');
 const PREBATCH_REQUIRED = String(process.env.PREBATCH_REQUIRED ?? 'true').toLowerCase() !== 'false';
+const BATCH_LAB_REQUIRED = String(process.env.BATCH_LAB_REQUIRED ?? 'true').toLowerCase() !== 'false';
 // Weight photo is OPTIONAL by default. It is mandatory only when .env explicitly says REQUIRE_WEIGHT_PHOTO=true (keep the frontend config.js flag the same).
 // A photo that IS sent is always checked: it must be a MATCH with the entered weight.
 const REQUIRE_WEIGHT_PHOTO = String(process.env.REQUIRE_WEIGHT_PHOTO || '').toLowerCase() === 'true';
@@ -309,7 +310,7 @@ async function start(body, userId, ip) {
        VALUES (?,?,?,?,?,?,?,?,?,'IN_PROGRESS',?,?,NOW(),NULL,?,IF(? IS NULL, NULL, NOW()))`,
       [batchNo, date, productId, recipeId, total, nextStage, needsFiltering ? 1 : 0, roastingMode, processMode, total, userId, machineId, machineId]);
     const id = r.insertId;
-
+          if (BATCH_LAB_REQUIRED) await conn.query('UPDATE batch_master SET lab_gate = 1 WHERE id = ?', [id]);
     const alerts = [];
     for (const i of items) {
       // raw stock goes down here, in the same transaction as the batch
@@ -591,6 +592,10 @@ async function lockMaterialRow(conn, batchId, materialId) {
     `SELECT bd.*, m.material_name FROM batching_details bd JOIN materials m ON m.id = bd.material_id
       WHERE bd.batch_id = ? AND bd.material_id = ? ORDER BY bd.id FOR UPDATE`, [batchId, materialId]);
   if (!rows.length) throw new AppError('This material is not weighed in this batch', 404);
+    try {
+    const [sm] = await conn.query('SELECT id FROM batch_sample_ledger WHERE batching_detail_id = ? LIMIT 1', [rows[0].id]);
+    if (sm.length) throw new AppError(`${rows[0].material_name}: the lab sample is already taken. It can no longer be changed`, 409);
+  } catch (e) { if (e.code !== 'ER_NO_SUCH_TABLE') throw e; }
   const st = (await ms.materialStateMap(conn, b)).get(materialId);
   if (st && st.stage && !['FILTERING', 'READY_FOR_ROASTING'].includes(st.stage)) {
     const why = { FILTERED: 'already filtered', ROASTING: 'being roasted', ROASTED: 'already roasted' }[st.stage] || 'in production';

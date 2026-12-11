@@ -104,19 +104,48 @@ async function getConfig(idRaw, db = pool) {
   return { ...c, parameters: params };
 }
 
+
 async function listConfigs(q) {
   const args = [];
-  let w = '';
-  if (q.stage) { w = 'WHERE c.stage = ?'; args.push(P.enumOf(q.stage, STAGES, 'Stage')); }
+  const where = [];
+
+  if (q.stage) {
+    where.push('c.stage = ?');
+    args.push(P.enumOf(q.stage, STAGES, 'Stage'));
+  }
+
+  const w = where.length
+    ? `WHERE ${where.join(' AND ')}`
+    : '';
+
   const [rows] = await pool.query(
-    `SELECT c.*, CASE c.stage WHEN 'RAW_MATERIAL' THEN m.material_name ELSE p.product_name END AS ref_name, m.material_code,
-            (SELECT COUNT(*) FROM lab_test_parameters x WHERE x.config_id = c.id AND x.is_active = 1) AS parameter_count
+    `SELECT c.*,
+            CASE c.stage
+              WHEN 'RAW_MATERIAL' THEN m.material_name
+              ELSE p.product_name
+            END AS ref_name,
+            m.material_code,
+            (
+              SELECT COUNT(*)
+              FROM lab_test_parameters x
+              WHERE x.config_id = c.id
+                AND x.is_active = 1
+            ) AS parameter_count
        FROM lab_test_configs c
-       LEFT JOIN materials m ON c.stage = 'RAW_MATERIAL' AND m.id = c.ref_id
-       LEFT JOIN product_master p ON c.stage = 'FINISHED_PRODUCT' AND p.id = c.ref_id
-       ${w} ORDER BY c.stage, ref_name`, args);
+       LEFT JOIN materials m
+         ON c.stage = 'RAW_MATERIAL'
+        AND m.id = c.ref_id
+       LEFT JOIN product_master p
+         ON c.stage = 'FINISHED_PRODUCT'
+        AND p.id = c.ref_id
+       ${w}
+       ORDER BY c.stage, ref_name`,
+    args
+  );
+
   return { items: rows };
 }
+
 
 async function createConfig(body, userId, ip) {
   const stage = P.enumOf(body.stage, STAGES, 'Stage');
@@ -208,7 +237,12 @@ async function list(q) {
   const { page, limit, offset } = v.paging(q);
   const where = [];
   const args = [];
-  if (q.stage) { where.push('t.stage = ?'); args.push(P.enumOf(q.stage, [...STAGES, 'PRE_BATCH'], 'Stage')); }
+if (q.stage) {
+  where.push('t.stage = ?');
+  args.push(
+    P.enumOf(q.stage, [...STAGES, 'PRE_BATCH', 'POST_BATCH'], 'Stage')
+  );
+}
   if (q.result) { where.push('t.result = ?'); args.push(P.enumOf(q.result, RESULTS, 'Result')); }
   if (q.batch_id) { where.push('t.batch_id = ?'); args.push(v.toId(q.batch_id, 'batch')); }
   if (q.po_id) { where.push('t.po_id = ?'); args.push(v.toId(q.po_id, 'PO')); }
@@ -392,6 +426,27 @@ async function createForLot(conn, { lot_id, plan_id, qty, user_id }) {
   if (conf) await copyParams(conn, id, conf.params.map((p) => ({ parameter_id: p.id, ...p })));
   return { id, test_no: no, existing: false };
 }
+// Post-batching test of ONE batching row (material of a batch). One current test per batching row (active_key BT-<id>).
+async function createForBatchDetail(conn, { batch_id, detail, sample_g, user_id }) {
+  const key = `BT-${detail.id}`;
+  const [ex] = await conn.query('SELECT id FROM lab_tests WHERE active_key = ? FOR UPDATE', [key]);
+  if (ex.length) return { id: ex[0].id, existing: true };
+  const [[b]] = await conn.query('SELECT id, product_id FROM batch_master WHERE id = ?', [batch_id]);
+  if (!b) throw new AppError('Batch not found', 404);
+  const conf = await loadConfig(conn, 'RAW_MATERIAL', detail.material_id);
+  const no = await nextNumber(conn, 'LABTEST');
+  let id;
+  try {
+    const [r] = await conn.query(
+      `INSERT INTO lab_tests (test_no, stage, attempt_no, is_current, material_id, product_id, batch_id, batching_detail_id, tested_qty, sample_weight_g, temperature_c, result, active_key, created_by)
+       VALUES (?, 'POST_BATCH', 1, 1, ?,?,?,?,?,?,?, 'PENDING', ?, ?)`,
+      [no, detail.material_id, b.product_id, batch_id, detail.id, detail.weighed_qty, sample_g, conf ? conf.cfg.temperature_c : null, key, user_id]);
+    id = r.insertId;
+  } catch (e) { dupMsg(e, 'A lab test for this material already exists'); }
+  await conn.query('UPDATE lab_tests SET root_test_id = ? WHERE id = ?', [id, id]);
+  if (conf) await copyParams(conn, id, conf.params.map((p) => ({ parameter_id: p.id, ...p })));
+  return { id, test_no: no, existing: false };
+}
 /* =============================== Retest (new attempt) =============================== */
 async function retest(idRaw, body, userId, ip) {
   const id = v.toId(idRaw, 'lab test');
@@ -404,16 +459,16 @@ async function retest(idRaw, body, userId, ip) {
     if (!RETESTABLE.includes(t.result) && !qcRejected) throw new AppError(`A test with result ${t.result.replace(/_/g, ' ')} cannot be retested`);
     const [old] = await conn.query('SELECT * FROM lab_test_results WHERE test_id = ? ORDER BY id', [id]);
     const root = t.root_test_id || t.id;
-    const key = t.stage === 'FINISHED_PRODUCT' ? `FP-${t.batch_id}` : t.stage === 'PRE_BATCH' ? `PB-${t.lot_id}` : `RM-${t.po_detail_id}`;
+    const key = t.stage === 'FINISHED_PRODUCT' ? `FP-${t.batch_id}` : t.stage === 'POST_BATCH' ? `BT-${t.batching_detail_id}` : t.stage === 'PRE_BATCH' ? `PB-${t.lot_id}` : `RM-${t.po_detail_id}`;
     await conn.query('UPDATE lab_tests SET is_current = 0, active_key = NULL WHERE id = ?', [id]); // old attempt stays as it is
     const no = await nextNumber(conn, 'LABTEST');
     let nid;
     try {
         const [r] = await conn.query(
-        `INSERT INTO lab_tests (test_no, stage, root_test_id, attempt_no, is_current, material_id, po_id, po_detail_id, lot_id, plan_id, product_id, batch_id, blending_id,
+        `INSERT INTO lab_tests (test_no, stage, root_test_id, attempt_no, is_current, material_id, po_id, po_detail_id, lot_id, plan_id, batching_detail_id, product_id, batch_id, blending_id,
            recipe_name, output_weight, tested_qty, sample_weight_g, temperature_c, result, active_key, created_by)
-         VALUES (?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?, 'PENDING', ?, ?)`,
-        [no, t.stage, root, t.attempt_no + 1, t.material_id, t.po_id, t.po_detail_id, t.lot_id, t.plan_id, t.product_id, t.batch_id, t.blending_id,
+         VALUES (?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'PENDING', ?, ?)`,
+        [no, t.stage, root, t.attempt_no + 1, t.material_id, t.po_id, t.po_detail_id, t.lot_id, t.plan_id, t.batching_detail_id, t.product_id, t.batch_id, t.blending_id,
           t.recipe_name, t.output_weight, t.tested_qty, t.sample_weight_g, t.temperature_c, key, userId]);
       nid = r.insertId;
     } catch (e) { dupMsg(e, 'Another lab test for this item is already open. Finish it first'); }
@@ -471,4 +526,4 @@ async function qcReject(idRaw, body, userId, ip) {
 }
 
 module.exports = { lookups, listConfigs, getConfig, createConfig, updateConfig, list, get, createRawMaterial, createForBlending,
-  saveResults,createForLot, retest, qcApprove, qcReject, requiresRawTest};
+  saveResults,createForLot, retest, qcApprove, qcReject, requiresRawTest,createForBatchDetail};  

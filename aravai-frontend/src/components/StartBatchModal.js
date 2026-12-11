@@ -413,7 +413,7 @@ export default function StartBatchModal({ visible, onDismiss, onSaved, preset })
           <SelectField label="Product *" value={productId} options={products} onChange={setProductId} error={errors.product} disabled={!!preset} />
           <SelectField label="Weighing machine *" value={machineId} options={machines} onChange={setMachineId} error={errors.machine} />
         </FormRow>
-                {!!productId && (
+                {!!productId && REQUIRE_PREBATCH && (
           <View style={{ marginBottom: 6 }}>
             <SelectField label="Pre-batch plan (lab-tested raw materials) *" value={planId} error={errors.plan}
               options={plans.filter((p) => !recipe || p.recipe_id === recipe.id).map((p) => ({ value: p.id, label: `${p.plan_no} · ${PLAN_TEXT[p.lab_state] || p.lab_state}` }))}

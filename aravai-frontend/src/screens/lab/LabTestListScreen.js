@@ -7,7 +7,7 @@ import useDebounce from '../../hooks/useDebounce';
 import PageToolbar from '../../components/PageToolbar';
 import FilterChips from '../../components/FilterChips';
 import Badge from '../../components/Badge';
-import LabTestModal, { RESULT_TONE, label, qcLabel, testSub } from '../../components/LabTestModal';
+import LabTestModal, { RESULT_TONE, label, qcLabel, subOf } from '../../components/LabTestModal';
 import DataTable, { CellMain } from '../../components/ui/DataTable';
 import { COLORS, fmt } from '../../theme';
 
@@ -20,7 +20,7 @@ export default function LabTestListScreen() {
   const list = usePagedList('/lab-tests', { stage, result: result === 'ALL' ? undefined : result, search: dSearch || undefined });
 
   const columns = [
-    { key: 'test_no', title: 'Test', flex: 1.6, render: (t) => <CellMain title={t.test_no} sub={testSub(t)} icon="flask-outline" color="#C2410C" /> },
+    { key: 'test_no', title: 'Test', flex: 1.6, render: (t) => <CellMain title={t.test_no} sub={subOf(t)} icon="flask-outline" color="#C2410C" /> },
     { key: 'attempt_no', title: 'Attempt', flex: 0.6, align: 'right', mono: true },
     { key: 'tested_qty', title: 'Qty', flex: 0.8, align: 'right', mono: true, render: (t) => (t.tested_qty == null ? '-' : fmt(t.tested_qty)) },
     { key: 'result', title: 'Lab result', flex: 1, render: (t) => <Badge tone={RESULT_TONE[t.result]} text={label(t.result)} /> },
@@ -31,8 +31,17 @@ export default function LabTestListScreen() {
     <View style={s.wrap}>
       <PageToolbar icon="flask-outline" title="Lab Testing & QC" desc="Test results, retests and QC approval"
         search={search} onSearch={setSearch} placeholder="Search test / batch / product / PO / material">
-        <FilterChips options={[{ value: 'FINISHED_PRODUCT', label: 'Finished products' }, { value: 'RAW_MATERIAL', label: 'Raw materials (purchase)' }, { value: 'PRE_BATCH', label: 'Pre-batch (raw material lots)' }]}
-          value={stage} onChange={setStage} style={{ marginTop: 12 }} />
+        <FilterChips
+  options={[
+    { value: 'FINISHED_PRODUCT', label: 'Finished products' },
+    { value: 'RAW_MATERIAL', label: 'Raw materials (purchase)' },
+    { value: 'PRE_BATCH', label: 'Pre-batch (raw material lots)' },
+    { value: 'POST_BATCH', label: 'Batch samples' },
+  ]}
+  value={stage}
+  onChange={setStage}
+  style={{ marginTop: 12 }}
+/>
         <FilterChips options={['ALL', 'PENDING', 'PASS', 'FAIL', 'HOLD', 'RETEST_REQUIRED'].map((v) => ({ value: v, label: v === 'ALL' ? 'All' : label(v) }))} value={result} onChange={setResult} />
       </PageToolbar>
       <DataTable columns={columns} data={list.items} noun="lab test" total={list.total} keyExtractor={(t) => String(t.id)}
@@ -41,7 +50,7 @@ export default function LabTestListScreen() {
         onRowPress={(t) => setOpenId(t.id)}
         emptyIcon="flask-outline" emptyTitle="No lab tests"
         emptyMessage={stage === 'PRE_BATCH' ? 'A test request is created for every stock lot when a Pre-Batch plan is made.' : 'A test request is created automatically when Blending is completed.'}
-        card={(t) => ({ icon: 'flask-outline', color: '#C2410C', title: t.test_no, subtitle: testSub(t),
+        card={(t) => ({ icon: 'flask-outline', color: '#C2410C', title: t.test_no, subtitle: subOf(t),
           right: label(t.result), rightSub: qcLabel(t), meta: [{ icon: 'repeat', text: `Attempt ${t.attempt_no}` }] })} />
       <LabTestModal id={openId} onDismiss={() => setOpenId(null)} onChanged={list.refresh} />
     </View>

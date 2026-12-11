@@ -19,6 +19,7 @@ import useLayout from '../../hooks/useLayout';
 import { badgeFor, stageLabel } from './BatchListScreen';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import { COLORS, FONT, fmt } from '../../theme';
+import BatchLabModal from '../../components/BatchLabModal';
 
 // Columns of the weighed-materials table. `flex` columns stretch to fill the card, the others have a fixed width.
 const SHEET_COLS = [
@@ -45,7 +46,7 @@ const MetaChip = ({ icon, text }) => (
   </View>
 );
 
-export default function BatchDetailScreen({ route }) {
+export default function BatchDetailScreen({ route, navigation }) {
   const { id } = route.params;
   const { can } = useAuth();
   const { toast } = useUi();
@@ -59,6 +60,7 @@ export default function BatchDetailScreen({ route }) {
   const [confirmDone, setConfirmDone] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const [labOpen, setLabOpen] = useState(false);
 
   const load = useCallback(async () => {
     try { setB((await api.get(`/batches/${id}`)).data.data); setError(''); } catch (e) { setError(errMsg(e)); }
@@ -223,7 +225,9 @@ export default function BatchDetailScreen({ route }) {
               disabled={!plan.can_complete || busy} onPress={() => setConfirmDone(true)}>Complete Batching</Button>)}
           {batchingOpen && !plan.can_complete && <Text style={[s.small, { marginTop: 6 }]}>Weigh every ingredient to complete batching.</Text>}
           <ErrorBox text={err} />
-
+          {Number(b.lab_gate) === 1 && batchingDone && b.current_stage !== 'COMPLETED' && (
+            <Button mode="outlined" icon="flask-outline" style={{ borderRadius: 10, marginTop: 12 }} onPress={() => setLabOpen(true)}>Lab sample & test</Button>
+          )}
           {batchingDone && b.current_stage !== 'COMPLETED' && (
             <View style={s.done}>
               <MCI name="check-circle" size={22} color={COLORS.ok} />
@@ -253,7 +257,8 @@ export default function BatchDetailScreen({ route }) {
           const m = delMat; setDelMat(null);
           await run(() => api.delete(`/batches/${id}/materials/${m.material_id}`), `${m.material_name} removed from the batch`);
         }} />
-
+            <BatchLabModal visible={labOpen} batchId={b.id} onDismiss={() => setLabOpen(false)} onChanged={load}
+        onOpenTests={() => { setLabOpen(false); navigation.navigate('LabTestList'); }} />
       <WeightImageViewer visible={!!viewImg} batchId={b.id} ingredient={viewImg} onDismiss={() => setViewImg(null)} />
 
       <ConfirmDialog visible={confirmDone} title="Complete batching?" message={`${fmt(plan?.total_weighed_kg)} kg will move to the next stage. You cannot add more weighing after this.`}

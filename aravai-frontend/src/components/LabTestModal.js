@@ -31,6 +31,15 @@ export const testSub = (t) => (t.stage === 'FINISHED_PRODUCT' ? `${t.product_nam
   : t.stage === 'PRE_BATCH' ? `${t.material_name} · Pre-batch${t.lot_no ? ` · Lot ${t.lot_no}` : ''}`
     : `${t.material_name} · PO ${t.po_number}`);
 
+    export function subOf(t) {
+  if (t.stage === 'FINISHED_PRODUCT') return [t.product_name, t.batch_no].filter(Boolean).join(' · ');
+  if (t.stage === 'RAW_MATERIAL') return [t.material_name, t.po_number].filter(Boolean).join(' · ');
+  if (t.stage === 'POST_BATCH') return [t.material_name, t.batch_no].filter(Boolean).join(' · ');
+  if (t.stage === 'PRE_BATCH') return t.material_name || '';
+  return '';
+}
+
+
 export default function LabTestModal({ id, onDismiss, onChanged }) {
   const { can } = useAuth();
   const { toast } = useUi();

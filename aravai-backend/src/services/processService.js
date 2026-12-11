@@ -13,7 +13,7 @@ const v = require('../utils/validate');
 const { r2, r3, reqTime } = require('../utils/productionHelpers');
 const { resolveDuration } = require('../utils/durationHelper');
 const rp = require('../utils/roastPairs');   // saved roasting pairs + Sequential / Simultaneous eligibility
-
+const batchLab = require('./batchLabService');
 const TYPES = {
   FILTERING: { label: 'Filtering', machine: 'FILTERING', stages: ['FILTERING', 'ROASTING'] },
   ROASTING: { label: 'Roasting', machine: 'ROASTING', stages: ['FILTERING', 'ROASTING'] },
@@ -67,7 +67,7 @@ async function loadContext(db, batchIds) {
   const out = new Map();
   if (!batchIds.length) return out;
   const [bs] = await db.query(
-    `SELECT b.id, b.batch_no, b.status, b.hold_reason, b.current_stage, b.process_mode, b.current_output_kg, p.product_name, r.recipe_no
+    `SELECT b.id, b.batch_no, b.status, b.hold_reason, b.current_stage, b.process_mode, b.current_output_kg, b.lab_gate, p.product_name, r.recipe_no
        FROM batch_master b JOIN product_master p ON p.id = b.product_id LEFT JOIN recipe_master r ON r.id = b.recipe_id WHERE b.id IN (?)`, [batchIds]);
   bs.forEach((b) => out.set(b.id, { ...b, materials: [] }));
   const [mats] = await db.query(
@@ -99,6 +99,14 @@ async function loadContext(db, batchIds) {
     byKey.set(`${x.batch_id}:${x.material_id}`, m);
     if (out.has(x.batch_id)) out.get(x.batch_id).materials.push(m);
   });
+    // post-batching lab sample taken from each batched material + whether its lab test is PASS and approved
+  try {
+    const [sl] = await db.query('SELECT batch_id, material_id, SUM(sample_kg) AS s FROM batch_sample_ledger WHERE batch_id IN (?) GROUP BY batch_id, material_id', [batchIds]);
+    sl.forEach((x) => { const m = byKey.get(`${x.batch_id}:${x.material_id}`); if (m) m.sample_kg = Number(x.s); });
+    const [lt] = await db.query(
+      "SELECT batch_id, material_id, result, approved_at, qc_approved_qty FROM lab_tests WHERE stage = 'POST_BATCH' AND is_current = 1 AND batch_id IN (?)", [batchIds]);
+    lt.forEach((x) => { const m = byKey.get(`${x.batch_id}:${x.material_id}`); if (m) m.lab_ok = x.result === 'PASS' && !!x.approved_at && Number(x.qc_approved_qty) > 0; });
+  } catch (e) { if (e.code !== 'ER_NO_SUCH_TABLE' && e.code !== 'ER_BAD_FIELD_ERROR') throw e; }
  // Saved roasting partners (batching_details.roast_partner_of): NULL = old batch -> old rules, 0 = partner material left unpaired, >0 = partner
   try {
     const [pr] = await db.query('SELECT batch_id, material_id, roast_partner_of FROM batching_details WHERE batch_id IN (?) AND roast_partner_of IS NOT NULL', [batchIds]);
@@ -142,7 +150,7 @@ function evalCard(b, m, type) {
   const filterPending = b.materials.some((x) => x.needs && !done(x, 'FILTERING'));
   const upstreamPending = b.materials.some((x) => (x.roast && !done(x, 'ROASTING')) || (x.needs && !done(x, 'FILTERING')));
 
-  let input = m.weighed;
+    let input = r3(m.weighed - (m.sample_kg || 0));   // the lab sample was taken out of the batched quantity: only the rest is processed
   if (type === 'ROASTING' && m.needs && done(m, 'FILTERING')) input = Number(fs.output_weight);           // roast what Filtering handed over
   if (type === 'GRINDING') input = done(m, 'ROASTING') ? Number(rs.output_weight) : (!m.roast && done(m, 'FILTERING') ? Number(fs.output_weight) : null);
   if (type === 'FILTERING' && !m.needs) return null;                                                      // only materials ticked "Filter" get a Filtering card
@@ -168,6 +176,9 @@ function evalCard(b, m, type) {
   }
   if (type === 'GRINDING' && upstreamPending) {
     status = 'WAITING'; reason = 'Grinding starts only after all Filtering and Roasting of this batch are completed';
+  }
+    if (status === 'PENDING' && ['FILTERING', 'ROASTING'].includes(type) && Number(b.lab_gate) === 1 && b.materials.some((x) => !x.lab_ok)) {
+    status = 'WAITING'; reason = 'Lab sample and lab test (PASS + approval) of every material are needed before Filtering / Roasting';
   }
   if (status === 'PENDING' && b.status === 'ON_HOLD') { status = 'WAITING'; reason = `Batch is on hold${b.hold_reason ? ` (${b.hold_reason})` : ''}`; }
   return { status, reason, input, session: null };
@@ -294,6 +305,7 @@ async function start(type, body, user, ip) {
     if (!cfg.stages.includes(bm.current_stage)) throw new AppError(`Batch ${bm.batch_no} is at the ${bm.current_stage} stage`, 409);
     // Grinding is a batch-level gate: not even one required Filtering / Roasting may be pending
     if (type === 'GRINDING' && bm.current_stage !== 'GRINDING') throw new AppError(`Batch ${bm.batch_no}: Grinding starts only after all Filtering and Roasting are completed`, 409);
+    if (type !== 'GRINDING') await batchLab.assertReady(conn, batchId);
     const b = (await loadContext(conn, [batchId])).get(batchId);
     const m = b.materials.find((x) => x.material_id === materialId);
     if (!m) throw new AppError('This material is not part of the batch', 404);
@@ -514,6 +526,7 @@ async function startGroup(body, user, ip) {
     if (!cfg.stages.includes(bm.current_stage)) throw new AppError(`Batch ${bm.batch_no} is at the ${bm.current_stage} stage`, 409);
     const b = (await loadContext(conn, [batchId])).get(batchId);
     if (type === 'GRINDING' && bm.current_stage !== 'GRINDING') throw new AppError(`Batch ${bm.batch_no}: Grinding starts only after all Filtering and Roasting are completed`, 409);
+    if (type !== 'GRINDING') await batchLab.assertReady(conn, batchId);
     const grp = rp.resolveStartGroup(b, ids, derive);  // batch with saved pairs: exactly the saved pair, a different partner is rejected
     if (type === 'GRINDING' && !grp.managed) throw new AppError('Only saved partner pairs are ground together. Grind this material individually', 409);
     if (!grp.managed && ids.length < 2) throw new AppError('Select at least two materials to combine. To roast one material, choose Roast Individually');

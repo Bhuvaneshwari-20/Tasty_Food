@@ -334,7 +334,41 @@ module.exports = async function ensureLabTesting(pool, log = console) {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
     log.log('Lab: created prebatch_samples');
   }
-
+    /* ---------- Post-batching lab sample (after Batching, before Filtering / Roasting) ---------- */
+  const stg2 = await one("SELECT COLUMN_TYPE AS ct FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'lab_tests' AND COLUMN_NAME = 'stage'", [db]);
+  if (stg2 && !String(stg2.ct).includes("'POST_BATCH'")) {
+    await q("ALTER TABLE lab_tests MODIFY COLUMN stage ENUM('RAW_MATERIAL','FINISHED_PRODUCT','PRE_BATCH','POST_BATCH') NOT NULL");
+    log.log('Lab: lab_tests.stage now allows POST_BATCH');
+  }
+  if (!(await hasCol('lab_tests', 'batching_detail_id'))) {
+    await q('ALTER TABLE lab_tests ADD COLUMN batching_detail_id INT UNSIGNED NULL, ADD KEY idx_labtest_bd (batching_detail_id)');
+    log.log('Lab: added lab_tests.batching_detail_id');
+  }
+  if (!(await hasCol('batch_master', 'lab_gate'))) {
+    await q('ALTER TABLE batch_master ADD COLUMN lab_gate TINYINT(1) NOT NULL DEFAULT 0'); // existing batches = 0 (not blocked)
+    log.log('Lab: added batch_master.lab_gate');
+  }
+  if (!(await hasTable('batch_sample_ledger'))) {
+    await q(`
+      CREATE TABLE batch_sample_ledger (
+        id                 INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        batch_id           INT UNSIGNED NOT NULL,
+        batching_detail_id INT UNSIGNED NOT NULL,
+        material_id        INT UNSIGNED NOT NULL,
+        batched_qty_kg     DECIMAL(14,3) NOT NULL,
+        sample_qty         DECIMAL(14,3) NOT NULL,
+        sample_unit        ENUM('GRAM','KG') NOT NULL,
+        sample_kg          DECIMAL(14,3) NOT NULL,
+        remaining_kg       DECIMAL(14,3) NOT NULL,
+        source_lots        VARCHAR(255) NULL,
+        lab_test_id        INT UNSIGNED NULL,
+        collected_by       INT UNSIGNED NOT NULL,
+        collected_at       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_bsl_detail (batching_detail_id),
+        KEY idx_bsl_batch (batch_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+    log.log('Lab: created batch_sample_ledger');
+  }
   /* ---------- Number series ---------- */
   const year = new Date().getFullYear();
   const [r] = await q('INSERT IGNORE INTO document_sequences (series_code, prefix, year_scope, last_number, pad_length) VALUES (?,?,?,0,4)', ['LABTEST', 'LAB-', year]);

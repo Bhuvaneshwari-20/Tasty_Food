@@ -265,7 +265,7 @@ async function listLots(q) {
 async function lockTest(conn, idRaw) {
   const id = v.toId(idRaw, 'lab test');
   const [[t]] = await conn.query('SELECT * FROM lab_tests WHERE id = ? FOR UPDATE', [id]);
-  if (!t || t.stage !== 'PRE_BATCH') throw new AppError('Pre-batch lab test not found', 404);
+  if (!t || !['PRE_BATCH', 'POST_BATCH'].includes(t.stage)) throw new AppError('Lab test not found', 404);
   if (!t.is_current) throw new AppError('This attempt was replaced by a retest');
   if (t.result !== 'PASS') throw new AppError(`Approval is possible only after the lab result is PASS (now ${String(t.result).replace(/_/g, ' ')})`);
   if (t.approved_at) throw new AppError('This test has already been decided', 409);
