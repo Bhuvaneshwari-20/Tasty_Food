@@ -11,6 +11,8 @@ const S = require('../utils/salesCommon');
 const P = require('../utils/purchaseCommon');
 const fg = require('./finishedGoodsService');
 const cost = require('./costService');
+const stallSvc = require('./stallService');
+const { allowedAny } = require('../utils/access');
 
 async function lookups() {
   const [customers] = await pool.query(
@@ -114,7 +116,34 @@ function monthsBack(to, count) {
   return out;
 }
 
-async function report(q = {}) {
+
+/* ---------- stall sales next to normal sales ----------
+   Normal sales = posted invoices (+ credit-note rules above).  Stall sales = stall_sales_entries (stallService.salesProfit - the one place stall profit is calculated).
+   The two never share a source row: a stall sale is not an invoice, stock issued to a stall is not a sale, stall payments are not revenue,
+   and stall cost comes from stall_stock_picks while invoice cost comes from the invoice lines - so nothing is counted twice. */
+const pctOf = (profit, base) => (Number(base) > 0 ? S.r2((Number(profit) / Number(base)) * 100) : 0);
+const NO_STALL = { access: false, sales_amount: 0, refund_amount: 0, net_sales: 0, cost: 0, profit: 0, profit_margin: 0, sold_packets: 0, daily: [], monthly: [], by_rate: [], data_warnings: null };
+// the person needs the stall report right (the same one GET /stalls/reports/summary asks for); without it the stall side is left out, not guessed
+async function stallFigures(from, to, user, opts = {}) {
+  if (!(await allowedAny(user, ['stall_report'], 'view'))) return NO_STALL;
+  return { access: true, ...(await stallSvc.salesProfit({ from, to }, user, opts)) };
+}
+// normal = { sales, cost, profit } (net, taxable, as the existing report works them out);  stall = stallFigures()
+function combine(normal, stall) {
+  const ns = S.r2(normal.sales), nc = S.r2(normal.cost), np = S.r2(normal.profit);
+  const ss = S.r2(stall.net_sales), sc = S.r2(stall.cost), sp = S.r2(stall.profit);
+  const ts = S.r2(ns + ss), tc = S.r2(nc + sc), tp = S.r2(np + sp);
+  return { normal_sales: ns, normal_cost: nc, normal_profit: np, normal_margin: pctOf(np, ns),
+    stall_sales: ss, stall_cost: sc, stall_profit: sp, stall_margin: pctOf(sp, ss),
+    total_sales: ts, total_cost: tc, total_profit: tp, profit_margin: pctOf(tp, ts),
+    stall_access: !!stall.access, stall_sold_packets: stall.sold_packets, stall_data_warnings: stall.data_warnings };
+}
+const stallDay = (ns, nc, st) => {
+  const ss = S.r2(st && st.sales), sc = S.r2(st && st.cost);
+  return { stall_sales: ss, stall_cost: sc, stall_profit: S.r2(ss - sc), combined_sales: S.r2(ns + ss), combined_cost: S.r2(nc + sc), combined_profit: S.r2((ns - nc) + (ss - sc)) };
+};
+
+async function report(q = {}, user) {
   const { from, to } = period(q);
   const range = [from, to];
 
@@ -229,12 +258,14 @@ async function report(q = {}) {
     `SELECT DATE_FORMAT(cn.settled_at, '%Y-%m') AS m, SUM(k.quantity * k.unit_cost) AS cost
        FROM sales_credit_note_picks k JOIN sales_credit_note_details d ON d.id = k.credit_note_detail_id JOIN sales_credit_notes cn ON cn.id = d.credit_note_id
       WHERE k.kind = 'REPLACE' AND cn.status = 'POSTED' AND DATE(cn.settled_at) BETWEEN ? AND ? GROUP BY m`);
+  const stTrend = await stallFigures(first, to, user);
+  const stM = new Map(stTrend.monthly.map((x) => [x.month, x]));
   const trend = months.map((mm) => {
     const s = tSales.get(mm) || {};
     const c = tCn.get(mm) || {};
     const salesV = S.r2(n(s.sales) - n(c.sales)); const costV = S.r2(n(s.cost) - n(c.restock) + n((tRep.get(mm) || {}).cost));
     return { month: mm, sales: salesV, cost: costV, profit: S.r2(salesV - costV), purchases: S.r2((tGrn.get(mm) || {}).v),
-      received: S.r2((tRec.get(mm) || {}).v), paid: S.r2((tPay.get(mm) || {}).v) };
+      received: S.r2((tRec.get(mm) || {}).v), paid: S.r2((tPay.get(mm) || {}).v), ...stallDay(salesV, costV, stM.get(mm)) };
   });
 
   const fgNow = await fg.list();
@@ -243,6 +274,7 @@ async function report(q = {}) {
   const taxable = S.r2(gross - ret.taxable);
   const cogs = S.r2(n(sales.cost) - ret.restock_cost + ret.replacement_cost);
   const profit = S.r2(taxable - cogs);
+  const stall = await stallFigures(from, to, user);
   return {
     from, to,
     sales: { invoices: n(sales.invoices), gross_taxable: gross, returns_taxable: ret.taxable, taxable, gst: S.r2(n(sales.gst) - ret.gst),
@@ -251,6 +283,9 @@ async function report(q = {}) {
     returns: ret,
     profit: { gross_sales: gross, returns: ret.taxable, sales: taxable, invoiced_cost: S.r2(sales.cost), restocked_cost: ret.restock_cost, replacement_cost: ret.replacement_cost,
       cost_of_goods: cogs, profit, is_loss: profit < 0, margin_percent: taxable > 0 ? S.r2((profit / taxable) * 100) : null },
+    stall: { access: stall.access, sales: stall.sales_amount, refunds: stall.refund_amount, net_sales: stall.net_sales, cost: stall.cost, profit: stall.profit,
+      margin_percent: stall.profit_margin, sold_packets: stall.sold_packets, data_warnings: stall.data_warnings },
+    combined: combine({ sales: taxable, cost: cogs, profit }, stall),
     spend: { purchases_value: S.r2(grn.value), purchases_taxable: S.r2(grn.taxable), grns: n(grn.n), paid_to_vendors: S.r2(vpay.t), payments: n(vpay.n),
       manual_receipts: n(manual.n), pouch_cost: S.r2(prod.pouch), packing_cost: S.r2(prod.packing), material_used: S.r2(used.v) },
     production: { batches_started: n(started.n), batches_packed: n(prod.batches), packets: n(prod.packets), kg: S.r3(prod.kg), rejected_kg: S.r3(prod.rejected_kg) },
@@ -269,6 +304,7 @@ async function report(q = {}) {
     notes: [
       'Sales and profit use the taxable value (without GST). GST collected is shown separately.',
       'Cost of goods = raw material at purchase cost (from GRN, without GST) + pouch + packing cost of the packets sold.',
+      stall.access ? 'Stall sales (stall sales entries, by sales date) are shown separately and added in the combined figures. Stall cost = the issued lots\' cost, FIFO. Stall payments are not revenue.' : null,
       ret.credit_notes ? `Sales returns: ${ret.credit_notes} credit note(s). Refund / credit notes (${ret.taxable.toFixed(2)} without GST) are taken off the sales; resaleable packets put back lower the cost of goods, replacement packets add to it. Damaged packets stay as cost.` : null,
       n(manual.n) ? `${n(manual.n)} manual stock receipt(s) in this period have no price; they are valued at the material's average / purchase rate.` : null,
     ].filter(Boolean),
@@ -279,27 +315,48 @@ async function report(q = {}) {
 const pad2 = (x) => String(x).padStart(2, '0');
 const ymdOf = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 
-async function dashboard() {
+async function dashboard(q = {}, user) {
   const now = new Date();
   const today = ymdOf(now);
   const mStart = monthStart();
-  const rep = await report({ from: mStart, to: today });
+  // optional ?from&to; without them the dashboard is this month so far, as before
+  const filtered = !!(v.clean(q.from) || v.clean(q.to));
+  const range = filtered ? period(q) : { from: mStart, to: today };
+  const rep = await report({ from: range.from, to: range.to }, user);
   const [[t]] = await pool.query(
     `SELECT COUNT(*) AS invoices, COALESCE(SUM(i.total_amount), 0) AS billed, COALESCE(SUM(i.sub_total), 0) AS taxable,
             COALESCE((SELECT SUM(d.quantity) FROM sales_invoice_details d JOIN sales_invoices x ON x.id = d.invoice_id WHERE x.status = 'POSTED' AND x.invoice_date = ?), 0) AS packs
        FROM sales_invoices i WHERE i.status = 'POSTED' AND i.invoice_date = ?`, [today, today]);
-  // last 14 days, oldest first, zero-filled (taxable value; net = after refund / credit returns)
-  const days = Array.from({ length: 14 }, (_, k) => ymdOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() - (13 - k))));
+  // trend days, oldest first, zero-filled (taxable value; net = after refund / credit returns): last 14 days, or the chosen range (at most its last 92 days)
+  let days;
+  if (filtered) {
+    const [y, m, d] = range.to.split('-').map(Number);
+    const end = new Date(y, m - 1, d);
+    const [y0, m0, d0] = range.from.split('-').map(Number);
+    const span = Math.min(Math.round((end - new Date(y0, m0 - 1, d0)) / 86400000) + 1, 92);
+    days = Array.from({ length: span }, (_, k) => ymdOf(new Date(y, m - 1, d - (span - 1 - k))));
+  } else {
+    days = Array.from({ length: 14 }, (_, k) => ymdOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() - (13 - k))));
+  }
+  const last = days[days.length - 1];
   const [ds] = await pool.query(
     `SELECT DATE_FORMAT(invoice_date, '%Y-%m-%d') AS d, SUM(sub_total) AS gross, COUNT(*) AS n FROM sales_invoices
-      WHERE status = 'POSTED' AND invoice_date BETWEEN ? AND ? GROUP BY d`, [days[0], days[13]]);
+      WHERE status = 'POSTED' AND invoice_date BETWEEN ? AND ? GROUP BY d`, [days[0], last]);
   const [dr] = await pool.query(
     `SELECT DATE_FORMAT(cn_date, '%Y-%m-%d') AS d, SUM(sub_total) AS v FROM sales_credit_notes
-      WHERE status = 'POSTED' AND resolution IN ${S.CN_MONEY_SQL} AND cn_date BETWEEN ? AND ? GROUP BY d`, [days[0], days[13]]);
+      WHERE status = 'POSTED' AND resolution IN ${S.CN_MONEY_SQL} AND cn_date BETWEEN ? AND ? GROUP BY d`, [days[0], last]);
   const G = new Map(ds.map((x) => [x.d, x])); const R = new Map(dr.map((x) => [x.d, n(x.v)]));
   const trend = days.map((d) => {
     const g = n((G.get(d) || {}).gross);
     return { date: d, gross: S.r2(g), net: S.r2(g - (R.get(d) || 0)), invoices: n((G.get(d) || {}).n) };
+  });
+  // the same days for stall sales (by sales date) -> Normal / Stall / Combined daily sales
+  const stDays = await stallFigures(days[0], last, user);
+  const stD = new Map(stDays.daily.map((x) => [x.date, x]));
+  const dailyTrend = trend.map((x) => {
+    const st = stD.get(x.date) || {};
+    const ss = S.r2(st.sales), sc = S.r2(st.cost);
+    return { date: x.date, normal_sales: x.net, stall_sales: ss, combined_sales: S.r2(x.net + ss), stall_cost: sc, stall_profit: S.r2(ss - sc) };
   });
   const [recent] = await pool.query(
     `SELECT i.id, i.invoice_no, i.invoice_date, i.total_amount, c.customer_name,
@@ -313,11 +370,13 @@ async function dashboard() {
   const fgNow = await fg.list();
   const P = rep.profit;
   return {
-    as_of: today, month_from: mStart,
+    as_of: today, month_from: mStart, period: range,
     today: { invoices: n(t.invoices), sales: S.r2(t.taxable), billed: S.r2(t.billed), packs: n(t.packs) },
     month: { gross: P.gross_sales, returns: P.returns, net: P.sales, cost: P.cost_of_goods, profit: P.profit, margin_percent: P.margin_percent,
       invoices: rep.sales.invoices, packets: rep.sales.packets, kg: rep.sales.kg, received: rep.sales.received, credit_notes: rep.returns.credit_notes },
     trend,
+    // Normal (invoices) / Stall (stall sales entries) / Combined for the period; daily_trend has the same days as `trend`
+    combined_sales: { ...rep.combined, period: range, daily_trend: dailyTrend },
     top_products: rep.by_product.slice(0, 5),
     top_customers: rep.by_customer.slice(0, 5),
     recent: recent.map((x) => ({ ...x, invoice_date: String(x.invoice_date).slice(0, 10), total_amount: n(x.total_amount), packets: n(x.packets) })),
@@ -345,7 +404,7 @@ const FLOW_CAT = `CASE
     ELSE 'ADJ' END`;
 const FLOW_SIGNED = "CASE WHEN t.txn_type = 'OUTWARD' THEN -t.quantity ELSE t.quantity END";
 
-async function stockFlow(q = {}) {
+async function stockFlow(q = {}, user) {
   const { from, to } = period(q);
   const productId = v.clean(q.product_id) ? v.toId(q.product_id, 'product') : null;
   const pf = productId ? 'AND fg.product_id = ?' : '';
@@ -376,7 +435,10 @@ async function stockFlow(q = {}) {
        FROM sales_credit_note_picks k JOIN sales_credit_note_details d ON d.id = k.credit_note_detail_id JOIN sales_credit_notes cn ON cn.id = d.credit_note_id
       WHERE k.kind = 'REPLACE' AND cn.status = 'POSTED' AND DATE(cn.settled_at) BETWEEN ? AND ? ${ip} GROUP BY rid, m`, [from, to, ...pa]);
 
-  const ids = [...new Set([...flow, ...sales, ...cns, ...reps].map((x) => x.rid))];
+  const stall = await stallFigures(from, to, user, { productId });
+  const stRate = new Map(stall.by_rate.map((x) => [x.packing_rate_id, x]));
+  const stMonth = new Map(stall.monthly.map((x) => [x.month, x]));
+  const ids = [...new Set([...flow, ...sales, ...cns, ...reps, ...stall.by_rate.map((x) => ({ rid: x.packing_rate_id }))].map((x) => x.rid))];
   const [skus] = ids.length ? await pool.query(
     `SELECT r.id, r.sku_code, r.packing_size_label, r.weight_grams, p.id AS product_id, p.product_name FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id WHERE r.id IN (?)`, [ids]) : [[]];
   const skuMap = new Map(skus.map((s) => [s.id, s]));
@@ -393,8 +455,10 @@ async function stockFlow(q = {}) {
       opening: n(f.opening), produced: n(f.produced), sold: n(f.sold), returned: n(f.returned), replaced: n(f.replaced), adjustment: n(f.adjustment), closing: n(f.closing),
       gross, returns, net, cogs, profit: S.r2(net - cogs), margin_percent: net > 0 ? S.r2(((net - cogs) / net) * 100) : null };
     ['opening', 'produced', 'sold', 'returned', 'replaced', 'adjustment', 'closing'].forEach((k) => { o[`${k}_kg`] = kgOf(o[k], s); });
+    const sr = stRate.get(id); const ss = S.r2(sr && sr.sales); const sc = S.r2(sr && sr.cost);
+    Object.assign(o, { stall_sales: ss, stall_cost: sc, stall_profit: S.r2(ss - sc), combined_profit: S.r2(o.profit + ss - sc) });
     return o;
-  }).filter((r) => r.opening || r.produced || r.sold || r.returned || r.replaced || r.adjustment || r.closing || r.gross || r.returns)
+  }).filter((r) => r.opening || r.produced || r.sold || r.returned || r.replaced || r.adjustment || r.closing || r.gross || r.returns || r.stall_sales)
     .sort((a, b) => a.product_name.localeCompare(b.product_name) || a.weight_grams - b.weight_grams);
 
   // month-wise (all pack sizes of the filter together)
@@ -417,8 +481,10 @@ async function stockFlow(q = {}) {
     running = closing;
     const gross = S.r2(gM.get(mm)); const returns = S.r2(rM.get(mm)); const net = S.r2(gross - returns);
     const cogs = S.r2(n(cM.get(mm)) - n(rsM.get(mm)) + n(rpM.get(mm)));
+    const sm = stMonth.get(mm); const ss = S.r2(sm && sm.sales); const sc = S.r2(sm && sm.cost);
     return { month: mm, opening, produced: n(f.produced), sold: n(f.sold), returned: n(f.returned), replaced: n(f.replaced), adjustment: n(f.adjustment), closing,
-      gross, returns, net, cogs, profit: S.r2(net - cogs), margin_percent: net > 0 ? S.r2(((net - cogs) / net) * 100) : null };
+      gross, returns, net, cogs, profit: S.r2(net - cogs), margin_percent: net > 0 ? S.r2(((net - cogs) / net) * 100) : null,
+      stall_sales: ss, stall_cost: sc, stall_profit: S.r2(ss - sc), combined_sales: S.r2(net + ss), combined_cost: S.r2(cogs + sc), combined_profit: S.r2((net - cogs) + (ss - sc)) };
   });
   const sum = (k) => rows.reduce((a, r) => a + r[k], 0);
   const totals = {
@@ -427,8 +493,10 @@ async function stockFlow(q = {}) {
     gross: S.r2(sum('gross')), returns: S.r2(sum('returns')), net: S.r2(sum('net')), cogs: S.r2(sum('cogs')), profit: S.r2(sum('profit')),
   };
   totals.margin_percent = totals.net > 0 ? S.r2((totals.profit / totals.net) * 100) : null;
+  Object.assign(totals, { stall_sales: S.r2(stall.net_sales), stall_cost: S.r2(stall.cost), stall_profit: S.r2(stall.profit), stall_margin_percent: pctOf(stall.profit, stall.net_sales),
+    stall_packets: stall.sold_packets, ...(() => { const c = combine({ sales: totals.net, cost: totals.cogs, profit: totals.profit }, stall); return { combined_sales: c.total_sales, combined_cost: c.total_cost, combined_profit: c.total_profit, combined_margin_percent: c.profit_margin }; })() });
   const [products] = await pool.query('SELECT id, product_name FROM product_master WHERE is_active = 1 ORDER BY product_name');
-  return { from, to, product_id: productId, rows, months: monthRows, totals, products };
+  return { from, to, product_id: productId, rows, months: monthRows, totals, products, stall_access: stall.access, stall_data_warnings: stall.data_warnings };
 }
 
 
@@ -502,4 +570,4 @@ async function orderDispatch(q = {}) {
   };
 }
 
-module.exports = { lookups, summary, report, receivable, returnsIn, dashboard, stockFlow, orderDispatch };
+module.exports = { lookups, summary, report, receivable, returnsIn, dashboard, stockFlow, orderDispatch, combine };

@@ -8,14 +8,18 @@ import useLayout from '../../hooks/useLayout';
 import PageToolbar from '../../components/PageToolbar';
 import FilterChips from '../../components/FilterChips';
 import FormRow from '../../components/FormRow';
+import StatCard from '../../components/StatCard';
 import DateField from '../../components/DateField';
 import DataTable, { CellMain } from '../../components/ui/DataTable';
 import { REPORT_PRESETS, rangeFor, n } from '../../stall';
 import { COLORS, SHADOW, fmt, money } from '../../theme';
+import { figuresOf, hasProfit, moneyOrDash, pctOrDash } from '../../profit';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const dayLabel = (d) => { const x = String(d || '').slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(x) ? `${Number(x.slice(8))} ${MONTHS[Number(x.slice(5, 7)) - 1]} ${x.slice(0, 4)}` : String(d || ''); };
 const monthLabel = (m) => { const x = String(m || '').slice(0, 7); return /^\d{4}-\d{2}$/.test(x) ? `${MONTHS[Number(x.slice(5, 7)) - 1]} ${x.slice(0, 4)}` : String(m || ''); };
+// profit columns of one row: as the API sent them (null = not sent, shown as —)
+const profitOfRow = (r) => { const f = figuresOf(r); return { p_cost: f.cost, p_profit: f.profit, p_margin: f.margin }; };
 const pct = (a, b) => (n(b) > 0 ? Math.round((n(a) / n(b)) * 100) : 0);
 
 const TABS = [
@@ -83,6 +87,44 @@ function MoneyCard({ sales, paid, balance }) {
   );
 }
 
+/* ---------- top: stall money & profit (every figure comes from the API; nothing is worked out here) ---------- */
+function ProfitSummary({ fig, paid, balance, wide }) {
+  const loss = fig.profit !== null && fig.profit < 0;
+  const tone = fig.profit === null ? COLORS.grey : loss ? COLORS.danger : COLORS.ok;
+  const tiles = [
+    { icon: 'storefront-outline', color: COLORS.primary, label: 'Stall Sales Revenue', value: moneyOrDash(money, fig.revenue) },
+    { icon: 'package-variant-closed', color: COLORS.accentDeep, label: 'Stall Product Cost', value: moneyOrDash(money, fig.cost) },
+    { icon: loss ? 'trending-down' : 'finance', color: tone, label: loss ? 'Stall Loss' : 'Stall Profit', value: moneyOrDash(money, fig.profit) },
+    { icon: 'percent-outline', color: tone, label: 'Profit Margin', value: pctOrDash(fig.margin) },
+    { icon: 'cash-check', color: COLORS.ok, label: 'Amount Received', value: money(paid) },
+    { icon: 'cash-clock', color: balance > 0 ? COLORS.danger : COLORS.ok, label: 'Balance to Collect', value: money(balance) },
+  ];
+  return (
+    <View style={s.profitWrap}>
+      <View style={s.profitHead}>
+        <View style={s.profitIcon}><MCI name="storefront-outline" size={17} color={COLORS.primary} /></View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={s.profitTitle}>Stall Money & Profit</Text>
+          <Text style={s.profitSub}>Sales, product cost and profit of the packets sold at stalls</Text>
+        </View>
+      </View>
+      {!hasProfit(fig) && (
+        <View style={s.profitNote}>
+          <MCI name="information-outline" size={16} color={COLORS.info} />
+          <Text style={s.profitNoteT}>Cost and profit were not returned by the server for this period.</Text>
+        </View>
+      )}
+      <View style={s.tiles}>
+        {tiles.map((t) => (
+          <View key={t.label} style={{ width: wide ? '33.33%' : '50%', padding: 6 }}>
+            <StatCard compact={!wide} icon={t.icon} color={t.color} label={t.label} value={t.value} />
+          </View>
+        ))}
+      </View>
+    </View>
+  );
+}
+
 /* ---------- table cell: sold % with a small bar ---------- */
 function SoldPct({ sold, issued }) {
   if (!n(issued)) return <Text style={s.dim}>—</Text>;
@@ -119,7 +161,7 @@ export default function StallReportsScreen({ navigation }) {
     if (!d) return [];
     const left = (r) => (perItem ? Math.max(0, n(r.issued) - n(r.sold) - n(r.returned)) : 0);
     const src = tab === 'products' ? d.product_wise_sales : tab === 'stalls' ? d.stall_wise_sales : d[tab];
-    return (src || []).map((r, i) => ({ ...r, _k: `${tab}-${r.date || r.month || r.packing_rate_id || r.id || i}`, sales: n(r.sales_amount ?? r.amount), left: left(r) }));
+    return (src || []).map((r, i) => ({ ...r, _k: `${tab}-${r.date || r.month || r.packing_rate_id || r.id || i}`, sales: n(r.sales_amount ?? r.amount), left: left(r), ...profitOfRow(r) }));
   }, [d, tab, perItem]);
 
   const T = d?.totals || {};
@@ -128,6 +170,8 @@ export default function StallReportsScreen({ navigation }) {
   const sales = n(T.total_sales_amount);
   const paid = n(T.total_paid_amount);
   const balance = n(T.total_balance_amount);
+  const fig = figuresOf(T);
+  if (fig.revenue === null) fig.revenue = sales;   // revenue is the existing total_sales_amount
 
   const name = {
     daily: { title: 'Date', render: (r) => <CellMain title={dayLabel(r.date)} icon="calendar-today" />, sort: (r) => String(r.date) },
@@ -144,6 +188,9 @@ export default function StallReportsScreen({ navigation }) {
     ...(perItem ? [num('left', 'At stall', COLORS.info)] : []),
     { key: 'pct', title: 'Sold %', flex: 0.8, align: 'right', render: (r) => <SoldPct sold={r.sold} issued={r.issued} />, sort: (r) => pct(r.sold, r.issued) },
     { key: 'sales', title: 'Sales', flex: 1, align: 'right', strong: true, mono: true, render: (r) => money(r.sales), sort: (r) => r.sales },
+    { key: 'p_cost', title: 'Cost', flex: 1, align: 'right', mono: true, optional: true, render: (r) => (r.p_cost === null ? null : money(r.p_cost)), sort: (r) => n(r.p_cost) },
+    { key: 'p_profit', title: 'Profit', flex: 1, align: 'right', strong: true, mono: true, render: (r) => (r.p_profit === null ? null : money(r.p_profit)), sort: (r) => n(r.p_profit), color: (r) => (r.p_profit < 0 ? COLORS.danger : COLORS.ok) },
+    { key: 'p_margin', title: 'Margin', flex: 0.7, align: 'right', mono: true, optional: true, render: (r) => (r.p_margin === null ? null : pctOrDash(r.p_margin)), sort: (r) => n(r.p_margin), color: (r) => (r.p_profit < 0 ? COLORS.danger : COLORS.ok) },
     ...(tab === 'stalls' ? [{ key: 'balance', title: 'Balance', flex: 1, align: 'right', mono: true, render: (r) => money(r.balance), sort: (r) => n(r.balance), color: (r) => (n(r.balance) > 0 ? COLORS.danger : COLORS.ok) }] : []),
   ];
 
@@ -154,6 +201,7 @@ export default function StallReportsScreen({ navigation }) {
       <View style={room >= 900 ? { flex: 1 } : { marginBottom: 4 }}><MoneyCard sales={sales} paid={paid} balance={balance} /></View>
     </View>
   ) : null;
+  const headerAll = d ? (<View>{header}<ProfitSummary fig={fig} paid={paid} balance={balance} wide={room >= 700} /></View>) : null;
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
@@ -167,7 +215,7 @@ export default function StallReportsScreen({ navigation }) {
         )}
         <FilterChips value={tab} onChange={setTab} options={TABS} />
       </PageToolbar>
-      <DataTable columns={columns} data={rows} keyExtractor={(r) => r._k} header={header}
+      <DataTable columns={columns} data={rows} keyExtractor={(r) => r._k} header={headerAll}
         loading={!d && !error} error={error} onRetry={load} refreshing={loading} onRefresh={load}
         noun={tab === 'daily' ? 'day' : tab === 'monthly' ? 'month' : tab === 'products' ? 'pack size' : 'stall'}
         emptyIcon="chart-box-outline" emptyTitle="No stall data" emptyMessage="Nothing was issued, sold or returned in this period. Try a wider date range."
@@ -177,7 +225,7 @@ export default function StallReportsScreen({ navigation }) {
           title: tab === 'daily' ? dayLabel(r.date) : tab === 'monthly' ? monthLabel(r.month) : tab === 'products' ? `${r.product_name} · ${r.packing_size_label || ''}` : (r.stall_name || r.stall_no),
           subtitle: n(r.issued) ? `${pct(r.sold, r.issued)}% sold` : undefined,
           right: money(r.sales), rightSub: tab === 'stalls' && n(r.balance) > 0 ? `Balance ${money(r.balance)}` : undefined,
-          meta: [{ icon: 'package-variant-closed', text: `Issued ${fmt(r.issued)}  ·  Sold ${fmt(r.sold)}  ·  Returned ${fmt(r.returned)}${perItem ? `  ·  At stall ${fmt(r.left)}` : ''}` }],
+          meta: [{ icon: 'cash-multiple', text: `Cost ${moneyOrDash(money, r.p_cost)}  ·  Profit ${moneyOrDash(money, r.p_profit)}  ·  Margin ${pctOrDash(r.p_margin)}` }, { icon: 'package-variant-closed', text: `Issued ${fmt(r.issued)}  ·  Sold ${fmt(r.sold)}  ·  Returned ${fmt(r.returned)}${perItem ? `  ·  At stall ${fmt(r.left)}` : ''}` }],
         })} />
     </View>
   );
@@ -185,6 +233,14 @@ export default function StallReportsScreen({ navigation }) {
 
 const s = StyleSheet.create({
   top: { marginBottom: 14 },
+  profitWrap: { marginBottom: 14 },
+  profitHead: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
+  profitIcon: { width: 32, height: 32, borderRadius: 10, backgroundColor: COLORS.primarySoft, alignItems: 'center', justifyContent: 'center', marginRight: 10 },
+  profitTitle: { fontSize: 16, fontWeight: '800', color: COLORS.text, letterSpacing: -0.2 },
+  profitSub: { fontSize: 12.5, fontWeight: '500', color: COLORS.grey, marginTop: 1 },
+  tiles: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -6 },
+  profitNote: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.infoBg, borderRadius: 10, borderWidth: 1, borderColor: '#C9D8F8', paddingHorizontal: 12, paddingVertical: 8, marginBottom: 6 },
+  profitNoteT: { flex: 1, marginLeft: 8, fontSize: 12.5, color: COLORS.textSoft, fontWeight: '500' },
   card: { backgroundColor: '#fff', borderRadius: 16, borderWidth: 1, borderColor: COLORS.border, padding: 18, flex: 1 },
   cardK: { fontSize: 11, fontWeight: '800', letterSpacing: 0.8, color: COLORS.grey },
   bigLine: { flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', marginTop: 6, marginBottom: 12 },

@@ -2,6 +2,7 @@ import React, { useCallback, useState } from 'react';
 import { View, ScrollView, Pressable, StyleSheet, RefreshControl } from 'react-native';
 import { Text, ActivityIndicator } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useFocusEffect } from '@react-navigation/native';
 import api, { errMsg } from '../../api';
 import { useAuth } from '../../AuthContext';
@@ -11,7 +12,85 @@ import StatCard from '../../components/StatCard';
 import EmptyView from '../../components/EmptyView';
 import FadeIn from '../../components/FadeIn';
 import { kgText } from '../../sales';
-import { COLORS, FONT, SHADOW, money, fmt } from '../../theme';
+import { COLORS, FONT, SHADOW, GRADIENT_INK, money, fmt } from '../../theme';
+
+
+/* ======== profit figures from the API (nothing is calculated here) ======== */
+// -> number, or null when the value is missing / not numeric
+const num = (x) => {
+  if (x === null || x === undefined || x === '') return null;
+  const v = Number(x);
+  return Number.isFinite(v) ? v : null;
+};
+
+
+
+// any object holding sales / cost / profit / margin -> { revenue, cost, profit, margin } (each number | null), or null for no object
+
+// true when the server sent at least one of cost / profit / margin
+const hasProfit = (f) => !!f && (f.cost !== null || f.profit !== null || f.margin !== null);
+// true when the server sent figures but all of them are zero (nothing sold in the period)
+const isBlank = (f) => !!f && [f.revenue, f.cost, f.profit].every((v) => v === null || v === 0);
+
+// combined_sales{} / combined{} -> one section: prefix 'normal' | 'stall' | 'total'
+const fromPrefix = (o, p) => (o ? {
+  revenue: num(o[`${p}_sales`]), cost: num(o[`${p}_cost`]), profit: num(o[`${p}_profit`]),
+  margin: num(p === 'total' ? o.profit_margin : o[`${p}_margin`]),
+} : null);
+
+// normal / stall / combined of GET /sales/dashboard (combined_sales) and GET /sales/report (profit, stall, combined)
+// stall.noAccess = the user has no Stall Report right, so the server left the stall side out (its figures are 0, not "no sales")
+const withAccess = (f, o) => (f ? { ...f, noAccess: !!o && o.stall_access === false } : f);
+const dashboardSections = (d) => {
+  const c = d && d.combined_sales;
+  return { normal: fromPrefix(c, 'normal'), stall: withAccess(fromPrefix(c, 'stall'), c), combined: fromPrefix(c, 'total') };
+};
+// daily trend of the dashboard: normal / stall / combined sales per day (combined_sales.daily_trend[])
+const trendOf = (d) => {
+  const rows = d && d.combined_sales && Array.isArray(d.combined_sales.daily_trend) ? d.combined_sales.daily_trend : [];
+  return rows.map((r) => ({ date: r.date, normal: num(r.normal_sales), stall: num(r.stall_sales), combined: num(r.combined_sales) }));
+};
+
+const moneyOrDash = (m, v) => (v === null || v === undefined ? '—' : m(v));
+const pctOrDash = (v) => (v === null || v === undefined ? '—' : `${Number(v.toFixed(1))}%`);
+
+/* ======== revenue / cost / profit / margin grid ======== */
+const DEFAULT_LABELS = { revenue: 'Sales Revenue', cost: 'Cost', profit: 'Profit', margin: 'Profit Margin' };
+
+function ProfitFigures({ fig, labels = DEFAULT_LABELS, columns = 2, dark, large }) {
+  const f = fig && !fig.noAccess ? fig : { revenue: null, cost: null, profit: null, margin: null };   // noAccess: the server left this side out
+  const loss = f.profit !== null && f.profit < 0;
+  const good = dark ? '#5FD3A0' : COLORS.ok;
+  const bad = dark ? '#FF8A80' : COLORS.danger;
+  const tone = f.profit === null ? (dark ? '#fff' : COLORS.text) : loss ? bad : good;
+  const base = dark ? '#fff' : COLORS.text;
+  const cells = [
+    { key: 'revenue', value: moneyOrDash(money, f.revenue), color: base },
+    { key: 'cost', value: moneyOrDash(money, f.cost), color: dark ? COLORS.accent : COLORS.accentDeep },
+    { key: 'profit', value: moneyOrDash(money, f.profit), color: tone, strong: true },
+    { key: 'margin', value: pctOrDash(f.margin), color: tone, strong: true },
+  ];
+  return (
+    <View style={pf.grid}>
+      {cells.map((c) => (
+        <View key={c.key} style={{ width: `${100 / columns}%`, paddingVertical: 8, paddingRight: 8 }}>
+          <Text style={[pf.label, dark && pf.labelDark]} numberOfLines={2}>{(labels[c.key] || DEFAULT_LABELS[c.key])}</Text>
+          <Text style={[pf.value, c.strong && pf.valueStrong, large && pf.valueLarge, large && c.strong && pf.valueLargeStrong, { color: c.color }]} numberOfLines={1} adjustsFontSizeToFit>{c.value}</Text>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+const pf = StyleSheet.create({
+  grid: { flexDirection: 'row', flexWrap: 'wrap' },
+  label: { fontSize: 12, fontWeight: '600', color: COLORS.grey },
+  labelDark: { color: 'rgba(255,255,255,0.62)' },
+  value: { fontFamily: FONT.display, fontSize: 18, fontWeight: '800', letterSpacing: -0.3, marginTop: 3, fontVariant: ['tabular-nums'] },
+  valueStrong: { fontSize: 21 },
+  valueLarge: { fontSize: 22 },
+  valueLargeStrong: { fontSize: 28 },
+});
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const dayLabel = (d) => `${Number(d.slice(8))} ${MONTHS[Number(d.slice(5, 7)) - 1]}`;
@@ -79,6 +158,126 @@ function DailyBars({ data, height = 190 }) {
   );
 }
 
+const NORMAL_C = COLORS.primary;
+const STALL_C = '#C2410C';          // same orange as the Stall group in the sidebar
+const COMBINED_C = COLORS.ink2;
+const SERIES = [
+  { key: 'normal', label: 'Normal Sales', color: NORMAL_C },
+  { key: 'stall', label: 'Stall Sales', color: COLORS.accent },
+  { key: 'combined', label: 'Combined Sales', color: COMBINED_C },
+];
+
+// Section A (normal) / Section B (stall): four figures from the API, tagged and coloured so the two never look alike
+function SalesSection({ tag, title, sub, icon, color, fig, labels, emptyText }) {
+  return (
+    <View style={[s.card, SHADOW.sm, { flex: 1, borderLeftWidth: 4, borderLeftColor: color }]}>
+      <View style={s.cardHead}>
+        <View style={[s.cardIcon, { backgroundColor: `${color}14` }]}><MCI name={icon} size={17} color={color} /></View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={s.cardTitle}>{title}</Text>
+          <Text style={s.cardSub}>{sub}</Text>
+        </View>
+        <View style={[s.tag, { backgroundColor: `${color}14`, borderColor: `${color}33` }]}><Text style={[s.tagT, { color }]}>{tag}</Text></View>
+      </View>
+      {!fig && <Text style={s.cardSub}>Not returned by the server.</Text>}
+      {!!fig && !!fig.noAccess && <Text style={[s.cardSub, { marginBottom: 4 }]}>Not shown: your login has no Stall Report access.</Text>}
+      {!!fig && !fig.noAccess && !hasProfit(fig) && <Text style={[s.cardSub, { marginBottom: 4 }]}>Cost and profit were not returned by the server.</Text>}
+      {!!fig && !fig.noAccess && isBlank(fig) && hasProfit(fig) && <Text style={[s.cardSub, { marginBottom: 4 }]}>{emptyText}</Text>}
+      <ProfitFigures fig={fig} labels={labels} columns={2} />
+    </View>
+  );
+}
+
+// Section C: normal + stall together, dark card so it stands apart from A and B
+function CombinedSection({ fig, four, stallHidden }) {
+  const loss = !!fig && fig.profit !== null && fig.profit < 0;
+  const pc = loss ? '#FF8A80' : '#5FD3A0';
+  return (
+    <LinearGradient colors={GRADIENT_INK} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.hero}>
+      <View style={s.heroBar} />
+      <View style={s.heroHead}>
+        <View style={s.heroIcon}><MCI name="chart-areaspline" size={18} color={COLORS.accent} /></View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={s.heroTitle}>Combined Business Sales & Profit</Text>
+          <Text style={s.heroSub}>Normal sales + stall sales · this month</Text>
+        </View>
+        {!!fig && fig.margin !== null && (
+          <View style={[s.heroPill, { borderColor: `${pc}55`, backgroundColor: `${pc}1F` }]}>
+            <MCI name={loss ? 'arrow-bottom-right' : 'arrow-top-right'} size={14} color={pc} />
+            <Text style={[s.heroPillT, { color: pc }]}>{pctOrDash(fig.margin)}</Text>
+          </View>
+        )}
+      </View>
+      {!fig && <Text style={s.heroNote}>Combined figures were not returned by the server.</Text>}
+      {!!stallHidden && <Text style={s.heroNote}>Stall sales are not included: your login has no Stall Report access.</Text>}
+      {!!fig && !hasProfit(fig) && <Text style={s.heroNote}>Cost and profit were not returned by the server.</Text>}
+      <ProfitFigures fig={fig} dark large columns={four ? 4 : 2}
+        labels={{ revenue: 'Combined Sales Revenue', cost: 'Combined Cost', profit: loss ? 'Combined Loss' : 'Combined Profit', margin: 'Combined Profit Margin' }} />
+    </LinearGradient>
+  );
+}
+
+// Daily trend: normal, stall and combined sales per day (values straight from the API)
+function CombinedBars({ data, height = 190 }) {
+  const [hover, setHover] = useState(null);
+  const vals = data.flatMap((d) => SERIES.map((x) => d[x.key] || 0));
+  const max = Math.max(1, ...vals);
+  const step = (() => { const raw = max / 3; const p = 10 ** Math.floor(Math.log10(raw)); return Math.ceil(raw / p) * p; })();
+  const top = step * 3;
+  const on = hover !== null ? data[hover] : null;
+  const any = data.some((d) => SERIES.some((x) => d[x.key] !== null));
+  if (!data.length || !any) {
+    return <Text style={s.cardSub}>{data.length ? 'Daily normal / stall / combined sales were not returned by the server.' : 'No sales in the last 14 days.'}</Text>;
+  }
+  return (
+    <View>
+      <View style={s.legend}>
+        {SERIES.map((x, i) => (
+          <View key={x.key} style={{ flexDirection: 'row', alignItems: 'center', marginRight: 16, marginBottom: 4 }}>
+            <View style={[s.legDot, { backgroundColor: x.color }]} /><Text style={s.legT}>{x.label}</Text>
+          </View>
+        ))}
+      </View>
+      <View style={{ flexDirection: 'row', marginTop: 8 }}>
+        <View style={{ width: 44, height, justifyContent: 'space-between' }}>
+          {[3, 2, 1, 0].map((i) => <Text key={i} style={s.yLabel}>{short(step * i)}</Text>)}
+        </View>
+        <View style={{ flex: 1, height }}>
+          {[0, 1, 2, 3].map((i) => <View key={i} style={[s.grid, { top: (height / 3) * i - (i === 3 ? 1 : 0) }]} />)}
+          <View style={s.cols}>
+            {data.map((d, i) => (
+              <Pressable key={d.date} style={s.col} onHoverIn={() => setHover(i)} onHoverOut={() => setHover(null)} onPress={() => setHover(hover === i ? null : i)}
+                accessibilityLabel={`${dayLabel(d.date)}: normal ${moneyOrDash(money, d.normal)}, stall ${moneyOrDash(money, d.stall)}, combined ${moneyOrDash(money, d.combined)}`}>
+                {hover === i && <View style={s.colOn} />}
+                <View style={s.pair}>
+                  {SERIES.map((x) => (
+                    <View key={x.key} style={[s.cbar, { height: d[x.key] > 0 ? Math.max(3, (d[x.key] / top) * height) : 0, backgroundColor: x.color, opacity: hover === null || hover === i ? 1 : 0.45 }]} />
+                  ))}
+                </View>
+              </Pressable>
+            ))}
+          </View>
+          {on && (
+            <View pointerEvents="none" style={[s.tip, SHADOW.lg, hover > data.length / 2 ? { left: 6 } : { right: 6 }]}>
+              <Text style={s.tipTitle}>{dayLabel(on.date)}</Text>
+              {SERIES.map((x) => (
+                <View key={x.key} style={{ flexDirection: 'row', alignItems: 'center', marginTop: 3 }}>
+                  <View style={[s.legDot, { backgroundColor: x.key === 'combined' ? COLORS.inkText : x.color, width: 8, height: 8 }]} />
+                  <Text style={[s.tipS, { flex: 1, marginTop: 0 }]}>{x.label}</Text>
+                  <Text style={[s.tipS, { color: COLORS.inkText, fontWeight: '800', marginTop: 0 }]}>{moneyOrDash(money, on[x.key])}</Text>
+                </View>
+              ))}
+            </View>
+          )}
+        </View>
+      </View>
+      <View style={{ flexDirection: 'row', marginLeft: 44, marginTop: 6 }}>
+        {data.map((d, i) => <Text key={d.date} style={[s.xLabel, hover === i && { color: COLORS.text, fontWeight: '800' }]} numberOfLines={1}>{i % 2 === 0 ? Number(String(d.date).slice(8)) : ''}</Text>)}
+      </View>
+    </View>
+  );
+}
+
 // name ........ value, with a thin share bar
 function RankRow({ title, sub, value, share, onPress }) {
   return (
@@ -119,6 +318,9 @@ export default function SalesDashboardScreen({ navigation }) {
     const loss = M.profit < 0;
     const prodMax = Math.max(1, ...d.top_products.map((x) => x.sales));
     const custMax = Math.max(1, ...d.top_customers.map((x) => x.sales));
+    const SEC = dashboardSections(d);
+    const dailyTrend = trendOf(d);
+    const duo = room >= 760;          // normal | stall side by side
     const tiles = [
       { icon: 'cash-register', color: COLORS.primary, label: 'Today', value: money(d.today.sales), hint: `${d.today.invoices} invoice${d.today.invoices === 1 ? '' : 's'} · ${fmt(d.today.packs)} pkt`, onPress: can('sales_invoice', 'view') ? go('InvoiceList') : undefined },
       { icon: 'trending-up', color: COLORS.info, label: 'Net sales this month', value: money(M.net), hint: M.returns ? `Returns ${money(M.returns)}` : `${M.invoices} invoices` },
@@ -140,6 +342,28 @@ export default function SalesDashboardScreen({ navigation }) {
             </View>
           ))}
         </View>
+
+        {/* ---------- A normal sales | B stall sales ---------- */}
+        <View style={{ flexDirection: duo ? 'row' : 'column', marginHorizontal: duo ? -8 : 0, marginTop: 10, marginBottom: duo ? 16 : 0 }}>
+          <FadeIn from={10} style={duo ? { flex: 1, marginHorizontal: 8 } : { marginBottom: 16 }}>
+            <SalesSection tag="NORMAL" title="Normal Sales" sub="Invoices to customers · this month" icon="cash-register" color={NORMAL_C} fig={SEC.normal}
+              emptyText="No normal sales this month." labels={{ revenue: 'Normal Sales Revenue', cost: 'Normal Sales Cost', profit: 'Normal Sales Profit', margin: 'Normal Sales Margin' }} />
+          </FadeIn>
+          <FadeIn from={10} delay={60} style={duo ? { flex: 1, marginHorizontal: 8 } : { marginBottom: 16 }}>
+            <SalesSection tag="STALL" title="Stall Sales" sub="Sold at stalls · this month" icon="storefront-outline" color={STALL_C} fig={SEC.stall}
+              emptyText="No stall sales this month." labels={{ revenue: 'Stall Sales Revenue', cost: 'Stall Sales Cost', profit: 'Stall Sales Profit', margin: 'Stall Profit Margin' }} />
+          </FadeIn>
+        </View>
+
+        {/* ---------- C combined ---------- */}
+        <FadeIn from={10} delay={100} style={{ marginBottom: 16 }}>
+          <CombinedSection fig={SEC.combined} four={room >= 1000} stallHidden={!!(SEC.stall && SEC.stall.noAccess)} />
+        </FadeIn>
+        <FadeIn from={10} delay={120} style={{ marginBottom: 16 }}>
+          <Card title="Daily sales · normal, stall and combined" icon="chart-line" sub={`Last 14 days · ${isPhone ? 'tap' : 'hover'} a day`}>
+            <CombinedBars data={dailyTrend} />
+          </Card>
+        </FadeIn>
 
         <View style={[rowWrap, { marginTop: 10 }]}>
           <FadeIn from={10} style={col(1.6)}>
@@ -250,4 +474,23 @@ const s = StyleSheet.create({
   rankV: { fontSize: 14, fontWeight: '800', color: COLORS.text, marginLeft: 12, fontVariant: ['tabular-nums'] },
   track: { height: 4, borderRadius: 2, backgroundColor: COLORS.greyBg, marginTop: 6, overflow: 'hidden' },
   fill: { height: 4, borderRadius: 2, backgroundColor: COLORS.primary },
+  // normal / stall section tag
+  tag: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3, marginLeft: 8 },
+  tagT: { fontSize: 10.5, fontWeight: '800', letterSpacing: 0.8 },
+  // combined card
+  hero: { borderRadius: 20, padding: 20, overflow: 'hidden' },
+  heroBar: { position: 'absolute', left: 0, right: 0, top: 0, height: 3, backgroundColor: COLORS.accent },
+  heroHead: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
+  heroIcon: { width: 34, height: 34, borderRadius: 10, backgroundColor: 'rgba(233,162,31,0.14)', alignItems: 'center', justifyContent: 'center', marginRight: 11 },
+  heroTitle: { fontFamily: FONT.display, fontSize: 16.5, fontWeight: '800', color: '#fff', letterSpacing: -0.2 },
+  heroSub: { fontSize: 12.5, fontWeight: '500', color: 'rgba(255,255,255,0.6)', marginTop: 1 },
+  heroPill: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 20, paddingHorizontal: 10, paddingVertical: 4, marginLeft: 8 },
+  heroPillT: { fontSize: 13, fontWeight: '700', marginLeft: 4 },
+  heroNote: { fontSize: 12.5, color: 'rgba(255,255,255,0.6)', marginBottom: 4 },
+  // daily combined bars
+  legend: { flexDirection: 'row', flexWrap: 'wrap' },
+  legDot: { width: 10, height: 10, borderRadius: 3, marginRight: 6 },
+  legT: { fontSize: 12.5, fontWeight: '600', color: COLORS.textSoft },
+  pair: { width: '88%', flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'center' },
+  cbar: { flex: 1, maxWidth: 9, marginHorizontal: 0.5, borderTopLeftRadius: 3, borderTopRightRadius: 3 },
 });

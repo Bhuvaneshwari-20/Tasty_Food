@@ -565,6 +565,111 @@ async function cancel(idRaw, body, user, ip) {
   });
 }
 
+/* ---------- stall profit (single source of truth; the Sales Dashboard and the Monthly report reuse salesProfit()) ----------
+   Revenue  = SUM(stall_sales_entries.total_amount). Payments (stall_payments) are collections, never revenue.
+              The stall module has no sales refund: returning unsold packets only puts stock back, it does not touch revenue.
+              So net sales = sales; `refund_amount` is reported as 0 to keep the shape stable if refunds are ever added.
+   Cost     = actual issued cost. Every issue of stock to a stall writes stall_stock_picks rows (one per finished-goods lot) with the lot's unit_cost.
+              Sold packets are allocated to those rows FIFO: per stall item, entries in (sales_date, id) order take packets from the oldest pick
+              (lowest id) first. A pick's capacity is issued_qty - returned_qty, because a stall return already sends packets back to the oldest pick first.
+              Packets still at the stall and packets returned to the warehouse are therefore never costed.
+   Profit   = net sales - cost of the packets sold;  margin = profit / net sales x 100 (0 when net sales is 0).
+   Money is added as integers (1/10000 of a rupee) so unit costs with 4 decimals do not drift; values are rounded to 2 decimals only when reported. */
+const UNIT = 10000;
+const units = (x) => Math.round(Number(x || 0) * UNIT);
+const fromUnits = (u) => r2(u / UNIT);
+const pct = (profit, base) => (Number(base) > 0 ? r2((Number(profit) / Number(base)) * 100) : 0);
+
+// picks:   [{ id, stall_item_id, issued_qty, returned_qty, unit_cost }]
+// entries: [{ id, stall_id, stall_item_id, d (YYYY-MM-DD), sold_qty, total_amount, product_id, rate_id }]
+// returns the entries again with cost_u (cost in 1/10000 rupee) + amount_u, and warnings for data that does not add up
+function allocateFifo(picks, entries) {
+  const layers = new Map();
+  for (const k of [...picks].sort((a, b) => a.id - b.id)) {
+    const cap = Number(k.issued_qty) - Number(k.returned_qty);
+    if (cap <= 0) continue;
+    if (!layers.has(k.stall_item_id)) layers.set(k.stall_item_id, []);
+    layers.get(k.stall_item_id).push({ left: cap, cost_u: units(k.unit_cost) });
+  }
+  const warnings = { unallocated_packets: 0, zero_cost_packets: 0 };
+  const lastCost = new Map();
+  const ordered = [...entries].sort((a, b) => a.stall_item_id - b.stall_item_id || (a.d < b.d ? -1 : a.d > b.d ? 1 : 0) || a.id - b.id);
+  return {
+    rows: ordered.map((e) => {
+      const ls = layers.get(e.stall_item_id) || [];
+      let need = Number(e.sold_qty), cost_u = 0;
+      for (const l of ls) {
+        if (need <= 0) break;
+        if (l.left <= 0) continue;
+        const take = Math.min(need, l.left);
+        l.left -= take; need -= take; cost_u += take * l.cost_u;
+        lastCost.set(e.stall_item_id, l.cost_u);
+        if (l.cost_u === 0) warnings.zero_cost_packets += take;
+      }
+      if (need > 0) {                      // sold more than the picks hold: should not happen; price the rest at the last known lot cost and say so
+        warnings.unallocated_packets += need;
+        cost_u += need * (lastCost.get(e.stall_item_id) || 0);
+      }
+      return { ...e, sold_qty: Number(e.sold_qty), amount_u: units(e.total_amount), cost_u };
+    }),
+    warnings,
+  };
+}
+
+// group costed rows: key -> { packets, amount_u, cost_u }; finish() turns it into reported numbers
+function rollup(rows, keyOf) {
+  const m = new Map();
+  for (const e of rows) {
+    const k = keyOf(e);
+    const x = m.get(k) || { packets: 0, amount_u: 0, cost_u: 0 };
+    x.packets += e.sold_qty; x.amount_u += e.amount_u; x.cost_u += e.cost_u;
+    m.set(k, x);
+  }
+  return m;
+}
+function finish(x) {
+  const o = x || { packets: 0, amount_u: 0, cost_u: 0 };
+  const sales = fromUnits(o.amount_u), cost = fromUnits(o.cost_u), profit = r2(sales - cost);
+  return { sales, cost, profit, margin: pct(profit, sales), packets: o.packets };
+}
+
+// load picks + sales entries of these stalls and cost every entry (all history of the item, so FIFO is the same whatever date range is reported)
+async function costedEntries(db, stallIds) {
+  if (!stallIds.length) return { rows: [], warnings: { unallocated_packets: 0, zero_cost_packets: 0 } };
+  const [entries] = await db.query(
+    `SELECT e.id, e.stall_id, e.stall_item_id, DATE_FORMAT(e.sales_date, '%Y-%m-%d') AS d, e.sold_qty, e.total_amount, i.product_id, i.rate_id
+       FROM stall_sales_entries e JOIN stall_items i ON i.id = e.stall_item_id WHERE e.stall_id IN (?)`, [stallIds]);
+  if (!entries.length) return { rows: [], warnings: { unallocated_packets: 0, zero_cost_packets: 0 } };
+  const [picks] = await db.query(
+    `SELECT k.id, k.stall_item_id, k.issued_qty, k.returned_qty, k.unit_cost FROM stall_stock_picks k
+       JOIN stall_items i ON i.id = k.stall_item_id WHERE i.stall_id IN (?)`, [stallIds]);
+  const out = allocateFifo(picks, entries);
+  return { rows: out.rows, warnings: out.warnings };
+}
+
+// Profit of stall sales BY SALES DATE (used by the Sales Dashboard and the Monthly Sales & Profit report).
+//   stalls: this company's, not cancelled.   opts.productId: only that product.
+// returns totals + day / month / pack-size breakdowns. Permission checks belong to the caller.
+async function salesProfit(range, user, opts = {}, db = pool) {
+  const from = v.date(range.from, 'From date', { allowFuture: true });
+  const to = v.date(range.to, 'To date', { allowFuture: true });
+  if (to < from) throw new AppError('To date cannot be before the from date');
+  const [st] = await db.query("SELECT id FROM stalls WHERE company_id <=> ? AND status <> 'CANCELLED'", [companyOf(user)]);
+  const all = await costedEntries(db, st.map((x) => x.id));
+  const rows = all.rows.filter((e) => e.d >= from && e.d <= to && (!opts.productId || Number(e.product_id) === Number(opts.productId)));
+  const tot = finish([...rollup(rows, () => 'all').values()][0]);
+  const list = (m, key) => [...m.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([k, x]) => ({ [key]: k, ...finish(x) }));
+  const rateMap = rollup(rows, (e) => e.rate_id);
+  const rateProduct = new Map(rows.map((e) => [e.rate_id, e.product_id]));
+  return {
+    from, to, sales_amount: tot.sales, refund_amount: 0, net_sales: tot.sales, cost: tot.cost, profit: tot.profit, profit_margin: tot.margin, sold_packets: tot.packets,
+    daily: list(rollup(rows, (e) => e.d), 'date'),
+    monthly: list(rollup(rows, (e) => e.d.slice(0, 7)), 'month'),
+    by_rate: [...rateMap.entries()].map(([rid, x]) => ({ packing_rate_id: rid, product_id: rateProduct.get(rid), ...finish(x) })),
+    data_warnings: all.warnings,
+  };
+}
+
 /* ---------- report: GET /stalls/reports/summary?from&to&status&search ----------
    Stalls are chosen by stall date (and status / search); every figure is then added up from the stall's own transactions
    (issues, sales entries, posted returns) - never from stock issue quantities. Cancelled stalls are left out of the packet and money figures. */
@@ -595,9 +700,16 @@ async function summary(q = {}, user) {
            COALESCE((SELECT SUM(py.amount) FROM stall_payments py WHERE py.stall_id = s.id), 0) AS paid
       FROM stalls s ${w} AND ${live} ORDER BY s.stall_date DESC, s.id DESC`;
   const [stalls] = await pool.query(perStall, args);
+  // profit: the same stall set, every sales entry costed FIFO from the lots actually issued (see salesProfit above)
+  const costed = await costedEntries(pool, stalls.map((x) => x.id));
+  const byStall = rollup(costed.rows, (e) => e.stall_id);
+  const byRate = rollup(costed.rows, (e) => e.rate_id);
+  const byDay = rollup(costed.rows, (e) => e.d);
+  const byMonth = rollup(costed.rows, (e) => e.d.slice(0, 7));
+  const pf = (m, k) => { const f = finish(m.get(k)); return { sales_cost: f.cost, sales_profit: f.profit, profit_margin: f.margin }; };
   const stallWise = stalls.map((x) => ({ ...x, issued: Number(x.issued), sold: Number(x.sold), returned: Number(x.returned), amount: r2(x.amount),
     paid: r2(x.paid), balance: r2(Number(x.amount) - Number(x.paid)),
-    pending: Number(x.issued) - Number(x.sold) - Number(x.returned) }));
+    pending: Number(x.issued) - Number(x.sold) - Number(x.returned), ...pf(byStall, x.id) }));
 
   // product-wise: issued / sold / returned packets and the sales money per pack size
   const [prod] = await pool.query(
@@ -616,7 +728,7 @@ async function summary(q = {}, user) {
     UNION ALL
     SELECT t.return_date, 0, 0, t.total_return_qty, 0 FROM stall_returns t JOIN stalls s ON s.id = t.stall_id ${w} AND ${live} AND t.status = 'POSTED'`;
   const mArgs = [...args, ...args, ...args];
-  const shape = (x) => ({ issued: Number(x.issued), sold: Number(x.sold), returned: Number(x.returned), sales_amount: r2(x.amount) });
+  const shape = (x, m, k) => ({ issued: Number(x.issued), sold: Number(x.sold), returned: Number(x.returned), sales_amount: r2(x.amount), ...pf(m, k) });
   const [daily] = await pool.query(
     `SELECT DATE_FORMAT(z.d, '%Y-%m-%d') AS day, SUM(z.issued) AS issued, SUM(z.sold) AS sold, SUM(z.returned) AS returned, SUM(z.amount) AS amount
        FROM (${moves}) z GROUP BY day ORDER BY day DESC`, mArgs);
@@ -625,19 +737,28 @@ async function summary(q = {}, user) {
        FROM (${moves}) z GROUP BY month ORDER BY month DESC`, mArgs);
 
   const sum = (k) => stallWise.reduce((a, x) => a + x[k], 0);
+  const grand = finish([...rollup(costed.rows, () => 'all').values()][0]);
+  const profitTotals = {
+    total_sales_amount: r2(sum('amount')), total_sales_cost: grand.cost, total_sales_profit: r2(r2(sum('amount')) - grand.cost), profit_margin: pct(r2(sum('amount')) - grand.cost, sum('amount')),
+    total_paid_amount: r2(sum('paid')), total_balance_amount: r2(sum('balance')), total_sold_packets: sum('sold'), total_returned_packets: sum('returned'),
+  };
   return {
+    ...profitTotals,                                  // same figures at the top level (new) and inside totals (existing)
+    data_warnings: costed.warnings,
+    basis: 'Stalls are chosen by stall date; sales, cost and profit are those stalls\' sales entries (cost = FIFO of the issued lots). Payments are not revenue.',
     filters: { from: v.clean(q.from), to: v.clean(q.to), status, search },
     totals: {
       total_stalls: Number(t.total_stalls), active_stalls: Number(t.active_stalls || 0), closed_stalls: Number(t.closed_stalls || 0), cancelled_stalls: Number(t.cancelled_stalls || 0),
       total_issued_packets: sum('issued'), total_sold_packets: sum('sold'), total_returned_packets: sum('returned'),
       pending_return_packets: sum('pending'), total_sales_amount: r2(sum('amount')),
       total_paid_amount: r2(sum('paid')), total_balance_amount: r2(sum('balance')),
+      total_sales_cost: profitTotals.total_sales_cost, total_sales_profit: profitTotals.total_sales_profit, profit_margin: profitTotals.profit_margin,
     },
     stall_wise_sales: stallWise,
-    product_wise_sales: prod.map((x) => ({ ...x, issued: Number(x.issued), sold: Number(x.sold), returned: Number(x.returned), amount: r2(x.amount), sales_amount: r2(x.amount), stalls: Number(x.stalls) })),
-    daily: daily.map((x) => ({ date: x.day, ...shape(x) })),
-    monthly: monthly.map((x) => ({ month: x.month, ...shape(x) })),
+    product_wise_sales: prod.map((x) => ({ ...x, issued: Number(x.issued), sold: Number(x.sold), returned: Number(x.returned), amount: r2(x.amount), sales_amount: r2(x.amount), stalls: Number(x.stalls), ...pf(byRate, x.packing_rate_id) })),
+    daily: daily.map((x) => ({ date: x.day, ...shape(x, byDay, x.day) })),
+    monthly: monthly.map((x) => ({ month: x.month, ...shape(x, byMonth, x.month) })),
   };
 }
 
-module.exports = { list, listReturns, getById, create, update, issue, sales, addPayment, returnStock, close, cancel, summary };
+module.exports = { list, listReturns, getById, create, update, issue, sales, addPayment, returnStock, close, cancel, summary, salesProfit, _internal: { allocateFifo, rollup, finish } };

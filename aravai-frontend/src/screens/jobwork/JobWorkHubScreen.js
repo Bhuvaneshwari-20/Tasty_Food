@@ -327,12 +327,13 @@ function ReceiptTab({ lk, canAdd, onToast }) {
   );
 }
 
-/* ---------------- the screen ---------------- */
-export default function JobWorkHubScreen() {
+// only="semiya" locks the screen to one process and hides the process switcher (the "Semiya Process" menu item).
+export default function JobWorkHubScreen({ only }) {
+
   const { can } = useAuth();
   const canAdd = can('job_work', 'create');
-  const [process, setProcess] = useState('general');
-  const [tab, setTab] = useState('seal');
+   const [process, setProcess] = useState(only || 'general');
+  const [tab, setTab] = useState(FIRST_TAB[only || 'general']);
   const [lk, setLk] = useState({ materials: [], vendors: [], packs: [] });
   const [note, setNote] = useState('');
 
@@ -352,7 +353,8 @@ export default function JobWorkHubScreen() {
   const bar = { backgroundColor: '#fff', borderBottomWidth: 1, borderBottomColor: COLORS.border };
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
-      <View style={bar}>
+     {!only && <View style={bar}>
+
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 12, paddingVertical: 8 }}>
           {PROCESSES.map((p) => {
             const on = p.key === process;
@@ -366,7 +368,8 @@ export default function JobWorkHubScreen() {
             );
           })}
         </ScrollView>
-      </View>
+   </View>}
+
       <View style={bar}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 12 }}>
           {tabs.map((t) => {

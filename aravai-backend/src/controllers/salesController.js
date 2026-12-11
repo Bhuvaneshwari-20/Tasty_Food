@@ -11,10 +11,10 @@ const dispatch = require('../services/salesDispatchService');
 
 exports.lookups = wrap(() => report.lookups());
 exports.summary = wrap(() => report.summary());
-exports.report = wrap((req) => report.report(req.query));
-exports.stockFlow = wrap((req) => report.stockFlow(req.query));
+exports.report = wrap((req) => report.report(req.query, req.user));
+exports.stockFlow = wrap((req) => report.stockFlow(req.query, req.user));
 exports.orderDispatch = wrap((req) => report.orderDispatch(req.query));
-exports.dashboard = wrap(() => report.dashboard());
+exports.dashboard = wrap((req) => report.dashboard(req.query, req.user));
 
 const handlers = (svc) => ({
   list: wrap((req) => svc.list(req.query)),

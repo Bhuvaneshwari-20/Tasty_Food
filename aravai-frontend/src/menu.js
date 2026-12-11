@@ -25,6 +25,7 @@ export const MENU = [
   M('packing', 'Packing', 'PackingList'),
   M('bundling', 'Bundling', 'BundlingList'),
   M('job_work', 'Packing & Job Work', 'JobWorkHub'),   // one screen: Seal & Job Work | Semiya | Asafoetida (each with its own tabs)
+  
 
       M('finished_goods', 'Finished Goods', 'FinishedGoods'),
   M('lab_config', 'Lab Test Configuration', 'LabConfigList'),

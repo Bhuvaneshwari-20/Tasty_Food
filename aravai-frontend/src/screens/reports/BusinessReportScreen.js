@@ -11,6 +11,8 @@ import DateField from '../../components/DateField';
 import FormRow from '../../components/FormRow';
 import EmptyView from '../../components/EmptyView';
 import FadeIn from '../../components/FadeIn';
+import ProfitFigures from '../../components/ProfitFigures';
+import { reportSections, monthProfitOf, hasProfit, isBlank } from '../../profit';
 import LinesTable from '../../components/purchase/LinesTable';
 import { kgText } from '../../sales';
 import { COLORS, FONT, SHADOW, GRADIENT_INK, money, fmt } from '../../theme';
@@ -48,6 +50,7 @@ const pct = (x) => (x === null || x === undefined ? '—' : `${x}%`);
 const SALES_C = COLORS.primary;
 const COST_C = COLORS.accent;
 const PROFIT_C = COLORS.ok;
+const STALL_C = '#C2410C';   // Stall group colour in the sidebar
 const blur = (px) => (Platform.OS === 'web' ? { filter: `blur(${px}px)` } : null);
 
 /* ------------------------------------------------------------------ small parts */
@@ -99,6 +102,39 @@ function Tile({ icon, label, value, sub, color }) {
   );
 }
 
+/* ------------------------------------------------------------------ normal | stall | combined profit (API figures only) */
+function ProfitSplit({ sec, wide }) {
+  const blocks = [
+    { key: 'normal', fig: sec.normal, tag: 'NORMAL', title: 'Normal Sales', icon: 'cash-register', color: SALES_C, empty: 'No normal sales in this period.',
+      labels: { revenue: 'Normal Sales Revenue', cost: 'Normal Sales Cost', profit: 'Normal Sales Profit', margin: 'Normal Sales Margin' } },
+    { key: 'stall', fig: sec.stall, tag: 'STALL', title: 'Stall Sales', icon: 'storefront-outline', color: STALL_C, empty: 'No stall sales in this period.',
+      labels: { revenue: 'Stall Sales Revenue', cost: 'Stall Sales Cost', profit: 'Stall Sales Profit', margin: 'Stall Profit Margin' } },
+    { key: 'combined', fig: sec.combined, tag: 'COMBINED', title: 'Combined Business', icon: 'chart-areaspline', color: COLORS.accent, dark: true, empty: 'No sales in this period.',
+      labels: { revenue: 'Combined Revenue', cost: 'Combined Cost', profit: 'Combined Profit', margin: 'Combined Margin' } },
+  ];
+  return (
+    <View style={{ flexDirection: wide ? 'row' : 'column', marginHorizontal: wide ? -8 : 0 }}>
+      {blocks.map((b) => (
+        <View key={b.key} style={[wide ? { flex: 1, marginHorizontal: 8 } : { marginBottom: 12 }]}>
+          <View style={[s.card, SHADOW.sm, { flex: 1, borderTopWidth: 3, borderTopColor: b.color }, b.dark && { backgroundColor: COLORS.ink2, borderColor: COLORS.ink2 }]}>
+            <View style={s.cardHead}>
+              <View style={[s.cardIcon, { backgroundColor: `${b.color}1F` }]}><MCI name={b.icon} size={17} color={b.color} /></View>
+              <Text style={[s.cardTitle, { flex: 1 }, b.dark && { color: '#fff' }]} numberOfLines={1}>{b.title}</Text>
+              <View style={[s.tag, { backgroundColor: `${b.color}1F`, borderColor: `${b.color}44` }]}><Text style={[s.tagT, { color: b.color }]}>{b.tag}</Text></View>
+            </View>
+            {!b.fig && <Text style={[s.cardSub, b.dark && { color: 'rgba(255,255,255,0.6)' }]}>Not returned by the server.</Text>}
+            {!!b.fig && !!b.fig.noAccess && <Text style={s.cardSub}>Not shown: your login has no Stall Report access.</Text>}
+            {b.key === 'combined' && !!sec.stall && !!sec.stall.noAccess && <Text style={[s.cardSub, { color: 'rgba(255,255,255,0.6)' }]}>Stall sales are not included.</Text>}
+            {!!b.fig && !b.fig.noAccess && !hasProfit(b.fig) && <Text style={[s.cardSub, b.dark && { color: 'rgba(255,255,255,0.6)' }]}>Cost and profit were not returned by the server.</Text>}
+            {!!b.fig && !b.fig.noAccess && hasProfit(b.fig) && isBlank(b.fig) && <Text style={[s.cardSub, b.dark && { color: 'rgba(255,255,255,0.6)' }]}>{b.empty}</Text>}
+            <ProfitFigures fig={b.fig} labels={b.labels} columns={2} dark={b.dark} />
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+}
+
 /* ------------------------------------------------------------------ 12-month chart */
 function Trend({ data, compact, height }) {
   const [hover, setHover] = useState(null);
@@ -146,6 +182,7 @@ function Trend({ data, compact, height }) {
               <View pointerEvents="none" style={[s.tip, SHADOW.lg, hover > data.length / 2 ? { left: 8 } : { right: 8 }]}>
                 <Text style={s.tipTitle}>{monthLabel(active.month)}</Text>
                 {[['Sales', active.sales, SALES_C], ['Cost of goods', active.cost, COST_C], ['Profit', active.profit, active.profit < 0 ? COLORS.danger : PROFIT_C],
+                  ...[['Stall profit', monthProfitOf(active).stall, STALL_C], ['Combined profit', monthProfitOf(active).combined, COLORS.accent]].filter((r) => r[1] !== null),
                   ['Purchases', active.purchases, '#A79C93'], ['Received', active.received, '#A79C93'], ['Paid', active.paid, '#A79C93']].map(([l, v, c]) => (
                   <View key={l} style={s.tipRow}>
                     <View style={[s.dot, { backgroundColor: c, width: 8, height: 8 }]} />
@@ -202,6 +239,7 @@ export default function BusinessReportScreen() {
   else if (!rp) body = <ActivityIndicator style={{ margin: 40 }} color={COLORS.primary} />;
   else {
     const P = rp.profit;
+    const SEC = reportSections(rp);
     const totalBar = Math.max(P.sales, P.cost_of_goods, 1);
     const costW = (P.cost_of_goods / totalBar) * 100;
     const profitW = Math.max(0, ((P.sales - P.cost_of_goods) / totalBar) * 100);
@@ -259,6 +297,11 @@ export default function BusinessReportScreen() {
           </LinearGradient>
         </FadeIn>
 
+        {/* ---------- normal | stall | combined profit ---------- */}
+        <FadeIn from={10} delay={40} style={{ marginTop: 16 }}>
+          <ProfitSplit sec={SEC} wide={room >= 1000} />
+        </FadeIn>
+
         {/* ---------- headline tiles ---------- */}
         <View style={[s.tiles, { marginTop: 16 }]}>
           {[
@@ -298,6 +341,18 @@ export default function BusinessReportScreen() {
             </FadeIn>
           </View>
         </View>
+
+        {/* ---------- profit month by month ---------- */}
+        <FadeIn from={10} delay={60} style={{ marginBottom: 16 }}>
+          <Card title="Monthly profit · normal, stall and combined" icon="calendar-month-outline" sub="Last 12 months, as calculated by the server">
+            <LinesTable rows={rp.trend.map((m) => ({ ...m, _p: monthProfitOf(m) }))} empty="No months to show" columns={[
+              { key: 'month', label: 'Month', flex: 1.2, bold: true, render: (r) => monthLabel(r.month) },
+              { key: 'normal', label: 'Normal Profit', flex: 1.1, align: 'right', render: (r) => (r._p.normal === null ? null : money(r._p.normal)), color: (r) => (r._p.normal < 0 ? COLORS.danger : COLORS.ok) },
+              { key: 'stall', label: 'Stall Profit', flex: 1.1, align: 'right', render: (r) => (r._p.stall === null ? null : money(r._p.stall)), color: (r) => (r._p.stall < 0 ? COLORS.danger : COLORS.ok) },
+              { key: 'combined', label: 'Combined Profit', flex: 1.2, align: 'right', bold: true, render: (r) => (r._p.combined === null ? null : money(r._p.combined)), color: (r) => (r._p.combined < 0 ? COLORS.danger : COLORS.ok) },
+            ]} />
+          </Card>
+        </FadeIn>
 
         {/* ---------- sales / spend / production ---------- */}
         <View style={rowWrap}>
@@ -450,6 +505,10 @@ const s = StyleSheet.create({
   splitLegend: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 },
   splitLeg: { color: 'rgba(255,255,255,0.6)', fontSize: 12, fontWeight: '600' },
   splitTotal: { marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.12)' },
+
+  // normal | stall | combined
+  tag: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3, marginLeft: 8 },
+  tagT: { fontSize: 10.5, fontWeight: '800', letterSpacing: 0.8 },
 
   // tiles
   tiles: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -6 },
