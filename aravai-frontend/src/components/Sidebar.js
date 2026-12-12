@@ -5,7 +5,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import { useAuth } from '../AuthContext';
 import { useUi } from '../ui';
-import { MENU, GROUPS, whereIs } from '../menu';
+import { MENU, GROUPS, HIDDEN_FROM_MENU, whereIs } from '../menu';
 import { ICON } from '../icons';
 import { SIDEBAR_W } from '../hooks/useLayout';
 import { COLORS, FONT, GRADIENT_INK } from '../theme';
@@ -35,7 +35,7 @@ export default function Sidebar({ navRef, current }) {
   }, [active.group?.title]);
 
   const groups = useMemo(() => GROUPS
-    .map((g) => ({ ...g, items: g.modules.map((m) => MENU.find((x) => x.module === m)).filter((m) => m && can(m.module, 'view')) }))
+    .map((g) => ({ ...g, items: g.modules.map((m) => MENU.find((x) => x.module === m)).filter((m) => m && !HIDDEN_FROM_MENU.includes(m.module) && can(m.module, 'view')) }))
     .filter((g) => g.items.length), [user]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const needle = q.trim().toLowerCase();

@@ -18,13 +18,15 @@ const factorOf = (unit, name) => {
   if (!f) throw new AppError(`${name} is in ${unit}; only KG or GRAM materials can be batched`);
   return f;
 };
-const STATE_TEXT = { PENDING: 'Lab testing pending', PARTIAL: 'Lab testing partially completed', FAILED: 'Lab testing failed / on hold', APPROVED: 'Lab testing approved' };
+const STATE_TEXT = { PENDING: 'Pre Sensory Process pending', PARTIAL: 'Pre Sensory Process partially completed', FAILED: 'Pre Sensory Process failed / on hold', APPROVED: 'Pre Sensory Process approved' };
 
 /* ------------------------------ evaluation ------------------------------ */
 function labOf(a, t) {
   if (Number(a.po_approved) === 1) return { state: 'PASS', basis: 'PO_TEST', test_id: a.po_test_id, test_no: a.po_test_no };
   if (!t) return { state: 'PENDING' };
   const base = { test_id: t.id, test_no: t.test_no, attempt_no: t.attempt_no, result: t.result, sample_weight_g: t.sample_weight_g == null ? null : Number(t.sample_weight_g),
+    tare_weight_g: t.tare_weight_g == null ? null : Number(t.tare_weight_g), total_weight_g: t.total_weight_g == null ? null : Number(t.total_weight_g),
+    moisture_pct: t.moisture_pct == null ? null : Number(t.moisture_pct),
     tested_by: t.tested_by_name, tested_at: t.ended_at || t.started_at, approved_by: t.approved_by_name, approved_at: t.approved_at };
   if (t.result === 'PASS') {
     if (!t.approved_at) return { ...base, state: 'PENDING', awaiting_approval: true };
@@ -48,7 +50,7 @@ async function evaluatePlan(db, planId, lock = false) {
     `SELECT p.*, pr.product_name, r.recipe_no, r.version_no, u.full_name AS created_by_name, b.batch_no
        FROM prebatch_plans p JOIN product_master pr ON pr.id = p.product_id LEFT JOIN recipe_master r ON r.id = p.recipe_id
        JOIN users u ON u.id = p.created_by LEFT JOIN batch_master b ON b.id = p.batch_id WHERE p.id = ?`, [planId]);
-  if (!plan) throw new AppError('Pre-batch plan not found', 404);
+  if (!plan) throw new AppError('Pre Sensory plan not found', 404);
   const [items] = await db.query(
     `SELECT i.*, m.material_code, m.material_name, m.unit FROM prebatch_plan_items i JOIN materials m ON m.id = i.material_id WHERE i.plan_id = ? ORDER BY i.id`, [planId]);
   const ids = items.map((i) => i.id);
@@ -61,7 +63,7 @@ async function evaluatePlan(db, planId, lock = false) {
   const lotIds = [...new Set(allocs.map((a) => a.lot_id))];
   if (lock && lotIds.length) await db.query('SELECT id FROM stock_lots WHERE id IN (?) ORDER BY id FOR UPDATE', [lotIds]);
   const [tests] = lotIds.length ? await db.query(
-    `SELECT t.id, t.test_no, t.lot_id, t.result, t.attempt_no, t.approved_at, t.qc_approved_qty, t.qc_remarks, t.sample_weight_g, t.started_at, t.ended_at,
+    `SELECT t.id, t.test_no, t.lot_id, t.result, t.attempt_no, t.approved_at, t.qc_approved_qty, t.qc_remarks, t.sample_weight_g, t.tare_weight_g, t.total_weight_g, t.moisture_pct, t.started_at, t.ended_at,
             tu.full_name AS tested_by_name, au.full_name AS approved_by_name
        FROM lab_tests t LEFT JOIN users tu ON tu.id = t.tested_by LEFT JOIN users au ON au.id = t.approved_by
       WHERE t.stage = 'PRE_BATCH' AND t.is_current = 1 AND t.lot_id IN (?)`, [lotIds]) : [[]];
@@ -78,8 +80,9 @@ async function evaluatePlan(db, planId, lock = false) {
     const defStock = i.sample_qty == null ? null : r3((i.sample_unit === 'GRAM' ? Number(i.sample_qty) / 1000 : Number(i.sample_qty)) * f);
     const al = allocs.filter((a) => a.item_id === i.id).map((a) => {
       const lb = labOf(a, byLot.get(a.lot_id));
-      const effective = r3(Math.max(Number(a.qty) - Number(a.sample_stock), 0));   // planned quantity of the lot minus the lab sample taken from it
-      const stockOk = a.lot_status === 'ACTIVE' && Number(a.remaining_qty) + EPS >= effective;
+      // after the check is approved, Batching may use what is left in this lot (the sample is already taken out of it)
+      const effective = a.lot_status === 'ACTIVE' ? r3(Math.max(Number(a.remaining_qty), 0)) : 0;
+      const stockOk = a.lot_status === 'ACTIVE' && Number(a.remaining_qty) > EPS;
       const sample = smp.find((s) => s.item_id === i.id && s.lot_id === a.lot_id);
       const sampleStatus = lb.basis === 'PO_TEST' ? 'NOT_NEEDED' : sample ? 'COLLECTED' : 'PENDING';
       return { id: a.alloc_id, lot_id: a.lot_id, lot_no: a.lot_no, source: a.source, grn_no: a.grn_no, qty: Number(a.qty), sample_stock_qty: Number(a.sample_stock),
@@ -93,7 +96,7 @@ async function evaluatePlan(db, planId, lock = false) {
     if (Math.abs(total - need) > EPS) blockers.push(`${i.material_name}: allocated ${total} ${i.unit}, needs ${need}`);
     al.forEach((a) => {
       if (!a.stock_ok) blockers.push(`${i.material_name}: lot ${a.lot_no} has only ${a.remaining_qty} ${i.unit} left`);
-      if (a.lab.state !== 'PASS') blockers.push(`${i.material_name}: lot ${a.lot_no} ${a.sample_status === 'PENDING' ? 'sample not collected, ' : ''}lab test ${a.lab.awaiting_approval ? 'PASS, waiting for approval' : a.lab.state}`);
+      if (a.lab.state !== 'PASS') blockers.push(`${i.material_name}: lot ${a.lot_no} pre sensory process ${a.lab.awaiting_approval ? 'PASS, waiting for approval' : a.lab.state}`);
     });
     return { id: i.id, material_id: i.material_id, material_code: i.material_code, material_name: i.material_name, unit: i.unit,
       required_kg: Number(i.required_kg), planned_kg: Number(i.required_kg), required_qty: need, allocated_qty: total,
@@ -108,7 +111,7 @@ async function evaluatePlan(db, planId, lock = false) {
   return { ...plan, items: outItems, samples: smp, lab_state: labState, lab_state_text: STATE_TEXT[labState],
     ready: plan.status === 'OPEN' && labState === 'APPROVED' && !blockers.length, blockers };
 }
-const getPlan = (id, db = pool) => evaluatePlan(db, v.toId(id, 'pre-batch plan'));
+const getPlan = (id, db = pool) => evaluatePlan(db, v.toId(id, 'pre sensory plan'));
 
 /* ------------------------------ plan creation / allocation ------------------------------ */
 async function writeAllocations(conn, itemId, rows) {
@@ -135,13 +138,15 @@ async function createPlan(body, userId, ip) {
   if (!Array.isArray(body.items) || !body.items.length) throw new AppError('Add at least one raw material');
   if (body.items.length > 100) throw new AppError('Too many materials');
    const items = body.items.map((x, i) => {
-    const kg = v.positive(x && (x.required_kg ?? x.quantity_kg), `Item ${i + 1}: planned quantity (kg)`, { max: 1000000 });
-    let sq = null; let su = null;
-    if (x && x.sample_qty !== undefined && x.sample_qty !== null && String(x.sample_qty).trim() !== '') {
-      su = P.enumOf(x.sample_unit, ['GRAM', 'KG'], `Item ${i + 1}: sample unit`);
-      sq = v.positive(x.sample_qty, `Item ${i + 1}: sample quantity`, { max: 1000000 });
-      if ((su === 'GRAM' ? sq / 1000 : sq) > kg + EPS) throw new AppError(`Item ${i + 1}: the lab sample cannot be more than the planned quantity`);
-    }
+    // The check is done BEFORE batching, so no batch quantity is entered here: only the sample. The batch quantity is entered later, in Batching.
+    if (!x || x.sample_qty === undefined || x.sample_qty === null || String(x.sample_qty).trim() === '') throw new AppError(`Item ${i + 1}: enter the sample quantity`);
+    const su = P.enumOf(x.sample_unit || 'GRAM', ['GRAM', 'KG'], `Item ${i + 1}: sample unit`);
+    const sq = v.positive(x.sample_qty, `Item ${i + 1}: sample quantity`, { max: 1000000 });
+    const sampleKg = r3(su === 'GRAM' ? sq / 1000 : sq);
+    // old clients may still send required_kg; then it is kept. Otherwise the lot is reserved for the sample only.
+    const kg = (x.required_kg ?? x.quantity_kg) != null && String(x.required_kg ?? x.quantity_kg).trim() !== ''
+      ? v.positive(x.required_kg ?? x.quantity_kg, `Item ${i + 1}: planned quantity (kg)`, { max: 1000000 }) : sampleKg;
+    if (sampleKg > kg + EPS) throw new AppError(`Item ${i + 1}: the sample cannot be more than the planned quantity`);
     return { material_id: v.toId(x && x.material_id, `Item ${i + 1}: material`), kg, sq, su };
   });
   if (new Set(items.map((i) => i.material_id)).size !== items.length) throw new AppError('A material is added twice');
@@ -174,7 +179,7 @@ async function createPlan(body, userId, ip) {
         const t = Math.min(left, Number(l.remaining_qty));
         rows.push({ lot_id: l.id, qty: r3(t) }); left = r3(left - t);
       }
-      if (left > EPS) throw new AppError(`${m.material_name}: only ${r3(need - left)} ${m.unit} is available in stock, the batch needs ${need}`, 409);
+      if (left > EPS) throw new AppError(`${m.material_name}: only ${r3(need - left)} ${m.unit} is available in stock, the sample needs ${need}`, 409);
       const [ir] = await conn.query('INSERT INTO prebatch_plan_items (plan_id, material_id, required_kg, sample_qty, sample_unit) VALUES (?,?,?,?,?)', [planId, i.material_id, i.kg, i.sq, i.su]);
       await writeAllocations(conn, ir.insertId, rows);
       await ensureTests(conn, planId, ir.insertId, userId);
@@ -219,11 +224,11 @@ async function reallocate(itemIdRaw, body, userId, ip) {
 }
 
 async function cancelPlan(idRaw, body, userId, ip) {
-  const id = v.toId(idRaw, 'pre-batch plan');
+  const id = v.toId(idRaw, 'pre sensory plan');
   const reason = v.reqStr(body.reason, 'Reason', 255);
   return withTransaction(async (conn) => {
     const [[p]] = await conn.query('SELECT id, plan_no, status FROM prebatch_plans WHERE id = ? FOR UPDATE', [id]);
-    if (!p) throw new AppError('Pre-batch plan not found', 404);
+    if (!p) throw new AppError('Pre Sensory plan not found', 404);
     if (p.status !== 'OPEN') throw new AppError(`Plan ${p.plan_no} is ${p.status.toLowerCase()}`, 409);
     await conn.query("UPDATE prebatch_plans SET status = 'CANCELLED', notes = ? WHERE id = ?", [reason, id]);
     await audit({ userId, action: 'CANCEL', table: 'prebatch_plans', recordId: id, newValues: { reason }, ip }, conn);
@@ -255,7 +260,7 @@ async function listLots(q) {
        LEFT JOIN lab_tests pt ON pt.id = l.lab_test_id
       WHERE l.material_id = ? AND l.status = 'ACTIVE' AND l.remaining_qty > 0 ORDER BY (l.source = 'OPENING') DESC, l.id`, [materialId]);
   const [ts] = ls.length ? await pool.query(
-    `SELECT t.id, t.test_no, t.lot_id, t.result, t.attempt_no, t.approved_at, t.qc_approved_qty, t.qc_remarks, t.sample_weight_g, t.started_at, t.ended_at
+    `SELECT t.id, t.test_no, t.lot_id, t.result, t.attempt_no, t.approved_at, t.qc_approved_qty, t.qc_remarks, t.sample_weight_g, t.tare_weight_g, t.total_weight_g, t.moisture_pct, t.started_at, t.ended_at
        FROM lab_tests t WHERE t.stage = 'PRE_BATCH' AND t.is_current = 1 AND t.lot_id IN (?)`, [ls.map((l) => l.id)]) : [[]];
   const byLot = new Map(ts.map((t) => [t.lot_id, t]));
   return { items: ls.map((l) => ({ id: l.id, lot_no: l.lot_no, source: l.source, grn_no: l.grn_no, unit: l.unit, remaining_qty: Number(l.remaining_qty), lab: labOf(l, byLot.get(l.id)) })) };
@@ -268,7 +273,7 @@ async function lockTest(conn, idRaw) {
   if (!t || !['PRE_BATCH', 'POST_BATCH', 'SAMPLE'].includes(t.stage))
   throw new AppError('Lab test not found', 404);
   if (!t.is_current) throw new AppError('This attempt was replaced by a retest');
-  if (t.result !== 'PASS') throw new AppError(`Approval is possible only after the lab result is PASS (now ${String(t.result).replace(/_/g, ' ')})`);
+  if (t.result !== 'PASS') throw new AppError(`Approval is possible only after the check result is PASS (now ${String(t.result).replace(/_/g, ' ')})`);
   if (t.approved_at) throw new AppError('This test has already been decided', 409);
   return t;
 }
@@ -309,18 +314,18 @@ async function invalidateLot(lotIdRaw, body, userId, ip) {
 /* ------------------------------ used by batchService.start (inside its transaction) ------------------------------ */
 async function authorizeBatchStart(conn, { plan_id, product_id, recipe_id, items }) {
   const [[p]] = await conn.query('SELECT * FROM prebatch_plans WHERE id = ? FOR UPDATE', [plan_id]);
-  if (!p) throw new AppError('Pre-batch plan not found', 404);
-  if (p.status !== 'OPEN') throw new AppError(`Pre-batch plan ${p.plan_no} is ${p.status.toLowerCase()}. Create a new plan for this batch`, 409);
-  if (p.product_id !== product_id || p.recipe_id !== recipe_id) throw new AppError(`Pre-batch plan ${p.plan_no} is for a different product / recipe`, 409);
+  if (!p) throw new AppError('Pre Sensory plan not found', 404);
+  if (p.status !== 'OPEN') throw new AppError(`Pre Sensory plan ${p.plan_no} is ${p.status.toLowerCase()}. Create a new plan for this batch`, 409);
+  if (p.product_id !== product_id || p.recipe_id !== recipe_id) throw new AppError(`Pre Sensory plan ${p.plan_no} is for a different product / recipe`, 409);
   const ev = await evaluatePlan(conn, plan_id, true);
   if (!ev.ready) throw new AppError(`Batching cannot start: ${ev.lab_state_text.toLowerCase()}. ${ev.blockers.slice(0, 3).join('; ')}`, 409);
   const byMaterial = new Map();
   for (const x of items) {
     const it = ev.items.find((i) => i.material_id === x.material_id);
-    if (!it) throw new AppError(`A material of this batch is not in the lab-tested plan ${p.plan_no}. Create a new pre-batch plan`, 409);
+    if (!it) throw new AppError(`A material of this batch is not in the lab-tested plan ${p.plan_no}. Create a new pre sensory plan`, 409);
     const kg = r3(x.quantity_kg);
     if (!(kg > 0)) throw new AppError(`${it.material_name}: enter the actual quantity`, 409);
-    if (kg > it.max_batch_kg + EPS) throw new AppError(`${it.material_name}: only ${it.max_batch_kg} kg is available after the lab sample (planned ${it.planned_kg} kg, sample ${it.sample_consumed_kg} kg). You entered ${kg} kg`, 409);
+    if (kg > it.max_batch_kg + EPS) throw new AppError(`${it.material_name}: only ${it.max_batch_kg} kg is available in the checked stock lot(s) (sample taken ${it.sample_consumed_kg} kg). You entered ${kg} kg. Create another pre sensory process for more stock`, 409);
     let left = r3(kg * (FACTOR[String(it.unit).toUpperCase()] || 1));
     const out = [];
     for (const a of it.allocations) {            // only the approved lots of this plan, FIFO
@@ -385,7 +390,7 @@ async function confirmSample(allocIdRaw, body, userId, ip) {
   });
 }
 async function listSamples(idRaw) {
-  const id = v.toId(idRaw, 'pre-batch plan');
+  const id = v.toId(idRaw, 'pre sensory plan');
   const [rows] = await pool.query(
     `SELECT s.*, l.lot_no, m.material_name, t.test_no, u.full_name AS collected_by_name FROM prebatch_samples s JOIN stock_lots l ON l.id = s.lot_id
        JOIN materials m ON m.id = s.material_id LEFT JOIN lab_tests t ON t.id = s.lab_test_id JOIN users u ON u.id = s.collected_by WHERE s.plan_id = ? ORDER BY s.id`, [id]);

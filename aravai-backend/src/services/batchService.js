@@ -6,7 +6,10 @@ const v = require('../utils/validate');
 const stock = require('./stockService');
 const lots = require('./stockLotService');
 const prebatch = require('./prebatchService');
+const productionRequests = require('./productionRequestService'); // New Batch started from a Production Request
 const PREBATCH_REQUIRED = false;
+// A batch can start ONLY from an approved Pre Sensory Process plan. Direct batches are refused. Set BATCH_NEEDS_PREBATCH=false in .env only to switch this off.
+const BATCH_NEEDS_PREBATCH = String(process.env.BATCH_NEEDS_PREBATCH ?? 'true').toLowerCase() !== 'false';
 const BATCH_LAB_REQUIRED = String(process.env.BATCH_LAB_REQUIRED ?? 'true').toLowerCase() !== 'false';
 // Weight photo is OPTIONAL by default. It is mandatory only when .env explicitly says REQUIRE_WEIGHT_PHOTO=true (keep the frontend config.js flag the same).
 // A photo that IS sent is always checked: it must be a MATCH with the entered weight.
@@ -35,12 +38,14 @@ const stockQtyOf = async (conn, materialId, kg) => {
 const BATCH_SELECT = `
   SELECT b.*, p.product_code, p.product_name, r.recipe_no, r.version_no, r.base_quantity_kg,
          r.default_filter_stages AS recipe_filter_stages, u.full_name AS created_by_name,
-         lm.machine_code AS weighing_machine_code, lm.machine_name AS weighing_machine_name
+         lm.machine_code AS weighing_machine_code, lm.machine_name AS weighing_machine_name,
+         pp.plan_no AS prebatch_plan_no
   FROM batch_master b
   JOIN product_master p ON p.id = b.product_id
   LEFT JOIN recipe_master r ON r.id = b.recipe_id
   JOIN users u ON u.id = b.created_by
-  LEFT JOIN machine_master lm ON lm.id = b.weighing_machine_id`;
+  LEFT JOIN machine_master lm ON lm.id = b.weighing_machine_id
+  LEFT JOIN prebatch_plans pp ON pp.id = b.prebatch_plan_id`;
 
 const shape = (b) => ({ ...b, is_locked: b.active_lock === 1 });
 
@@ -206,7 +211,10 @@ async function start(body, userId, ip) {
   const checkedBy = body.checked_by ? v.toId(body.checked_by, 'checked by') : null;
   if (checkedBy && doneBy === checkedBy) throw new AppError('Checked by must be a different person from Done by');
   const machineId = body.weighing_machine_id ? v.toId(body.weighing_machine_id, 'weighing machine') : null;
-   const planId = null; 
+  // optional: the batch makes (part of) a Production Request. Without it this is a direct batch (no sales order / request needed).
+  const requestId = body.production_request_id ? v.toId(body.production_request_id, 'production request') : null;
+   const planId = body.prebatch_plan_id ? v.toId(body.prebatch_plan_id, 'pre sensory plan') : null; 
+  if (BATCH_NEEDS_PREBATCH && !planId) throw new AppError('Batching cannot start without an approved Pre Sensory Process. Create a pre sensory plan, collect the sample, complete the check and get it approved first', 409);
   // Filtering per material comes from the recipe (recipe rows are never edited after they are saved, so reading them here is safe).
 const [recFlags] = await pool.query('SELECT material_id, needs_filtering, process_type, needs_roasting, needs_grinding, needs_blending, needs_packing FROM recipe_details WHERE recipe_id = ?', [recipeId]);  // processing of each material (Filtering Only / Filtering + Roasting / Roasting Only) is read from the recipe; needs_filtering follows it
   const recipeProc = new Map(recFlags.map((r) => [r.material_id, r.process_type || (Number(r.needs_filtering) === 1 ? 'FILTER_ROAST' : 'ROAST_ONLY')]));
@@ -315,6 +323,8 @@ const [recFlags] = await pool.query('SELECT material_id, needs_filtering, proces
       [batchNo, date, productId, recipeId, total, nextStage, needsFiltering ? 1 : 0, roastingMode, processMode, total, userId, machineId, machineId]);
     const id = r.insertId;
           if (BATCH_LAB_REQUIRED) await conn.query('UPDATE batch_master SET lab_gate = 1 WHERE id = ?', [id]);
+    // linked before the materials are issued: the request checks the kg and that every ingredient is in stock (409 otherwise) and the whole save is rolled back
+    const requestNo = requestId ? await productionRequests.linkBatch(conn, requestId, { id, product_id: productId, planned_kg: total }, userId) : null;
     const alerts = [];
     for (const i of items) {
       // raw stock goes down here, in the same transaction as the batch
@@ -348,7 +358,7 @@ const [recFlags] = await pool.query('SELECT material_id, needs_filtering, proces
       userId, action: 'CREATE', table: 'batch_master', recordId: id,
       newValues: { batch_no: batchNo, product_id: productId, recipe_id: recipeId, total_kg: total, stage: nextStage, roasting_mode: roastingMode, process_mode: processMode, needs_filtering: needsFiltering, materials: items, doneBy, checkedBy }, ip
     }, conn);
-    return { ...created, low_stock_alerts: alerts };
+    return { ...created, low_stock_alerts: alerts, request_no: requestNo };
   });
 }
 

@@ -10,10 +10,9 @@ import Badge from '../../components/Badge';
 import LabTestModal, { RESULT_TONE, label, qcLabel, subOf } from '../../components/LabTestModal';
 import DataTable, { CellMain } from '../../components/ui/DataTable';
 import { COLORS, fmt } from '../../theme';
-import SamplePanel from './SamplePanel';
 
-export default function LabTestListScreen() {
-  const [stage, setStage] = useState('FINISHED_PRODUCT');
+export default function LabTestListScreen({ fixedStage } = {}) {   // fixedStage = 'RAW_MATERIAL' when opened from Purchase > Raw Material Lab Test
+  const [stage, setStage] = useState(fixedStage || 'FINISHED_PRODUCT');
   const [result, setResult] = useState('ALL');
   const [search, setSearch] = useState('');
   const dSearch = useDebounce(search, 400);
@@ -30,23 +29,19 @@ export default function LabTestListScreen() {
 
   return (
     <View style={s.wrap}>
-      <PageToolbar icon="flask-outline" title="Lab Testing & QC" desc="Test results, retests and QC approval"
+      <PageToolbar icon="flask-outline" title={fixedStage ? 'Raw Material Lab Test' : 'Lab Testing & QC'} desc={fixedStage ? 'Test raw material against the PO before GRN' : 'Test results, retests and QC approval'}
         search={search} onSearch={setSearch} placeholder="Search test / batch / product / PO / material">
-        <FilterChips
+        {!fixedStage && <FilterChips
   options={[
   { value: 'FINISHED_PRODUCT', label: 'Finished products' },
   { value: 'RAW_MATERIAL', label: 'Raw materials (purchase)' },
-  { value: 'SAMPLE', label: 'Samples (3 stages)' },
 ]}
   value={stage}
   onChange={setStage}
   style={{ marginTop: 12 }}
-/>
+/>}
         <FilterChips options={['ALL', 'PENDING', 'PASS', 'FAIL', 'HOLD', 'RETEST_REQUIRED'].map((v) => ({ value: v, label: v === 'ALL' ? 'All' : label(v) }))} value={result} onChange={setResult} />
       </PageToolbar>
-  {stage === 'SAMPLE' ? (
-  <SamplePanel />
-) : (
   <DataTable
     columns={columns}
     data={list.items}
@@ -64,7 +59,7 @@ export default function LabTestListScreen() {
     onRowPress={(t) => setOpenId(t.id)}
     emptyIcon="flask-outline"
     emptyTitle="No lab tests"
-    emptyMessage="A test request is created automatically when Blending is completed."
+    emptyMessage={fixedStage ? 'A test is created automatically when a raw material Purchase Order is approved.' : 'A test request is created automatically when Blending is completed.'}
     card={(t) => ({
       icon: 'flask-outline',
       color: '#C2410C',
@@ -75,7 +70,6 @@ export default function LabTestListScreen() {
       meta: [{ icon: 'repeat', text: `Attempt ${t.attempt_no}` }],
     })}
   />
-)}
       <LabTestModal id={openId} onDismiss={() => setOpenId(null)} onChanged={list.refresh} />
     </View>
   );

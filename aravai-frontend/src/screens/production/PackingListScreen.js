@@ -56,12 +56,12 @@ const Row = ({ icon, label, value, color }) => (
 const ProgressBar = ({ pct, color }) => <View style={s.pbTrack}><View style={[s.pbFill, { width: `${Math.max(Math.min(pct, 100), 0)}%`, backgroundColor: color }]} /></View>;
 
 // small action button used on the cards / header (keeps its own press, so the card underneath does not open)
-function CardBtn({ icon, label, color, onPress, disabled, solid }) {
+function CardBtn({ icon, label, color, onPress, disabled, solid, compact }) {
   return (
     // no accessibilityRole: on the board it sits inside the card button, and a <button> may not contain another <button>
     <Pressable onPress={disabled ? undefined : onPress} disabled={disabled} accessibilityLabel={label} accessibilityState={{ disabled: !!disabled }}
       style={({ hovered }) => [s.cbtn, solid ? { backgroundColor: color, borderColor: color } : { borderColor: COLORS.border, backgroundColor: COLORS.surface },
-        hovered && !disabled && (solid ? { opacity: 0.92 } : { borderColor: color }), disabled && { opacity: 0.45 }]}>
+        hovered && !disabled && (solid ? { opacity: 0.92 } : { borderColor: color }), disabled && { opacity: 0.45 }, compact && s.cbtnCompact]}>
       <MCI name={icon} size={16} color={solid ? COLORS.surface : color} />
       <Text style={[s.cbtnText, { color: solid ? COLORS.surface : color }]} numberOfLines={1}>{label}</Text>
     </Pressable>
@@ -101,9 +101,8 @@ function BatchCard({ g, canAdd, canClose, onOpen, onAdd, onClose }) {
         : <Row icon="package-down" label="Left to pack" value={`${fmt(g.left_kg)} kg`} color={COLORS.text} />}
       {g.runs > 0 && <Row icon="package-variant" label="Packets" value={`${fmt(g.accepted_bags)} accepted · ${fmt(g.rejected_bags)} rejected`} color={g.rejected_bags ? COLORS.danger : undefined} />}
       {g.runs > 0 && g.cover_wastage > 0 && <Row icon="close-box-outline" label="Empty covers" value={`${fmt(g.cover_wastage)} wasted`} color={COLORS.warn} />}
-      {(canAdd || canClose) && (
+      {canClose && (
         <View style={s.cardActions}>
-          {canAdd && <CardBtn icon="plus" label="Packing entry" color={COLORS.green} solid onPress={onAdd} />}
           {canClose && <CardBtn icon="check-circle-outline" label="Complete batch" color={COLORS.warn} onPress={onClose} disabled={!g.can_complete} />}
         </View>
       )}
@@ -114,34 +113,50 @@ function BatchCard({ g, canAdd, canClose, onOpen, onAdd, onClose }) {
 }
 
 /* ------------------------------ top of an opened batch ------------------------------ */
+const MiniStat = ({ label, value, color }) => (
+  <View style={s.mstat}>
+    <Text style={s.mstatLabel} numberOfLines={1}>{label}</Text>
+    <Text style={[s.mstatValue, color && { color }]} numberOfLines={1}>{value}</Text>
+  </View>
+);
 function BatchHeader({ g, onBack, canAdd, canClose, onAdd, onClose }) {
   const st = STATUS[g.status] || STATUS.PENDING;
   const accent = accentOf(g.status);
   const tint = accent === COLORS.border ? COLORS.primary : accent;
+  const pct = pctOf(g);
   return (
-    <View style={[s.bh, { borderLeftColor: tint }]}>
+    <View style={s.bh}>
+      <View style={[s.accent, { backgroundColor: tint }]} />
       <Pressable onPress={onBack} hitSlop={8} accessibilityRole="button" accessibilityLabel="Back to all batches"
         style={({ hovered }) => [s.bhBack, hovered && { backgroundColor: COLORS.primarySoft }]}>
         <MCI name="arrow-left" size={20} color={COLORS.primary} />
       </Pressable>
-      <View style={{ flex: 1, minWidth: 0, marginLeft: 12 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' }}>
+      <View style={s.bhInfo}>
+        <View style={s.bhTitle}>
           <Text style={s.bhNo} numberOfLines={1}>{g.batch_no}</Text>
           <Chip st={st} />
         </View>
-        <Text style={s.sub} numberOfLines={3}>
-          {g.product_name}  •  {fmt(g.output_kg)} kg blended  •  {fmt(g.packed_kg)} kg packed  •  {fmt(g.left_kg)} kg left
-          {g.unapproved_kg > 0.001 ? `  •  ${fmt(g.unapproved_kg)} kg not QC approved` : ''}
-          {g.loose_kg > 0.001 ? `  •  ${fmt(g.loose_kg)} kg remaining masala` : ''}
-        </Text>
-        <View style={{ marginTop: 8 }}><ProgressBar pct={pctOf(g)} color={tint} /></View>
-        {(canAdd || canClose) && (
-          <View style={s.cardActions}>
-            {canAdd && <CardBtn icon="plus" label="New packing entry" color={COLORS.green} solid onPress={onAdd} />}
-            {canClose && <CardBtn icon="check-circle-outline" label={g.can_complete ? `Complete batch (${fmt(g.left_kg)} kg remaining masala)` : 'Complete batch'} color={COLORS.warn} onPress={onClose} disabled={!g.can_complete} />}
+        <Text style={s.sub} numberOfLines={1}>{g.product_name}</Text>
+        <View style={s.stats}>
+          <MiniStat label="BLENDED" value={`${fmt(g.output_kg)} kg`} />
+          <MiniStat label="PACKED" value={`${fmt(g.packed_kg)} kg`} color={g.packed_kg > 0 ? COLORS.ok : undefined} />
+          <MiniStat label="LEFT TO PACK" value={`${fmt(g.left_kg)} kg`} />
+          {g.unapproved_kg > 0.001 && <MiniStat label="NOT QC APPROVED" value={`${fmt(g.unapproved_kg)} kg`} color={COLORS.warn} />}
+          {g.loose_kg > 0.001 && <MiniStat label="REMAINING MASALA" value={`${fmt(g.loose_kg)} kg`} color={COLORS.info} />}
+        </View>
+        <View style={s.pbWrap}>
+          <ProgressBar pct={pct} color={tint} />
+          <View style={s.pbMeta}>
+            <Text style={s.pbText}>{fmt(g.packed_kg)} of {fmt(g.output_kg)} kg packed</Text>
+            <Text style={[s.pbPct, { color: tint }]}>{pct}%</Text>
           </View>
-        )}
+        </View>
       </View>
+      {canClose && (
+        <View style={s.bhActions}>
+          {canClose && <CardBtn compact icon="check-circle-outline" label={g.can_complete ? `Complete batch (${fmt(g.left_kg)} kg remaining masala)` : 'Complete batch'} color={COLORS.warn} onPress={onClose} disabled={!g.can_complete} />}
+        </View>
+      )}
     </View>
   );
 }
@@ -155,12 +170,12 @@ function EntriesTable({ batchId, search, onOpen, emptyMessage }) {
     { key: 'packing_size_label', title: 'Pack', flex: 1, render: (it) => <CellSub text={it.packing_size_label} sub={it.sku_code} /> },
     { key: 'packing_date', title: 'Date', flex: 1, render: (it) => <CellSub text={dmy(it.packing_date)} sub={it.use_by_date ? `Use by ${dmy(it.use_by_date)}` : ''} /> },
     { key: 'packing_code', title: 'Code', flex: 1, mono: true, render: (it) => it.packing_code || null },
+    { key: 'machine_name', title: 'Machine / operator', flex: 1.3, optional: true, render: (it) => <CellSub text={it.machine_name} sub={it.operator_name} /> },
     { key: 'total_bag_count', title: 'Packets', flex: 0.8, align: 'right', sort: (it) => Number(it.total_bag_count) || 0, render: (it) => num(it.total_bag_count) },
     { key: 'accepted_bag_count', title: 'Accepted', flex: 0.8, align: 'right', sort: (it) => Number(it.accepted_bag_count) || 0, render: (it) => num(it.accepted_bag_count, COLORS.ok) },
     { key: 'rejected_bag_count', title: 'Rejected', flex: 0.8, align: 'right', optional: true, sort: (it) => Number(it.rejected_bag_count) || 0, render: (it) => num(it.rejected_bag_count, it.rejected_bag_count ? COLORS.danger : undefined) },
     { key: 'cover_wastage_count', title: 'Empty covers', flex: 0.8, align: 'right', optional: true, sort: (it) => Number(it.cover_wastage_count) || 0, render: (it) => num(it.cover_wastage_count, Number(it.cover_wastage_count) ? COLORS.warn : undefined) },
     { key: 'total_packing_weight', title: 'Packed', flex: 0.9, align: 'right', mono: true, sort: (it) => Number(it.total_packing_weight) || 0, render: (it) => `${fmt(it.total_packing_weight)} kg` },
-    { key: 'machine_name', title: 'Machine / operator', flex: 1.3, optional: true, render: (it) => <CellSub text={it.machine_name} sub={it.operator_name} /> },
   ];
   return (
     <DataTable columns={columns} data={list.items} noun="packing entry" nounPlural="packing entries" total={list.total}
@@ -325,7 +340,20 @@ const s = StyleSheet.create({
   cbtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', height: 38, paddingHorizontal: 12, borderRadius: 10, borderWidth: 1, margin: 4, flexGrow: 1 },
   cbtnText: { marginLeft: 6, fontSize: 13, fontWeight: '700' },
   hint: { fontSize: 11.5, fontWeight: '500', color: COLORS.grey, marginTop: 4 },
-  bh: { flexDirection: 'row', alignItems: 'flex-start', backgroundColor: COLORS.surface, borderRadius: 14, borderWidth: 1, borderColor: COLORS.border, borderLeftWidth: 4, padding: 14, marginTop: 12, marginBottom: 4 },
+  accent: { position: 'absolute', top: 0, left: 0, right: 0, height: 4, borderTopLeftRadius: 15, borderTopRightRadius: 15 },
+  bh: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', backgroundColor: COLORS.surface, borderRadius: 16, borderWidth: 1, borderColor: COLORS.border,
+    paddingHorizontal: 16, paddingBottom: 16, paddingTop: 20, marginTop: 12, marginBottom: 4, ...SHADOW.sm },
+  bhInfo: { flex: 1, minWidth: 220, marginLeft: 12 },
+  bhTitle: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' },
+  bhActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', marginLeft: 12, marginTop: -4 },
+  stats: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 10 },
+  mstat: { backgroundColor: COLORS.surface2, borderRadius: 10, borderWidth: 1, borderColor: COLORS.line, paddingVertical: 8, paddingHorizontal: 11, marginRight: 8, marginBottom: 6, minWidth: 96 },
+  mstatLabel: { fontSize: 10.5, fontWeight: '700', letterSpacing: 0.5, color: COLORS.grey },
+  mstatValue: { fontSize: 14, fontWeight: '700', color: COLORS.text, marginTop: 3, fontVariant: ['tabular-nums'] },
+  pbWrap: { marginTop: 8 },
+  pbMeta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 6 },
+  pbPct: { fontSize: 12, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  cbtnCompact: { flexGrow: 0, minWidth: 150 },
   bhBack: { width: 38, height: 38, borderRadius: 10, backgroundColor: COLORS.surface, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: COLORS.border },
   bhNo: { fontFamily: FONT.display, fontSize: 20, fontWeight: '800', color: COLORS.text, marginRight: 4 },
   num: { fontSize: 13.5, fontWeight: '600', color: COLORS.text, fontVariant: ['tabular-nums'], textAlign: 'right' },

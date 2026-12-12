@@ -137,4 +137,4 @@ async function consumeSample(conn, lotId, qty) {
   await setRemaining(conn, l.id, r3(Number(l.remaining_qty) - qty));
 }
 
-module.exports = { EPS, r3, onStockMove, createGrnLot, lotOfGrnLine, reconcile, validTests, pickValid, consume, restoreForBatch, addToOpening };
+module.exports = { EPS, r3, onStockMove, createGrnLot, lotOfGrnLine, reconcile, validTests, pickValid, consume, restoreForBatch, addToOpening, consumeSample };

@@ -20,6 +20,7 @@ router.use('/machines', require('./machines'));
 router.use('/blending', require('./blending'));
 router.use('/packing', require('./packing'));
 router.use('/bundling', require('./bundling'));
+router.use('/prebatch', require('./prebatch'));
 
 router.use('/packing-items', require('./packItemRoutes'));
 router.use('/job-work', require('./jobWorkRoutes'));

@@ -1,5 +1,5 @@
 
-// Production > Pre-Batch Lab Test. List of plans with their lab status; "New plan" creates one.
+// Production > Pre Sensory Process. List of plans with their lab status; "New plan" creates one.
 // Register this screen in your navigator / Production menu with permission module 'prebatch' (view).
 import React, { useState } from 'react';
 import { View, StyleSheet } from 'react-native';
@@ -41,24 +41,24 @@ export default function PreBatchScreen() {
 
   return (
     <View style={s.wrap}>
-      <PageToolbar icon="flask-outline" title="Pre-Batch Lab Test" desc="Raw materials must be lab-approved before Batching starts"
+      <PageToolbar icon="flask-outline" title="Pre Sensory Process" desc="Sample check of the raw materials must be approved before Batching starts"
         search={search} onSearch={setSearch} placeholder="Search plan / product">
         <FilterChips options={['OPEN', 'USED', 'CANCELLED', 'ALL'].map((v) => ({ value: v, label: v === 'ALL' ? 'All' : v.charAt(0) + v.slice(1).toLowerCase() }))} value={status} onChange={setStatus} style={{ marginTop: 12 }} />
       </PageToolbar>
       {can('prebatch', 'create') && (
         <View style={s.bar}>
-          <Button mode="contained" icon="plus" buttonColor={COLORS.primary} onPress={() => setNewOpen(true)}>New Pre-Batch Plan</Button>
+          <Button mode="contained" icon="plus" buttonColor={COLORS.primary} onPress={() => setNewOpen(true)}>New Pre Sensory Plan</Button>
         </View>
       )}
-      <DataTable columns={columns} data={list.items} noun="pre-batch plan" total={list.total} keyExtractor={(p) => String(p.id)}
+      <DataTable columns={columns} data={list.items} noun="pre sensory plan" total={list.total} keyExtractor={(p) => String(p.id)}
         loading={list.loading} error={list.error} onRetry={list.reload}
         refreshing={list.refreshing} onRefresh={list.refresh} onEndReached={list.loadMore} loadingMore={list.loadingMore} hasMore={list.hasMore}
         onRowPress={(p) => setOpenId(p.id)}
-        emptyIcon="flask-outline" emptyTitle="No pre-batch plans" emptyMessage="Create a plan, get every raw material approved by the lab, then start Batching."
+        emptyIcon="flask-outline" emptyTitle="No pre sensory plans" emptyMessage="Create a plan, get every raw material approved by the lab, then start Batching."
         card={(p) => ({ icon: 'flask-outline', color: '#C2410C', title: p.plan_no, subtitle: p.product_name,
           right: p.status === 'OPEN' ? (PLAN_TEXT[p.lab_state] || p.lab_state) : p.status, rightSub: p.batch_no || '', meta: [{ icon: 'account-outline', text: p.created_by_name }] })} />
       <PreBatchPlanModal visible={newOpen} onDismiss={() => setNewOpen(false)}
-        onSaved={(p) => { setNewOpen(false); list.refresh(); toast(`Plan ${p.plan_no} created - lab tests requested`); setOpenId(p.id); }} />
+        onSaved={(p) => { setNewOpen(false); list.refresh(); toast(`Plan ${p.plan_no} created - pre sensory process requested`); setOpenId(p.id); }} />
       <PreBatchDetailModal id={openId} onDismiss={() => setOpenId(null)} onChanged={list.refresh} />
     </View>
   );

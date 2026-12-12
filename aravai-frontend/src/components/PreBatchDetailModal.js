@@ -1,4 +1,4 @@
-// One pre-batch plan: every raw material -> its stock lots -> lab test state, with approve / reject / retest / change lot / invalidate / cancel.
+// One pre sensory plan: every raw material -> its stock lots -> lab test state, with ONE overall approval, retest / change lot / invalidate / cancel.
 import React, { useCallback, useEffect, useState } from 'react';
 import { View, StyleSheet } from 'react-native';
 import { Text, Button } from 'react-native-paper';
@@ -14,7 +14,6 @@ import LabTestModal from './LabTestModal';
 import LotPickerModal from './LotPickerModal';
 import { COLORS, fmt } from '../theme';
 
-const dt = (x) => (x ? String(x).replace('T', ' ').slice(0, 16) : '-');
 const fac = (u) => (String(u || '').toUpperCase() === 'GRAM' ? 1000 : 1);
 
 export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
@@ -35,12 +34,14 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
   if (!id) return null;
 
   const open = p && p.status === 'OPEN';
+  // lots whose test passed and is only waiting for the lab approver
+  const awaiting = open ? (p.items || []).flatMap((it) => it.allocations.filter((a) => a.lab.basis !== 'PO_TEST' && a.lab.awaiting_approval)) : [];
   const changed = () => { load(); onChanged && onChanged(); };
   const run = async (fn, msg) => {
     setBusy(true); setErr('');
-    try { await fn(); await load(); onChanged && onChanged(); if (msg) toast(msg); setForm(null); setReason(''); } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); }
+    try { await fn(); await load(); onChanged && onChanged(); if (msg) toast(msg); setForm(null); setReason(''); } catch (e) { setErr(errMsg(e)); toast(errMsg(e)); } finally { setBusy(false); }
   };
-  const approve = (a) => run(() => api.post(`/prebatch/tests/${a.lab.test_id}/approve`, {}), 'Lot approved for batching');
+  const approveAll = () => run(async () => { for (const a of awaiting) await api.post(`/prebatch/tests/${a.lab.test_id}/approve`, {}); }, 'Approved - this plan can now be used in Batching');
   const retest = (a) => run(() => api.post(`/lab-tests/${a.lab.test_id}/retest`, {}), 'Retest created (previous attempt kept in history)');
   const ask = (f) => { setForm(f); setReason(''); setErr(''); };
   const submit = () => {
@@ -64,14 +65,19 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
   return (
     <View>
     <ModalShell visible={!!id} onDismiss={onDismiss} busy={busy} icon="flask-outline" maxWidth={820}
-      title={p ? `${p.plan_no} · ${p.product_name}` : 'Pre-Batch plan'}
-      subtitle={p ? `Recipe ${p.recipe_no || '-'}${p.version_no ? ` v${p.version_no}` : ''} · Created by ${p.created_by_name} · ${dt(p.created_at)}${p.batch_no ? ` · Batch ${p.batch_no}` : ''}` : ''}
+      title={p ? `${p.plan_no} · ${p.product_name}` : 'Pre Sensory plan'}
+      subtitle={p ? `${p.recipe_no || ''}${p.version_no ? ` v${p.version_no}` : ''}${p.batch_no ? ` · Batch ${p.batch_no}` : ''}` : ''}
       footer={null}>
       <View>
         {!p && !err && <Text style={s.sub}>Loading...</Text>}
         {!!p && (
           <>
-            <PlanStatusBox plan={p} style={{ marginTop: 0 }} />
+            <PlanStatusBox plan={p} compact style={{ marginTop: 0 }} />
+            {awaiting.length > 0 && can('qc', 'approve') && (
+              <Button mode="contained" icon="check-circle-outline" buttonColor={COLORS.green} loading={busy} disabled={busy} onPress={approveAll} style={{ alignSelf: 'flex-start', marginTop: 10 }}>
+                Approve
+              </Button>
+            )}
             {(p.items || []).map((it) => {
               const f = fac(it.unit);
               return (
@@ -79,7 +85,7 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
                   <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                     <View style={{ flex: 1 }}>
                       <Text style={s.name}>{it.material_name}</Text>
-                      <Text style={s.sub}>{`${it.material_code} · Required ${fmt(it.required_kg)} kg`}</Text>
+                      <Text style={s.sub}>{`${it.material_code}`}</Text>
                     </View>
                     <Badge tone={LAB_TONE[it.state] || 'warn'} text={String(it.state).replace(/_/g, ' ')} />
                   </View>
@@ -91,30 +97,23 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
                       <View key={a.id} style={s.lot}>
                         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                           <View style={{ flex: 1 }}>
-                            <Text style={s.lotNo}>{a.lot_no}{a.grn_no ? ` · ${a.grn_no}` : a.source === 'OPENING' ? ' · opening stock' : a.source === 'MANUAL' ? ' · manual receipt' : ''}</Text>
-                            <Text style={s.sub}>{`Qty from this lot ${fmt(a.qty / f)} kg`}</Text>
+                            <Text style={s.lotNo}>{a.lot_no}{a.grn_no ? ` · ${a.grn_no}` : ''}</Text>
+                            <Text style={s.sub}>{`${fmt(a.qty / f)} kg`}</Text>
                           </View>
                           <LabStateBadge lab={lab} />
                         </View>
-                        {!a.stock_ok && open && <Text style={s.bad}>{`Only ${fmt(a.remaining_qty / f)} kg left in this lot - change the lot`}</Text>}
-                        {po && <Text style={s.line}>{`Approved at purchase (${lab.test_no || 'PO lab test'}) - reused, no new test needed`}</Text>}
-                        {!po && !lab.test_id && <Text style={s.line}>Test request is created automatically for the lab team.</Text>}
+                        {!a.stock_ok && open && <Text style={s.bad}>{`Only ${fmt(a.remaining_qty / f)} kg left - change lot`}</Text>}
+                        {po && <Text style={s.line}>{`Approved at purchase (${lab.test_no || 'PO lab test'})`}</Text>}
                         {!po && !!lab.test_id && (
                           <>
-                            <Text style={s.line}>{`${lab.test_no} · attempt ${lab.attempt_no || 1} · Tested by ${lab.tested_by || '-'} · ${dt(lab.tested_at)}${lab.sample_weight_g != null ? ` · Sample ${fmt(lab.sample_weight_g)} g` : ''}`}</Text>
-                            {!!lab.approved_at && <Text style={s.line}>{`${lab.rejected ? 'Rejected' : 'Approved'} by ${lab.approved_by || '-'} · ${dt(lab.approved_at)}`}</Text>}
+                            <Text style={s.line}>{`${lab.test_no}${Number(lab.attempt_no) > 1 ? ` · attempt ${lab.attempt_no}` : ''}${lab.moisture_pct != null ? ` · Moisture ${Number(lab.moisture_pct).toFixed(2)} %` : ''}`}</Text>
+                            {!!lab.approved_at && <Text style={s.line}>{`${lab.rejected ? 'Rejected' : 'Approved'} · ${lab.approved_by || '-'}`}</Text>}
                             {!!lab.remarks && <Text style={s.bad}>{lab.remarks}</Text>}
                           </>
                         )}
                         {open && (
                           <View style={s.actions}>
                             {!po && !!lab.test_id && <Button compact mode="outlined" icon="flask-outline" onPress={() => setTestId(lab.test_id)} style={s.btn}>Open test</Button>}
-                            {!po && !!lab.awaiting_approval && can('qc', 'approve') && (
-                              <>
-                                <Button compact mode="contained" buttonColor={COLORS.green} disabled={busy} onPress={() => approve(a)} style={s.btn}>Approve</Button>
-                                <Button compact mode="outlined" textColor={COLORS.danger} disabled={busy} onPress={() => ask({ kind: 'reject', key: a.id, testId: lab.test_id })} style={s.btn}>Reject</Button>
-                              </>
-                            )}
                             {!po && !!lab.test_id && (['FAIL', 'HOLD'].includes(lab.state)) && can('lab_test', 'edit') && (
                               <Button compact mode="outlined" icon="refresh" disabled={busy} onPress={() => retest(a)} style={s.btn}>Retest</Button>
                             )}
@@ -128,7 +127,7 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
                     );
                   })}
                   {open && can('prebatch', 'edit') && (
-                    <Button compact mode="text" icon="swap-horizontal" onPress={() => setPick(it)} style={{ alignSelf: 'flex-start', marginTop: 6 }}>Change stock lot (replacement stock)</Button>
+                    <Button compact mode="text" icon="swap-horizontal" onPress={() => setPick(it)} style={{ alignSelf: 'flex-start', marginTop: 6 }}>Change lot</Button>
                   )}
                 </View>
               );

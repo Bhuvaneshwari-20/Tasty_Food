@@ -10,10 +10,10 @@ export const LAB_TONE = { PENDING: 'warn', IN_PROGRESS: 'warn', PASS: 'ok', FAIL
 // whole plan (what the batch screen shows)
 export const PLAN_TONE = { PENDING: 'warn', PARTIAL: 'warn', FAILED: 'danger', APPROVED: 'ok' };
 export const PLAN_TEXT = {
-  PENDING: 'Lab Testing Pending',
-  PARTIAL: 'Lab Testing Partially Completed',
-  FAILED: 'Lab Testing Failed',
-  APPROVED: 'Lab Testing Approved – Ready for Batching',
+  PENDING: 'Pre Sensory Process Pending',
+  PARTIAL: 'Pre Sensory Process Partially Completed',
+  FAILED: 'Pre Sensory Process Failed',
+  APPROVED: 'Pre Sensory Process Approved – Ready for Batching',
 };
 const PLAN_ICON = { PENDING: 'timer-sand', PARTIAL: 'progress-clock', FAILED: 'alert-circle', APPROVED: 'check-decagram' };
 const TONES = { ok: [COLORS.ok, COLORS.okBg], warn: [COLORS.warn, COLORS.warnBg], danger: [COLORS.danger, COLORS.dangerBg] };
@@ -31,7 +31,7 @@ export function LabStateBadge({ lab }) {
 }
 
 // Banner used on the batch screen and in the plan details
-export function PlanStatusBox({ plan, style }) {
+export function PlanStatusBox({ plan, style, compact }) {
   if (!plan) return null;
   if (plan.status !== 'OPEN') {
     return (
@@ -42,7 +42,7 @@ export function PlanStatusBox({ plan, style }) {
   }
   const tone = PLAN_TONE[plan.lab_state] || 'warn';
   const [fg, bg] = TONES[tone];
-  const blockers = plan.ready ? [] : (plan.blockers || []).slice(0, 4);
+  const blockers = plan.ready || compact ? [] : (plan.blockers || []).slice(0, 4);
   return (
     <View style={[{ backgroundColor: bg, borderRadius: 10, padding: 12, marginTop: 8 }, style]}>
       <View style={{ flexDirection: 'row', alignItems: 'center' }}>

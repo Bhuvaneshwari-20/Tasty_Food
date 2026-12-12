@@ -27,6 +27,7 @@ async function addUnique(pool, table, name, column) {
 module.exports = async function ensureJobWorkProcess(pool) {
   await addColumn(pool, 'jw_issue', 'process', "VARCHAR(20) NOT NULL DEFAULT 'GENERAL'");
   await addColumn(pool, 'jw_issue', 'client_ref', 'VARCHAR(60) NULL');
+  await addColumn(pool, 'jw_issue', 'cover_cost', 'DECIMAL(14,4) NULL');   // Semiya: cost of one cover when sent (goes into the packet cost)
   await addColumn(pool, 'jw_receipt', 'client_ref', 'VARCHAR(60) NULL');
   await addUnique(pool, 'jw_issue', 'uq_jwi_client_ref', 'client_ref');
   await addUnique(pool, 'jw_receipt', 'uq_jwr_client_ref', 'client_ref');
@@ -85,4 +86,42 @@ module.exports = async function ensureJobWorkProcess(pool) {
   // weight (kg) of the filled goods the vendor gave back (Semiya) and number of boxes received (Asafoetida)
   await addColumn(pool, 'jw_receipt', 'goods_weight', 'DECIMAL(12,3) NULL');
   await addColumn(pool, 'jw_asa_receipt', 'received_boxes', 'INT NULL');
+
+  // Asafoetida step 1: our REQUEST to the vendor (how many boxes / packs, which gram, what quality). Receipts are booked against a request.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS jw_asa_request (
+      id              INT AUTO_INCREMENT PRIMARY KEY,
+      request_no      VARCHAR(30)   NULL,
+      request_date    DATE          NOT NULL,
+      vendor_id       INT UNSIGNED  NOT NULL,
+      product_id      INT UNSIGNED  NOT NULL,
+      packing_rate_id INT UNSIGNED  NOT NULL,
+      gram_label      VARCHAR(30)   NOT NULL,
+      requested_boxes INT           NOT NULL,
+      requested_qty   INT           NOT NULL,
+      quality         VARCHAR(120)  NULL,
+      expected_date   DATE          NULL,
+      remarks         VARCHAR(255)  NULL,
+      is_cancelled    TINYINT(1)    NOT NULL DEFAULT 0,
+      client_ref      VARCHAR(60)   NULL,
+      user_id         INT           NOT NULL,
+      created_at      TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY idx_jwq_vendor (vendor_id),
+      UNIQUE KEY uq_jwq_client_ref (client_ref)
+    )`);
+  await addColumn(pool, 'jw_asa_receipt', 'request_id', 'INT NULL');
+  // the company label is decided when we label the packs, not when the vendor delivers
+  await pool.query('ALTER TABLE jw_asa_receipt MODIFY label_name VARCHAR(120) NULL');
+
+  // Asafoetida now comes through Purchase: which material is which pack, and labelling against the GRN item
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS jw_asa_material (
+      material_id     INT UNSIGNED  NOT NULL PRIMARY KEY,
+      packing_rate_id INT UNSIGNED  NOT NULL,
+      packs_per_unit  DECIMAL(14,3) NOT NULL DEFAULT 1
+    )`);
+  await addColumn(pool, 'jw_asa_label', 'grn_detail_id', 'INT NULL');
+  await addColumn(pool, 'jw_asa_label', 'material_qty', 'DECIMAL(14,3) NULL');
+  await addColumn(pool, 'jw_asa_label', 'label_name', 'VARCHAR(120) NULL');
+  await pool.query('ALTER TABLE jw_asa_label MODIFY receipt_id INT NULL');
 };

@@ -1,37 +1,37 @@
 import React from 'react';
-import { Platform, View } from 'react-native';
-import { Text, HelperText } from 'react-native-paper';
+import { View, Platform } from 'react-native';
+import { Text } from 'react-native-paper';
 import FormField from './FormField';
-import { COLORS, FONT } from '../theme';
+import { COLORS } from '../theme';
 
-// Date picker, same look as TimeField. Value is always '' or 'YYYY-MM-DD' (what the forms and the server expect).
-//   <DateField label="Date *" value={f.entry_date} onChangeText={set('entry_date')} error={errors.entry_date} />
-// Web build : the browser's own calendar picker.
-// Phone     : plain box that formats itself while typing (20261102 -> 2026-11-02).
-const mask = (t) => {
-  const d = String(t || '').replace(/[^0-9]/g, '').slice(0, 8);
-  return d.length > 6 ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}` : d.length > 4 ? `${d.slice(0, 4)}-${d.slice(4)}` : d;
-};
-
-export default function DateField({ label, value, onChangeText, error, hint, disabled, min, max }) {
+// value / onChangeText / min / max are all 'YYYY-MM-DD' strings.
+// Web: browser calendar picker. Phone app: typed input (same as before).
+// floating = label sits on the border, so the box lines up with a text field beside it
+export default function DateField({ label, value, onChangeText, error, min, max, floating }) {
   if (Platform.OS !== 'web') {
-    return <FormField label={label} value={value || ''} onChangeText={(t) => onChangeText(mask(t))} error={error} hint={hint || 'YYYY-MM-DD'} maxLength={10} editable={!disabled} keyboardType="number-pad" />;
+    return <FormField label={`${label} (YYYY-MM-DD)`} value={value} onChangeText={onChangeText} error={error} maxLength={10} />;
   }
+
   return (
-    <View style={{ marginBottom: 4 }}>
-      <View style={{ position: 'relative' }}>
-        <Text style={{ position: 'absolute', top: -8, left: 14, zIndex: 2, backgroundColor: '#fff', paddingHorizontal: 4, fontSize: 12, color: error ? COLORS.danger : COLORS.grey }}>{label}</Text>
-        {React.createElement('input', {
-          type: 'date', value: value || '', disabled: !!disabled, min, max,
-          onChange: (e) => onChangeText(e.target.value || ''),
-          style: {
-            width: '100%', height: 52, boxSizing: 'border-box', padding: '0 14px', fontSize: 15, fontFamily: FONT.body,
-            color: COLORS.text, backgroundColor: '#fff', borderRadius: 10, outline: 'none',
-            border: `1px solid ${error ? COLORS.danger : COLORS.border}`,
-          },
-        })}
-      </View>
-      <HelperText type={error ? 'error' : 'info'} visible={!!(error || hint)}>{error || hint}</HelperText>
+    <View style={floating ? { marginTop: 6, marginBottom: 26 } : { marginBottom: 12 }}>
+      <Text style={floating
+        ? { position: 'absolute', top: -8, left: 10, zIndex: 1, paddingHorizontal: 4, backgroundColor: COLORS.surface, fontSize: 12, color: COLORS.grey }
+        : { fontSize: 13, fontWeight: '700', color: COLORS.grey, marginBottom: 6 }}>{label}</Text>
+      {React.createElement('input', {
+        type: 'date',
+        value: value || '',
+        min: min || undefined,
+        max: max || undefined,
+        'aria-label': label,
+        onChange: (e) => onChangeText(e.target.value),
+        onClick: (e) => { try { e.target.showPicker(); } catch (x) { /* older browser */ } },
+        style: {
+          width: '100%', height: floating ? 52 : 50, boxSizing: 'border-box', padding: '0 14px', borderRadius: floating ? 10 : 12,
+          border: `1px solid ${error ? COLORS.danger : COLORS.border}`, backgroundColor: COLORS.surface,
+          color: COLORS.text, fontSize: 15, fontFamily: 'inherit', outlineColor: COLORS.primary,
+        },
+      })}
+      {!!error && <Text style={{ color: COLORS.danger, fontSize: 12, fontWeight: '600', marginTop: 4 }}>{error}</Text>}
     </View>
   );
 }

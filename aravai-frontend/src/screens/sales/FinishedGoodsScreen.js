@@ -24,8 +24,6 @@ import { kgText, pktText } from '../../sales';
 import { COLORS, colorFor, money, fmt } from '../../theme';
 import { todayStr, DATE_RE, num } from '../../productionUtils';
 
-// where the stock came from, when the server says so (Semiya / Asafoetida job work). Packing stock has no label.
-const SOURCE_LABEL = { SEMIYA: 'Semiya · vendor filled', ASAFOETIDA: 'Asafoetida · vendor filled, our label' };
 const kg3 = (n) => `${(Number(n) || 0).toFixed(3)} kg`;
 const dmy = (d) => { const m = /(\d{4})-(\d{2})-(\d{2})/.exec(String(d || '')); return m ? `${m[3]}/${m[2]}/${m[1]}` : (d || '–'); };
 const PAY = [{ value: 'PENDING', label: 'Pay later' }, { value: 'PAID', label: 'Paid now' }];
@@ -59,7 +57,7 @@ function LotsModal({ sku, canDelete, onDismiss, onChanged }) {
             <View key={l.fg_stock_id} style={s.lot}>
               <View style={s.lotIcon}><MCI name={l.batch_id ? 'package-variant-closed' : 'warehouse'} size={17} color={COLORS.textSoft} /></View>
               <View style={{ flex: 1, marginLeft: 10, minWidth: 0 }}>
-                <Text style={s.lotT} numberOfLines={1}>{l.batch_id ? l.batch_no : 'Opening stock'}</Text>
+                <Text style={s.lotT} numberOfLines={1}>{l.batch_no}</Text>
                 <Text style={s.sub} numberOfLines={1}>{[l.batch_id ? 'From packing' : null, l.production_date, l.remarks].filter(Boolean).join(' · ')}</Text>
               </View>
               <Text style={s.lotT}>{pktText(l.available)}</Text>
@@ -292,6 +290,9 @@ export default function FinishedGoodsScreen() {
   useFocusEffect(useCallback(() => { load(true); }, [load]));
   const refresh = async () => { setRefreshing(true); await load(true); setRefreshing(false); };
 
+  // Semiya and Asafoetida have their own tabs (stock card only, no batch-wise stock). Everything else stays under Packed.
+  const packTab = tab !== 'loose';
+  const rows = d ? d.items.filter((i) => (i.is_semiya ? 'semiya' : i.is_asafoetida ? 'asafoetida' : 'packed') === tab) : [];
   const loose = (d && d.loose) || { items: [], totals: { balance_kg: 0, sold_amount: 0, pending_amount: 0 } };
   const histRow = histId ? loose.items.find((x) => x.id === histId) || null : null;
 
@@ -300,14 +301,14 @@ export default function FinishedGoodsScreen() {
     : it.available > 0 ? <Badge tone="ok" text="In stock" /> : <Badge tone="grey" text="Empty" />);
   const actions = (it, block) => (
     <View style={[s.acts, block && { justifyContent: 'flex-start', flexWrap: 'wrap' }]}>
-      <Act icon="layers-outline" label={`Batch-wise stock (${it.lots.length})`} onPress={() => setLotsId(it.packing_rate_id)} block={block} />
+      {!it.is_asafoetida && !it.is_semiya && <Act icon="layers-outline" label={`Batch-wise stock (${it.lots.length})`} onPress={() => setLotsId(it.packing_rate_id)} block={block} />}
       <Act icon="book-open-outline" label="Stock card" onPress={() => setLedger(it)} block={block} />
     </View>
   );
 
   const columns = [
     { key: 'product_name', title: 'Product · pack', flex: 2.6, render: (it) => (
-      <CellMain title={`${it.product_name} · ${it.packing_size_label}`} sub={SOURCE_LABEL[it.source_process]} letter={it.product_name.trim().charAt(0).toUpperCase()} color={colorFor(it.product_name)} />
+      <CellMain title={`${it.product_name} · ${it.packing_size_label}`} letter={it.product_name.trim().charAt(0).toUpperCase()} color={colorFor(it.product_name)} />
     ) },
     { key: 'available', title: 'In stock', flex: 1.1, align: 'right', sort: (it) => Number(it.available) || 0, render: (it) => (
       <CellSub align="right" text={`${fmt(it.available)} pkts`} sub={kgText(it.available_kg)} />
@@ -339,13 +340,13 @@ export default function FinishedGoodsScreen() {
     { key: 'pending_amount', title: 'Pending', flex: 1, align: 'right', mono: true, sort: (it) => it.pending_amount, render: (it) => money(it.pending_amount), color: (it) => (it.pending_amount > 0 ? COLORS.danger : COLORS.textSoft) },
     { key: 'state', title: 'Status', flex: 1, sort: false, render: looseBadge },
     { key: 'actions', title: '', flex: canCreate ? 3.8 : 2.4, align: 'right', sort: false, render: (it) => looseActions(it, false) },  ];
-  const cards = tab === 'packed'
+  const cards = packTab
     ? d && [
-      ['package-variant-closed', '#A8670A', fmt(d.totals.packets), 'Packets in stock'],
-      ['factory', COLORS.info, fmt(d.items.reduce((a, i) => a + (Number(i.produced) || 0), 0)), 'Packets made'],
-      ['cart-arrow-up', COLORS.green, fmt(d.items.reduce((a, i) => a + (Number(i.sold) || 0), 0)), 'Packets sold'],
-      ['view-grid-outline', COLORS.info, String(d.items.filter((i) => Number(i.available) > 0).length), 'Pack sizes in stock'],
-      ['clipboard-list-outline', '#A8670A', fmt(d.items.reduce((a, i) => a + (Number(i.order_demand) || 0), 0)), 'Packets pending to sell'],
+      ['package-variant-closed', '#A8670A', fmt(rows.reduce((a, i) => a + (Number(i.available) || 0), 0)), 'Packets in stock'],
+      ['factory', COLORS.info, fmt(rows.reduce((a, i) => a + (Number(i.produced) || 0), 0)), 'Packets made'],
+      ['cart-arrow-up', COLORS.green, fmt(rows.reduce((a, i) => a + (Number(i.sold) || 0), 0)), 'Packets sold'],
+      ['view-grid-outline', COLORS.info, String(rows.filter((i) => Number(i.available) > 0).length), 'Pack sizes in stock'],
+      ['clipboard-list-outline', '#A8670A', fmt(rows.reduce((a, i) => a + (Number(i.order_demand) || 0), 0)), 'Packets pending to sell'],
     ]
     : null;
 
@@ -363,7 +364,7 @@ export default function FinishedGoodsScreen() {
 
   const tabs = (
     <View style={s.tabs}>
-      {[{ value: 'packed', label: 'Packed', icon: 'package-variant-closed' }, { value: 'loose', label: 'Remaining masala', icon: 'scale' }].map((x) => {
+      {[{ value: 'packed', label: 'Packed', icon: 'package-variant-closed' }, { value: 'semiya', label: 'Semiya', icon: 'noodles' }, { value: 'asafoetida', label: 'Asafoetida', icon: 'label-outline' }, { value: 'loose', label: 'Remaining masala', icon: 'scale' }].map((x) => {
         const on = tab === x.value;
         return (
           <Pressable key={x.value} onPress={() => setTab(x.value)} accessibilityRole="tab" accessibilityState={{ selected: on }}
@@ -380,20 +381,20 @@ export default function FinishedGoodsScreen() {
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
       <PageToolbar icon="warehouse" title="Finished Goods"
         desc={tab === 'packed' ? 'Packed stock per pack size. Packing adds to it, invoices take it out (oldest first).'
-          : 'Masala left after packing (kg). Note who it is given to, with the amount.'}
-        search={search} onSearch={setSearch} placeholder={tab === 'packed' ? 'Search product' : 'Search product / batch'}
-        actions={tab === 'packed' && canCreate ? <View style={{ marginRight: 10 }}><Act icon="plus" label="Opening stock" onPress={() => setOpening({})} /></View> : null}>
+          : tab === 'semiya' ? 'Semiya packs received from vendors.' : tab === 'asafoetida' ? 'Labelled Asafoetida packs.' : 'Masala left after packing (kg). Note who it is given to, with the amount.'}
+        search={search} onSearch={setSearch} placeholder={packTab ? 'Search product' : 'Search product / batch'}
+        actions={packTab && canCreate ? <View style={{ marginRight: 10 }}><Act icon="plus" label="Opening stock" onPress={() => setOpening({})} /></View> : null}>
         {tabs}
         {kpis}
       </PageToolbar>
 
-      {tab === 'packed' ? (
-        <DataTable columns={columns} data={d ? d.items : []} keyExtractor={(it) => String(it.packing_rate_id)} noun="pack size"
+      {packTab ? (
+        <DataTable columns={columns} data={rows} keyExtractor={(it) => String(it.packing_rate_id)} noun="pack size"
           loading={!d && !error} error={error} onRetry={load} refreshing={refreshing} onRefresh={refresh}
           emptyIcon="warehouse" emptyTitle="No pack sizes" emptyMessage="Add a product size & MRP in Product & MRP first."
           card={(it) => ({
             letter: it.product_name.trim().charAt(0).toUpperCase(), color: colorFor(it.product_name),
-            title: `${it.product_name} · ${it.packing_size_label}`, subtitle: SOURCE_LABEL[it.source_process],
+            title: `${it.product_name} · ${it.packing_size_label}`,
             right: `${fmt(it.available)} pkts`, rightSub: kgText(it.available_kg),
             meta: [
               { icon: 'factory', text: `Made ${pktText(it.produced)}  ·  Sold ${pktText(it.sold)}  ·  At stalls ${pktText(it.at_stalls)}` },

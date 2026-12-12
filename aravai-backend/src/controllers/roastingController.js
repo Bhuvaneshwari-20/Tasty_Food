@@ -15,6 +15,7 @@ exports.update = wrap((req) => svc.update(req.params.id, req.body, req.user, req
 // material cards (Start / Stop)
 exports.queue = wrap((req) => ps.queue(T, req.query));
 exports.history = wrap((req) => ps.history(T, req.query));
+exports.detail = wrap((req) => ps.detail(T, req.params.id));   // "View full details"
 exports.start = wrap((req) => ps.start(T, req.body, req.user, req.ip), 201);
 exports.stop = wrap((req) => ps.stop(T, req.body, req.user, req.ip));
 exports.startGroup = wrap((req) => ps.startGroup(req.body, req.user, req.ip), 201);   // combined roasting

@@ -107,6 +107,7 @@ export default function BatchListScreen({ navigation }) {
       return <CellMain title={b.batch_no} sub={String(b.production_date || '').slice(0, 10)} icon={icon} color={color} />;
     } },
     { key: 'product_name', title: 'Product', flex: 1.6, strong: true },
+    { key: 'prebatch_plan_no', title: 'Pre Sensory Process', flex: 1.2, render: (b) => b.prebatch_plan_no || 'No pre sensory process' },
     { key: 'planned_qty_kg', title: 'Qty', flex: 0.9, align: 'right', mono: true, sort: (b) => Number(b.planned_qty_kg) || 0, render: (b) => `${fmt(b.planned_qty_kg)} kg` },
     { key: 'current_stage', title: 'Current stage', flex: 1.4, render: (b) => (running(b) || b.status === 'COMPLETED' ? stageText(b) : null) },
     { key: 'status', title: 'Status', flex: 1.1, render: pill },
@@ -118,7 +119,7 @@ export default function BatchListScreen({ navigation }) {
   return (
     <View style={s.wrap}>
       <PageToolbar icon="scale-balance" title="Batch Management" desc="Create and track production batches" count={list.total} noun="batch" search={search} onSearch={setSearch}
-        placeholder="Search batch no / product" addLabel="New Batch" onAdd={can('batching', 'create') ? () => setShowStart(true) : null}>
+        placeholder="Search batch no / product" addLabel="Direct Batch" onAdd={can('batching', 'create') ? () => setShowStart(true) : null}>
         {!isPhone && (
           <View style={s.stats}>
             <View style={{ flex: 1 }}><StatCard icon="layers-triple-outline" color="#A8670A" value={counts.all === undefined ? undefined : fmt(counts.all)} label="Total batches" /></View>

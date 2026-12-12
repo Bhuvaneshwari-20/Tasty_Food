@@ -28,7 +28,7 @@ function moisture({ empty_dish_g, tar_g, moisture_g }, s) {
 function colour({ absorbance, sample_g }, s) {
   const c = S(s); const w = num(sample_g ?? c.asta_sample_g, 'Sample weight');
   if (!(w > 0)) throw new Error('Sample weight must be more than 0');
-  return { asta_colour: r2((num(absorbance, 'Absorbance') * c.asta_factor) / w) };
+  return { asta_colour: trunc2((num(absorbance, 'Absorbance') * c.asta_factor) / w) };   // notebook cuts (not rounds): (1.986 x 16.4) / 0.3 = 108.56
 }
 
 // Heat (chilli): two readings (248 / 296 nm), B and D entered by hand
@@ -65,13 +65,17 @@ const MESH = { 16: [1180, 1.18], 20: [850, 0.85], 25: [710, 0.71], 30: [600, 0.6
 const MESH_IDLI = [16, 20, 25, 30, 35, 40, 45, 50];      // no 60 mesh
 const MESH_OTHER = [20, 25, 30, 35, 40, 45, 50, 60];     // no 16 mesh
 
-// sheet rule: first d = its opening, then d = (previous d + opening) / 2, cut to 2 decimals
-function sieveRows(meshes) {
-  let prev = null;
+// Arithmetic size d (sheet header "a+b/2"), first row d = its own opening, every value cut (not rounded) to 2 decimals.
+//   NEIGHBOUR (default) : d = (opening of the coarser sieve above + this opening) / 2      -> Sambar / Coriander sheets (03-04/12/26): 0.85, 0.78, 0.65, 0.55, 0.46, 0.39, 0.32, 0.27
+//   RECURSIVE           : d = (previous d + this opening) / 2                                -> old Idli podi sheet (25/11/26): 1.18, 1.01, 0.86, 0.73, 0.61, 0.51, 0.43, 0.36
+// Set SIEVE_D_RULE=RECURSIVE in the backend .env to go back to the old rule.
+const D_RULE = String(process.env.SIEVE_D_RULE || 'NEIGHBOUR').toUpperCase() === 'RECURSIVE' ? 'RECURSIVE' : 'NEIGHBOUR';
+function sieveRows(meshes, rule = D_RULE) {
+  let prevD = null; let prevOpening = null;
   return meshes.map((m) => {
     const [micron, opening] = MESH[m];
-    const d = prev == null ? opening : trunc2((prev + opening) / 2);
-    prev = d;
+    const d = prevD == null ? opening : trunc2(((rule === 'RECURSIVE' ? prevD : prevOpening) + opening) / 2);
+    prevD = d; prevOpening = opening;
     return { mesh: m, sieve_micron: micron, opening_mm: opening, d_mm: d };
   });
 }
@@ -91,7 +95,10 @@ function sieveCore(rows, sampleG) {
   const sum = r2(out.reduce((a, r) => a + r.nxd, 0));
   return { rows: out, total_g: r2(cumG), sum_nxd: sum, average: r2(sum / rows.length) };
 }
-const sieve = (rows, sampleG = 500) => sieveCore(rows, sampleG);
+// Sieve sheet: retained g is typed directly (Idli sheet) OR taken as pan gross - pan tare (Sambar / Coriander sheet: 404.9 - 383.3 = 21.6)
+const blank = (x) => x === undefined || x === null || String(x).trim() === '';
+const retainedOf = (r) => (!blank(r.gross_g) && !blank(r.tare_g) ? r2(num(r.gross_g, 'Gross') - num(r.tare_g, 'Tare')) : num(r.retained_g, 'Retained g'));
+const sieve = (rows, sampleG = 500) => sieveCore(rows.map((r) => ({ ...r, retained_g: retainedOf(r) })), sampleG);
 // BD sheet: retained g = tube gross - tube tare
 const bulkDensity = (rows, sampleG = 500) =>
   sieveCore(rows.map((r) => ({ ...r, retained_g: r2(num(r.gross_g, 'Gross') - num(r.tare_g, 'Tare')) })), sampleG);

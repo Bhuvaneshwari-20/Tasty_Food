@@ -6,6 +6,7 @@ router.use(authenticate);
 // material cards
 router.get('/queue', authorize('grinding', 'view'), c.queue);
 router.get('/history', authorize('grinding', 'view'), c.history);
+router.get('/session/:id', authorize('grinding', 'view'), c.detail);
 router.post('/start', authorize('grinding', 'create'), c.start);
 router.post('/stop', authorize('grinding', 'create'), c.stop);
 router.post('/alert', authorize('grinding', 'view'), c.alert);

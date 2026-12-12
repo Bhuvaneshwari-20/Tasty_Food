@@ -159,20 +159,47 @@ async function listSamples(q) {
   const [[{ total }]] = await pool.query(`SELECT COUNT(*) AS total FROM lab_samples s ${w}`, args);
   const [rows] = await pool.query(
     `SELECT s.*, m.material_name, p.product_name, b.batch_no, u.full_name AS collected_by_name,
+            b.fp_qc_status, b.fp_qc_approved_kg,
+            (SELECT t.id FROM lab_tests t WHERE t.stage = 'FINISHED_PRODUCT' AND t.batch_id = s.batch_id AND t.is_current = 1 ORDER BY t.id DESC LIMIT 1) AS fp_test_id,
+            (SELECT t.output_weight FROM lab_tests t WHERE t.stage = 'FINISHED_PRODUCT' AND t.batch_id = s.batch_id AND t.is_current = 1 ORDER BY t.id DESC LIMIT 1) AS fp_output_kg,
+            (SELECT bl.output_weight FROM blending_details bl WHERE bl.id = s.blending_id) AS blended_kg,
             (SELECT COALESCE(SUM(c.qty_kg), 0) FROM lab_sample_consumption c WHERE c.sample_id = s.id) AS consumed_kg,
             (SELECT t.test_no FROM lab_tests t WHERE t.sample_id = s.id AND t.test_type = 'MOISTURE' AND t.is_current = 1 LIMIT 1) AS moisture_test_no,
             (SELECT t.result FROM lab_tests t WHERE t.sample_id = s.id AND t.test_type = 'MOISTURE' AND t.is_current = 1 LIMIT 1) AS moisture_result
        FROM lab_samples s LEFT JOIN materials m ON m.id = s.material_id LEFT JOIN product_master p ON p.id = s.product_id
        LEFT JOIN batch_master b ON b.id = s.batch_id JOIN users u ON u.id = s.collected_by ${w} ORDER BY s.id DESC LIMIT ? OFFSET ?`, [...args, limit, offset]);
-  return { items: rows, page, limit, total, total_pages: Math.max(Math.ceil(total / limit), 1) };
+  // POST_BLEND: used = what all its tests consumed, back to blending = the rest of the collected sample (it never left the batch stock)
+  const ids = rows.map((r) => r.id);
+  const [tt] = ids.length ? await pool.query('SELECT sample_id, test_type, result, approved_at, qc_approved_qty FROM lab_tests WHERE sample_id IN (?) AND is_current = 1', [ids]) : [[]];
+  const progress = (r) => {
+    const need = r.stage === 'POST_BLEND'
+      ? ['COOKING', 'MOISTURE', 'SIEVE', 'COLOUR', ...Object.keys(PRODUCT_RULE).filter((k) => PRODUCT_RULE[k].test(r.product_name || ''))]
+      : ['MOISTURE'];
+    const mine = tt.filter((t) => t.sample_id === r.id);
+    const ok = (t) => t.result === 'PASS' && t.approved_at && Number(t.qc_approved_qty) > 0;
+    const bad = (t) => ['FAIL', 'HOLD'].includes(t.result) || (t.approved_at && !(Number(t.qc_approved_qty) > 0));
+    return { tests_total: need.length, tests_done: need.filter((k) => mine.some((t) => t.test_type === k && ok(t))).length, tests_failed: need.filter((k) => mine.some((t) => t.test_type === k && bad(t))).length };
+  };
+  const items = rows.map((r) => ({ ...r, ...progress(r), used_g: r3(Number(r.consumed_kg) * 1000), back_to_blending_g: Math.max(r3(Number(r.sample_qty_g) - Number(r.consumed_kg) * 1000), 0) }));
+  return { items, page, limit, total, total_pages: Math.max(Math.ceil(total / limit), 1) };
 }
 /* ---------------- measurement tests of the POST_BLEND sample (no stock movement, ever) ---------------- */
-const MEASURES = ['SIEVE', 'BULK_DENSITY', 'COLOUR', 'HEAT', 'CURCUMIN', 'PIPERINE'];
+const MEASURES = ['COOKING', 'SIEVE', 'BULK_DENSITY', 'COLOUR', 'HEAT', 'CURCUMIN', 'PIPERINE'];
+// Powder physically used up by a test (grams). It leaves the blended stock the first time the test attempt is saved.
+// What is not used stays in the batch = goes back into blending. Bulk density and heat use no counted portion.
+const USED_G = {
+  COOKING: (b) => (b.sample_g ? Number(b.sample_g) : 25),    // cooking / sensory check
+  SIEVE: (b) => (b.sample_g ? Number(b.sample_g) : 500),
+  COLOUR: (b) => (b.sample_g ? Number(b.sample_g) : F.DEFAULTS.asta_sample_g),
+  CURCUMIN: (b) => (b.sample_g ? Number(b.sample_g) : F.DEFAULTS.curcumin_sample_g),
+  PIPERINE: (b) => Number(b.sample_g),
+};
 const PRODUCT_RULE = { HEAT: /chilli|chili|milagai/i, CURCUMIN: /turmeric|manjal/i, PIPERINE: /pepper|milagu/i };   // product-specific tests only for these products
 const IDLI = /idli|idly/i;
 
 function measureCalc(type, b) {
   switch (type) {
+    case 'COOKING': { const g = Number(b.sample_g ? b.sample_g : 25); if (!(g > 0)) throw new Error('Enter the quantity cooked (grams)'); return { sample_g: g }; }
     case 'SIEVE': return F.sieve(Array.isArray(b.rows) ? b.rows : [], b.sample_g ? Number(b.sample_g) : 500);
     case 'BULK_DENSITY': return F.bulkDensity(Array.isArray(b.rows) ? b.rows : [], b.sample_g ? Number(b.sample_g) : 500);
     case 'COLOUR': return F.colour({ absorbance: b.absorbance, sample_g: b.sample_g });
@@ -187,7 +214,7 @@ async function sieveDefaults(productIdRaw) {
   const [[p]] = await pool.query('SELECT product_name FROM product_master WHERE id = ?', [v.toId(productIdRaw, 'product')]);
   if (!p) throw new AppError('Product not found', 404);
   const idli = IDLI.test(p.product_name);
-  return { sample_g: 500, rows: F.sieveRows(idli ? F.MESH_IDLI : F.MESH_OTHER) };
+  return { sample_g: 500, rows: F.sieveRows(idli ? F.MESH_IDLI : F.MESH_OTHER, idli ? 'RECURSIVE' : undefined) };   // Idli podi sheet: d = (previous d + opening) / 2 (1.18, 1.01, 0.86 ...); other products keep the default rule
 }
 
 async function saveMeasure(sampleIdRaw, typeRaw, body, userId, ip) {
@@ -210,13 +237,27 @@ async function saveMeasure(sampleIdRaw, typeRaw, body, userId, ip) {
     const t = await currentTest(conn, sample, type);
     if (!t.is_current) throw new AppError('This attempt was replaced by a retest. Open the latest attempt', 409);
     if (t.approved_at) throw new AppError('This test is already approved / decided. Use Retest', 409);
+    // the powder used by this test leaves the blended stock once per attempt (a retest uses a new portion)
+    let consumed = null;
+    if (USED_G[type]) {
+      const grams = r3(USED_G[type](body));
+      if (!(grams > 0)) throw new AppError('Enter the sample weight (grams)');
+      const [[ex]] = await conn.query('SELECT sample_g FROM lab_sample_consumption WHERE lab_test_id = ? FOR UPDATE', [t.id]);
+      if (ex) {
+        if (Math.abs(Number(ex.sample_g) - grams) > 0.0005) throw new AppError('The sample weight is locked after the powder was used. Use Retest to enter a new reading', 409);
+      } else {
+        consumed = await consume(conn, { sample, test: t, grams, userId });
+      }
+    }
     const { rows, ...rest } = body; const inputs = JSON.stringify(body);   // every manual reading is kept as entered
+    // Cooking has no separate approval step in the screen: a PASS is saved and approved in the same save (the batch gate in assertBlendTestsDone still checks approved_at).
+    const autoApprove = type === 'COOKING' && result === 'PASS';
     await conn.query(
-      'UPDATE lab_tests SET inputs_json = ?, results_json = ?, observations = ?, result = ?, tested_by = ? WHERE id = ?',
-      [inputs, JSON.stringify(calc), obs, result, userId, t.id]);
+      `UPDATE lab_tests SET inputs_json = ?, results_json = ?, observations = ?, result = ?, tested_by = ?${autoApprove ? ", approved_by = ?, approved_at = NOW(), qc_approved_qty = 1, qc_remarks = 'Auto-approved on save (cooking)'" : ''} WHERE id = ?`,
+      [inputs, JSON.stringify(calc), obs, result, userId, ...(autoApprove ? [userId] : []), t.id]);
     await audit({ userId, action: 'UPDATE', table: 'lab_tests', recordId: t.id, oldValues: { inputs: t.inputs_json, results: t.results_json },
-      newValues: { type, result, results: calc }, ip }, conn);
-    return { test_id: t.id, test_no: t.test_no, test_type: type, result, ...calc };
+      newValues: { type, result, results: calc, auto_approved: autoApprove }, ip }, conn);
+    return { test_id: t.id, test_no: t.test_no, test_type: type, result, ...calc, used_g: consumed ? r3(consumed.kg * 1000) : null };
   });
 }
 /* ---------------- lab approval of a sample test ---------------- */
@@ -238,7 +279,7 @@ async function decideTest(idRaw, body, userId, ip, approve) {
 
 async function assertBlendTestsDone(conn, batchId) {
   const [[b]] = await conn.query('SELECT p.product_name FROM batch_master b JOIN product_master p ON p.id = b.product_id WHERE b.id = ?', [batchId]);
-  const need = ['MOISTURE', 'SIEVE', 'BULK_DENSITY', 'COLOUR', ...Object.keys(PRODUCT_RULE).filter((k) => PRODUCT_RULE[k].test(b.product_name))];
+  const need = ['COOKING', 'MOISTURE', 'SIEVE', 'COLOUR', ...Object.keys(PRODUCT_RULE).filter((k) => PRODUCT_RULE[k].test(b.product_name))];
   const [rows] = await conn.query(
     `SELECT t.test_type, t.result, t.approved_at, t.qc_approved_qty FROM lab_tests t JOIN lab_samples s ON s.id = t.sample_id
       WHERE s.stage = 'POST_BLEND' AND s.batch_id = ? AND t.is_current = 1 ORDER BY t.id`, [batchId]);
@@ -266,4 +307,20 @@ async function tests(idRaw) {
       FROM lab_tests WHERE sample_id = ? AND is_current = 1`, [v.toId(idRaw, 'sample')]);
   return rows;
 }
-module.exports = { createSample, saveMoisture, listSamples, STAGES ,saveMeasure, sieveDefaults,decideTest,assertBlendTestsDone,sources,tests};
+/* ---------------- post-batching gate used by Filtering / Roasting ---------------- */
+// Active only when LAB_POSTBATCH_REQUIRED=true in .env: the material's latest sample needs a moisture test that is PASS and approved.
+async function assertPostBatchApproved(conn, batchId, materialId, materialName) {
+  if (String(process.env.LAB_POSTBATCH_REQUIRED || '').toLowerCase() !== 'true') return;
+  const [[s]] = await conn.query(
+    "SELECT id FROM lab_samples WHERE stage = 'POST_BATCH' AND batch_id = ? AND material_id = ? ORDER BY id DESC LIMIT 1", [batchId, materialId]);
+  const stop = (why) => { throw new AppError(`${materialName}: ${why}`, 409); };
+  if (!s) stop('collect the lab sample and complete the moisture test first');
+  const [[t]] = await conn.query(
+    "SELECT result, approved_at, qc_approved_qty FROM lab_tests WHERE sample_id = ? AND test_type = 'MOISTURE' AND is_current = 1 LIMIT 1", [s.id]);
+  if (!t || t.result === 'PENDING') stop('the moisture test is pending');
+  if (t.result !== 'PASS') stop(`the moisture test result is ${String(t.result).replace(/_/g, ' ')}`);
+  if (!t.approved_at) stop('the moisture test is waiting for approval');
+  if (!(Number(t.qc_approved_qty) > 0)) stop('the moisture test approval was rejected');
+}
+
+module.exports = { createSample, saveMoisture, listSamples, STAGES ,saveMeasure, sieveDefaults,decideTest,assertBlendTestsDone,sources,tests,assertPostBatchApproved};

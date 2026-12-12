@@ -1,7 +1,7 @@
 // Semiya and Asafoetida inside Packing & Job Work. Two separate processes, never mixed:
 //   SEMIYA     : covers (material stock) -> sent to a vendor (jw_issue.process = 'SEMIYA') -> filled packets come back (jw_receipt)
 //                -> Finished Goods. Unused covers go back to the material stock, damaged covers are written off.
-//   ASAFOETIDA : READY-FILLED packs received from a vendor (jw_asa_receipt) -> our label applied (jw_asa_label)
+//   ASAFOETIDA : Indent -> Quotation -> PO -> GRN -> our label (jw_asa_label) -> Finished Goods
 //                -> only the labelled (accepted) quantity enters Finished Goods. No covers, no vendor filling.
 // Finished Goods rows are written exactly like the general job-work receipt does (finished_goods_stock + an INWARD transaction),
 // so Sales, Dispatch, Sales Return and Stalls use the stock with no change.
@@ -13,6 +13,7 @@ const stock = require('./stockService');
 const fgService = require('./finishedGoodsService');
 
 const r3 = (n) => Math.round(Number(n || 0) * 1000) / 1000;
+const r4 = (n) => Math.round(Number(n || 0) * 10000) / 10000;
 const MAX_QTY = 100000000;
 
 // Same client_ref twice = the same entry sent twice (double tap / retry). Never post it again.
@@ -58,7 +59,10 @@ async function packOk(db, rateId, productType) {
 
 /* =====================================================  SEMIYA  ===================================================== */
 async function semiyaLookups() {
-  const [materials] = await pool.query('SELECT id, material_code, material_name, unit, current_stock FROM materials WHERE is_active = 1 ORDER BY material_name');
+  // only cover materials are offered (same rule as coverList), never Turmeric, Chilli etc.
+  const [materials] = await pool.query(
+    `SELECT m.id, m.material_code, m.material_name, m.unit, m.current_stock FROM materials m JOIN material_categories c ON c.id = m.category_id
+      WHERE m.is_active = 1 AND ${COVER_WHERE} ORDER BY m.material_name`);
   const [vendors] = await pool.query("SELECT id, vendor_name FROM vendors WHERE status = 'ACTIVE' ORDER BY vendor_name");
   const [packs] = await pool.query(
     `SELECT r.id, r.packing_size_label, p.product_name FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id
@@ -67,7 +71,7 @@ async function semiyaLookups() {
 }
 
 /* ---- cover stock: the cover materials (category name has "cover" / "pack", or already used in Semiya) + recent inward ---- */
-const COVER_WHERE = `(LOWER(c.category_name) LIKE '%cover%' OR LOWER(c.category_name) LIKE '%pack%'
+const COVER_WHERE = `(LOWER(m.material_name) LIKE '%cover%' OR LOWER(c.category_name) LIKE '%cover%' OR LOWER(c.category_name) LIKE '%pack%'
     OR m.id IN (SELECT material_id FROM jw_issue WHERE process = 'SEMIYA') OR m.id IN (SELECT material_id FROM jw_cover_inward))`;
 
 // covers still with vendors per material (open Semiya job works): sent - packets received - returned - damaged
@@ -114,6 +118,7 @@ async function coverInward(body, userId, ip) {
   const ref = refOf(body);
   return once(async (conn) => {
     await noDuplicate(conn, 'jw_cover_inward', ref);
+    await assertCover(conn, materialId);
     if (vendorId) {
       const [ven] = await conn.query('SELECT id FROM vendors WHERE id = ?', [vendorId]);
       if (!ven.length) throw new AppError('Supplier not found', 404);
@@ -126,6 +131,13 @@ async function coverInward(body, userId, ip) {
     await audit({ userId, action: 'CREATE', table: 'jw_cover_inward', recordId: r.insertId, newValues: { material_id: materialId, qty }, ip }, conn);
     return { id: r.insertId, inward_no: no, quantity: qty, material_name: res.material_name, closing_stock: res.closing_stock };
   });
+}
+
+// server-side guard: a cover material only (the dropdown filter alone can be bypassed)
+async function assertCover(db, materialId) {
+  const [r] = await db.query(
+    `SELECT m.id FROM materials m JOIN material_categories c ON c.id = m.category_id WHERE m.id = ? AND ${COVER_WHERE}`, [materialId]);
+  if (!r.length) throw new AppError('Only a cover material can be used for Semiya. Select a cover, for example semiya cover', 409);
 }
 
 /* ---- send covers to a vendor ---- */
@@ -164,6 +176,7 @@ async function issueCreate(body, userId, ip) {
     if (!ven.length) throw new AppError('Vendor not found', 404);
     if (ven[0].status !== 'ACTIVE') throw new AppError(`Vendor ${ven[0].vendor_name} is ${String(ven[0].status).toLowerCase()}`);
     await packOk(conn, rateId, 'JOB_WORK');
+    await assertCover(conn, materialId);
     const [r] = await conn.query(
       "INSERT INTO jw_issue (issue_date, vendor_id, material_id, qty, packing_rate_id, reference_no, remarks, process, client_ref, user_id) VALUES (?,?,?,?,?,?,?,'SEMIYA',?,?)",
       [date, vendorId, materialId, qty, rateId, refNo, remarks, ref, userId]);
@@ -172,7 +185,10 @@ async function issueCreate(body, userId, ip) {
     // the covers leave the material stock (this checks the balance)
     const res = await stock.postTxn(conn, { material_id: materialId, direction: 'OUT', txn_type: 'ISSUE', qty, txn_date: date, issue_type: 'OTHER',
       purpose: `Semiya: covers sent to ${ven[0].vendor_name}`, reference_type: 'MANUAL', reference_no: issueNo, entered_by: userId, remarks });
-    await audit({ userId, action: 'CREATE', table: 'jw_issue', recordId: r.insertId, newValues: { process: 'SEMIYA', issue_no: issueNo, vendor_id: vendorId, material_id: materialId, qty }, ip }, conn);
+    // cost of one cover at the time it left the store: carried into the Finished Goods cost of the filled packet
+    const coverCost = Number(res.unit_cost) || 0;
+    await conn.query('UPDATE jw_issue SET cover_cost = ? WHERE id = ?', [coverCost || null, r.insertId]);
+    await audit({ userId, action: 'CREATE', table: 'jw_issue', recordId: r.insertId, newValues: { process: 'SEMIYA', issue_no: issueNo, vendor_id: vendorId, material_id: materialId, qty, cover_cost: coverCost }, ip }, conn);
     return { id: r.insertId, issue_no: issueNo, vendor_name: ven[0].vendor_name, material_name: res.material_name, qty, closing_stock: res.closing_stock };
   });
 }
@@ -180,13 +196,14 @@ async function issueCreate(body, userId, ip) {
 /* ---- receive filled Semiya ---- */
 async function receiptList() {
   const [rows] = await pool.query(
-    `SELECT t.id, t.receipt_date, t.issue_id, i.issue_no, ven.vendor_name, m.material_name, m.unit, t.goods_qty AS filled_qty, t.covers_returned, t.covers_damaged,
+    `SELECT t.id, t.receipt_date, t.issue_id, i.issue_no, ven.vendor_name, m.material_name, m.unit, t.goods_qty AS filled_qty, t.covers_returned, t.covers_damaged, t.unit_cost AS job_rate, t.amount, t.goods_weight,
             CONCAT(p.product_name, ' ', r.packing_size_label) AS goods_name, t.reference_no, t.remarks, u.full_name AS user_name
        FROM jw_receipt t
        JOIN jw_issue i ON i.id = t.issue_id AND i.process = 'SEMIYA' JOIN vendors ven ON ven.id = i.vendor_id JOIN materials m ON m.id = i.material_id JOIN users u ON u.id = t.user_id
        LEFT JOIN product_packing_rates r ON r.id = t.packing_rate_id LEFT JOIN product_master p ON p.id = r.product_id
       ORDER BY t.id DESC LIMIT 300`);
-  return { items: rows.map((x) => ({ ...x, filled_qty: Number(x.filled_qty), covers_returned: Number(x.covers_returned), covers_damaged: Number(x.covers_damaged) })) };
+  return { items: rows.map((x) => ({ ...x, filled_qty: Number(x.filled_qty), covers_returned: Number(x.covers_returned), covers_damaged: Number(x.covers_damaged),
+    job_rate: x.job_rate == null ? null : Number(x.job_rate), amount: x.amount == null ? null : Number(x.amount), goods_weight: x.goods_weight == null ? null : Number(x.goods_weight) })) };
 }
 
 async function receiptCreate(body, userId, ip) {
@@ -195,6 +212,8 @@ async function receiptCreate(body, userId, ip) {
   const filled = v.intRange(body.filled_qty, 'Filled packets', 0, MAX_QTY, 0);
   const returned = v.num(body.covers_returned, 'Covers returned', { decimals: 0 });
   const damaged = v.num(body.covers_damaged, 'Covers damaged', { decimals: 0 });
+  const jobRate = v.num(body.job_rate, 'Job work rate per packet', { max: 1000000, decimals: 4 });   // what the vendor charges per filled packet
+  const weight = v.clean(body.goods_weight) ? v.positive(body.goods_weight, 'Weight (kg)', { max: 10000000, decimals: 3 }) : null;
   const refNo = v.optStr(body.reference_no, 'Challan / reference no', 60);
   const remarks = v.optStr(body.remarks, 'Remarks', 255);
   const closeIt = body.close_issue === true || body.close_issue === 'true';
@@ -202,10 +221,11 @@ async function receiptCreate(body, userId, ip) {
   if (filled + returned + damaged <= 0 && !closeIt) throw new AppError('Enter the filled packets, returned or damaged covers');
   return once(async (conn) => {
     await noDuplicate(conn, 'jw_receipt', ref);
-    const [iss] = await conn.query("SELECT * FROM jw_issue WHERE id = ? AND process = 'SEMIYA' FOR UPDATE", [issueId]);
+    const [iss] = await conn.query("SELECT *, DATE_FORMAT(issue_date, '%Y-%m-%d') AS issue_day FROM jw_issue WHERE id = ? AND process = 'SEMIYA' FOR UPDATE", [issueId]);
     if (!iss.length) throw new AppError('Semiya job work not found', 404);
     const is = iss[0];
     if (is.status !== 'OPEN') throw new AppError(`${is.issue_no} is already closed`, 409);
+    if (date < is.issue_day) throw new AppError(`Receipt date cannot be before the date the covers were sent (${is.issue_day})`);
     const [[sum]] = await conn.query(
       'SELECT COALESCE(SUM(goods_qty),0) AS g, COALESCE(SUM(covers_returned),0) AS r, COALESCE(SUM(covers_damaged),0) AS d FROM jw_receipt WHERE issue_id = ?', [issueId]);
     const balance = r3(Number(is.qty) - Number(sum.g) - Number(sum.r) - Number(sum.d));
@@ -217,20 +237,27 @@ async function receiptCreate(body, userId, ip) {
       rateId = v.clean(body.packing_rate_id) ? v.toId(body.packing_rate_id, 'Semiya pack') : is.packing_rate_id;
       if (!rateId) throw new AppError('Select the Semiya pack that came back');
       await packOk(conn, rateId, 'JOB_WORK');
-      fgId = await postFinishedGoods(conn, { rateId, qty: filled, date, reference: is.issue_no, userId, remarks: `Semiya receipt${remarks ? `: ${remarks}` : ''}`, unitCost: null });
+      // cost of one packet = its cover (average cost when sent) + the vendor's job work rate
+      const unitCost = r4(Number(is.cover_cost || 0) + jobRate);
+      fgId = await postFinishedGoods(conn, { rateId, qty: filled, date, reference: is.issue_no, userId, remarks: `Semiya receipt${remarks ? `: ${remarks}` : ''}`, unitCost: unitCost > 0 ? unitCost : null });
     }
     if (returned > 0) {   // unused covers come back into the material stock
       await stock.postTxn(conn, { material_id: is.material_id, direction: 'IN', txn_type: 'ADJUSTMENT_IN', qty: returned, txn_date: date,
         purpose: `Semiya: covers returned (${is.issue_no})`, reference_type: 'MANUAL', reference_no: is.issue_no, entered_by: userId, remarks });
     }
+    // closing with covers still unaccounted: the rest is written off as lost, so the cover count always tallies
+    const leftover = closeIt ? Math.max(r3(balance - incoming), 0) : 0;
+    const damagedTotal = r3(damaged + leftover);
+    const amount = jobRate > 0 && filled > 0 ? Math.round(filled * jobRate * 100) / 100 : null;
+    const note = leftover > 0 ? `${remarks ? `${remarks} · ` : ''}${leftover} covers not returned, written off at close`.slice(0, 255) : remarks;
     const [r] = await conn.query(
-      `INSERT INTO jw_receipt (issue_id, receipt_date, goods_qty, packing_rate_id, covers_returned, covers_damaged, reference_no, remarks, fg_stock_id, client_ref, user_id)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?)`, [issueId, date, filled, rateId, returned, damaged, refNo, remarks, fgId, ref, userId]);
-    const left = r3(balance - incoming);
+      `INSERT INTO jw_receipt (issue_id, receipt_date, goods_qty, packing_rate_id, unit_cost, amount, goods_weight, covers_returned, covers_damaged, reference_no, remarks, fg_stock_id, client_ref, user_id)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [issueId, date, filled, rateId, jobRate || null, amount, weight, returned, damagedTotal, refNo, note, fgId, ref, userId]);
+    const left = r3(balance - incoming - leftover);
     const closed = left <= 0.0005 || closeIt;
     if (closed) await conn.query("UPDATE jw_issue SET status = 'CLOSED' WHERE id = ?", [issueId]);
-    await audit({ userId, action: 'CREATE', table: 'jw_receipt', recordId: r.insertId, newValues: { process: 'SEMIYA', issue_no: is.issue_no, filled, returned, damaged, closed }, ip }, conn);
-    return { id: r.insertId, issue_no: is.issue_no, filled_qty: filled, balance: closed ? 0 : left, closed };
+    await audit({ userId, action: 'CREATE', table: 'jw_receipt', recordId: r.insertId, newValues: { process: 'SEMIYA', issue_no: is.issue_no, filled, returned, damaged: damagedTotal, written_off: leftover, job_rate: jobRate, amount, closed }, ip }, conn);
+    return { id: r.insertId, issue_no: is.issue_no, filled_qty: filled, amount, written_off: leftover, balance: closed ? 0 : left, closed };
   });
 }
 
@@ -240,12 +267,12 @@ async function balances() {
     `SELECT ven.id AS vendor_id, ven.vendor_name,
             SUM(i.qty) AS covers_sent, COALESCE(SUM(x.g), 0) AS filled_received, COALESCE(SUM(x.r), 0) AS covers_returned, COALESCE(SUM(x.d), 0) AS covers_damaged,
             SUM(CASE WHEN i.status = 'OPEN' THEN GREATEST(i.qty - COALESCE(x.g,0) - COALESCE(x.r,0) - COALESCE(x.d,0), 0) ELSE 0 END) AS pending,
-            SUM(i.status = 'OPEN') AS open_issues
+            SUM(i.status = 'OPEN') AS open_issues, COALESCE(SUM(x.amt), 0) AS payable
        FROM jw_issue i JOIN vendors ven ON ven.id = i.vendor_id
-       LEFT JOIN (SELECT issue_id, SUM(goods_qty) AS g, SUM(covers_returned) AS r, SUM(covers_damaged) AS d FROM jw_receipt GROUP BY issue_id) x ON x.issue_id = i.id
+       LEFT JOIN (SELECT issue_id, SUM(goods_qty) AS g, SUM(covers_returned) AS r, SUM(covers_damaged) AS d, SUM(COALESCE(amount, 0)) AS amt FROM jw_receipt GROUP BY issue_id) x ON x.issue_id = i.id
       WHERE i.process = 'SEMIYA' GROUP BY ven.id, ven.vendor_name ORDER BY pending DESC, ven.vendor_name`);
   return { items: rows.map((r) => ({ vendor_id: r.vendor_id, vendor_name: r.vendor_name, covers_sent: Number(r.covers_sent), filled_received: Number(r.filled_received),
-    covers_returned: Number(r.covers_returned), covers_damaged: Number(r.covers_damaged), pending: r3(r.pending), open_issues: Number(r.open_issues) })) };
+    covers_returned: Number(r.covers_returned), covers_damaged: Number(r.covers_damaged), pending: r3(r.pending), open_issues: Number(r.open_issues), payable: Math.round(Number(r.payable) * 100) / 100 })) };
 }
 
 /* ---- Finished Goods of one process: stock comes from the common Finished Goods list, so it always matches Sales ---- */
@@ -270,101 +297,122 @@ async function semiyaFinishedGoods() {
   return fgOf(rows, (id) => ({ received: received.get(id) || 0 }));
 }
 
-/* ==================================================  ASAFOETIDA  ================================================== */
+/* ============================  ASAFOETIDA  ============================
+ * Purchase flow (Indent -> Quotation -> PO -> GRN) brings the ready-filled packs into material stock.
+ * A material linked to a pack size (jw_asa_material) shows its GRN lines in Label Status.
+ * Labelling: material stock OUT (that GRN lot) and, for accepted packs, Finished Goods IN. */
 async function asaLookups() {
-  const [vendors] = await pool.query("SELECT id, vendor_name FROM vendors WHERE status = 'ACTIVE' ORDER BY vendor_name");
-  const [prods] = await pool.query("SELECT id, product_name FROM product_master WHERE is_active = 1 AND product_type = 'BOUGHT_OUT' ORDER BY product_name");
-  const [packs] = prods.length ? await pool.query(
-    'SELECT id, product_id, packing_size_label FROM product_packing_rates WHERE is_active = 1 AND product_id IN (?) ORDER BY weight_grams', [prods.map((p) => p.id)]) : [[]];
-  return { vendors, products: prods.map((p) => ({ id: p.id, product_name: p.product_name, packs: packs.filter((k) => k.product_id === p.id).map((k) => ({ id: k.id, packing_size_label: k.packing_size_label })) })) };
+  const [materials] = await pool.query('SELECT id, material_name, unit FROM materials WHERE is_active = 1 ORDER BY material_name');
+  const [packs] = await pool.query(
+    `SELECT r.id, p.product_name, r.packing_size_label FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id
+      WHERE r.is_active = 1 AND p.is_active = 1 AND p.product_type = 'BOUGHT_OUT' ORDER BY p.product_name, r.weight_grams`);
+  return { materials, packs };
 }
 
-const ASA_SELECT = `
-  SELECT a.id, a.receipt_no, a.receipt_date, a.vendor_id, ven.vendor_name, a.product_id, p.product_name, a.packing_rate_id, r.packing_size_label,
-         a.received_boxes, a.received_qty, COALESCE(l.done, 0) AS completed_qty, COALESCE(l.rej, 0) AS rejected_qty,
-         a.label_name, a.label_details, a.reference_no, a.remarks, u.full_name AS user_name
-    FROM jw_asa_receipt a
-    JOIN vendors ven ON ven.id = a.vendor_id JOIN product_master p ON p.id = a.product_id JOIN product_packing_rates r ON r.id = a.packing_rate_id JOIN users u ON u.id = a.user_id
-    LEFT JOIN (SELECT receipt_id, SUM(completed_qty) AS done, SUM(rejected_qty) AS rej FROM jw_asa_label GROUP BY receipt_id) l ON l.receipt_id = a.id`;
-const asaShape = (x) => {
-  const received = Number(x.received_qty); const done = Number(x.completed_qty); const rej = Number(x.rejected_qty);
-  const pending = Math.max(received - done - rej, 0);
-  return { ...x, received_qty: received, completed_qty: done, rejected_qty: rej, pending_qty: pending,
-    label_status: pending <= 0 ? 'COMPLETED' : (done + rej > 0 ? 'IN_PROGRESS' : 'PENDING') };
-};
-
-async function asaReceiptList() {
-  const [rows] = await pool.query(`${ASA_SELECT} ORDER BY a.id DESC LIMIT 300`);
-  return { items: rows.map(asaShape) };
-}
-
-// Receiving does NOT touch Finished Goods. Only labelled (accepted) packs go there.
-async function asaReceiptCreate(body, userId, ip) {
-  const vendorId = v.toId(body.vendor_id, 'vendor');
-  const productId = v.toId(body.product_id, 'product');
+async function asaLinkSave(body, userId, ip) {
+  const materialId = v.toId(body.material_id, 'material');
   const rateId = v.toId(body.packing_rate_id, 'pack size');
-  const qty = v.intRange(body.received_qty, 'Received quantity', 1, MAX_QTY);
-  if (!qty) throw new AppError('Enter the received quantity');
-  const boxes = v.intRange(body.received_boxes, 'Boxes received', 1, MAX_QTY, 0);
-  if (!boxes) throw new AppError('Enter the number of boxes received');
-  const date = v.date(body.receipt_date, 'Date');
-  const labelName = v.reqStr(body.label_name, 'Company name on the label', 120);
-  const labelDetails = v.optStr(body.label_details, 'Label details', 255);
-  const refNo = v.optStr(body.reference_no, 'Challan / reference no', 60);
-  const remarks = v.optStr(body.remarks, 'Remarks', 255);
-  const ref = refOf(body);
-  return once(async (conn) => {
-    await noDuplicate(conn, 'jw_asa_receipt', ref);
-    const [ven] = await conn.query('SELECT id, vendor_name, status FROM vendors WHERE id = ?', [vendorId]);
-    if (!ven.length) throw new AppError('Vendor not found', 404);
-    if (ven[0].status !== 'ACTIVE') throw new AppError(`Vendor ${ven[0].vendor_name} is ${String(ven[0].status).toLowerCase()}`);
-    const pk = await packOk(conn, rateId, 'BOUGHT_OUT');
-    if (pk.product_id !== productId) throw new AppError('Select a pack size of this product', 409);
-    const [r] = await conn.query(
-      `INSERT INTO jw_asa_receipt (receipt_date, vendor_id, product_id, packing_rate_id, received_boxes, received_qty, label_name, label_details, reference_no, remarks, client_ref, user_id)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, [date, vendorId, productId, rateId, boxes, qty, labelName, labelDetails, refNo, remarks, ref, userId]);
-    const no = `AR-${String(r.insertId).padStart(4, '0')}`;
-    await conn.query('UPDATE jw_asa_receipt SET receipt_no = ? WHERE id = ?', [no, r.insertId]);
-    await audit({ userId, action: 'CREATE', table: 'jw_asa_receipt', recordId: r.insertId, newValues: { receipt_no: no, vendor_id: vendorId, packing_rate_id: rateId, boxes, qty }, ip }, conn);
-    return { id: r.insertId, receipt_no: no, vendor_name: ven[0].vendor_name, received_qty: qty };
+  const perUnit = v.positive(body.packs_per_unit, 'Packs per unit', { max: 1000000 });
+  return withTransaction(async (conn) => {
+    await packOk(conn, rateId, 'BOUGHT_OUT');
+    const [[used]] = await conn.query(
+      'SELECT COUNT(*) AS n FROM jw_asa_label l JOIN grn_details d ON d.id = l.grn_detail_id WHERE d.material_id = ?', [materialId]);
+    const [[old]] = await conn.query('SELECT * FROM jw_asa_material WHERE material_id = ? FOR UPDATE', [materialId]);
+    if (old && Number(used.n) && (old.packing_rate_id !== rateId || Number(old.packs_per_unit) !== perUnit)) {
+      throw new AppError('Labelling is already done for this material, so its link cannot be changed', 409);
+    }
+    await conn.query(
+      `INSERT INTO jw_asa_material (material_id, packing_rate_id, packs_per_unit) VALUES (?,?,?)
+       ON DUPLICATE KEY UPDATE packing_rate_id = VALUES(packing_rate_id), packs_per_unit = VALUES(packs_per_unit)`, [materialId, rateId, perUnit]);
+    await audit({ userId, action: old ? 'UPDATE' : 'CREATE', table: 'jw_asa_material', recordId: materialId, newValues: { packing_rate_id: rateId, packs_per_unit: perUnit }, ip }, conn);
+    return { material_id: materialId };
   });
 }
 
+// One row per GRN line that has reached stock (cancelled GRNs and lines waiting for QC are left out)
+async function asaReceiptList() {
+  const [rows] = await pool.query(
+    `SELECT d.id, g.grn_no AS receipt_no, g.grn_date AS receipt_date, po.po_number, vn.vendor_name, p.product_name, r.packing_size_label,
+            d.accepted_qty, m.packs_per_unit, s.remaining_qty, l.done, l.rej, l.used, l.label_name
+       FROM grn_details d
+       JOIN grn_master g ON g.id = d.grn_id AND g.status = 'POSTED'
+       JOIN jw_asa_material m ON m.material_id = d.material_id
+       JOIN product_packing_rates r ON r.id = m.packing_rate_id JOIN product_master p ON p.id = r.product_id
+       JOIN purchase_order_master po ON po.id = g.po_id JOIN vendors vn ON vn.id = g.vendor_id
+       LEFT JOIN stock_lots s ON s.grn_detail_id = d.id
+       LEFT JOIN (SELECT grn_detail_id, SUM(completed_qty) AS done, SUM(rejected_qty) AS rej, SUM(material_qty) AS used, MAX(label_name) AS label_name
+                    FROM jw_asa_label WHERE grn_detail_id IS NOT NULL GROUP BY grn_detail_id) l ON l.grn_detail_id = d.id
+      WHERE d.stock_txn_id IS NOT NULL
+      ORDER BY d.id DESC LIMIT 300`);
+  return { items: rows.map((x) => {
+    const per = Number(x.packs_per_unit);
+    const received = Math.floor(Number(x.accepted_qty) * per + 0.001);
+    const done = Number(x.done || 0); const rej = Number(x.rej || 0);
+    let pending = Math.max(received - done - rej, 0);
+    // stock of this GRN may have been issued or adjusted elsewhere
+    if (x.remaining_qty != null) pending = Math.min(pending, Math.floor(Number(x.remaining_qty) * per + 0.001));
+    return { ...x, received_qty: received, completed_qty: done, rejected_qty: rej, pending_qty: pending,
+      label_status: pending <= 0 ? 'COMPLETED' : (done + rej > 0 ? 'IN_PROGRESS' : 'PENDING') };
+  }) };
+}
+
 async function asaLabelCreate(idRaw, body, userId, ip) {
-  const receiptId = v.toId(idRaw, 'receipt');
+  const lineId = v.toId(idRaw, 'GRN item');
   const date = v.date(body.entry_date, 'Date');
   const done = v.intRange(body.completed_qty, 'Labelled quantity', 0, MAX_QTY, 0);
   const rej = v.intRange(body.rejected_qty, 'Rejected quantity', 0, MAX_QTY, 0);
+  const labelName = v.optStr(body.label_name, 'Company name on the label', 120);
   const remarks = v.optStr(body.remarks, 'Remarks', 255);
   const ref = refOf(body);
   if (done + rej <= 0) throw new AppError('Enter the labelled or rejected quantity');
+  if (done > 0 && !labelName) throw new AppError('Enter the company name on the label');
   return once(async (conn) => {
     await noDuplicate(conn, 'jw_asa_label', ref);
-    const [rc] = await conn.query('SELECT * FROM jw_asa_receipt WHERE id = ? FOR UPDATE', [receiptId]);   // the lock serialises two entries on the same receipt
-    if (!rc.length) throw new AppError('Receipt not found', 404);
-    const a = rc[0];
-    const [[sum]] = await conn.query('SELECT COALESCE(SUM(completed_qty),0) AS d, COALESCE(SUM(rejected_qty),0) AS r FROM jw_asa_label WHERE receipt_id = ?', [receiptId]);
-    const pending = Number(a.received_qty) - Number(sum.d) - Number(sum.r);
-    if (done + rej > pending) throw new AppError(`Only ${pending} packs are waiting for a label. Labelled + rejected cannot be more`, 409);
+    const [[a]] = await conn.query(
+      `SELECT d.material_id, d.accepted_qty, d.stock_txn_id, g.grn_no, g.status, m.packing_rate_id, m.packs_per_unit
+         FROM grn_details d JOIN grn_master g ON g.id = d.grn_id JOIN jw_asa_material m ON m.material_id = d.material_id
+        WHERE d.id = ? FOR UPDATE`, [lineId]);
+    if (!a || a.status !== 'POSTED' || !a.stock_txn_id) throw new AppError('This GRN item is not in stock', 409);
+    const per = Number(a.packs_per_unit);
+    const [[sum]] = await conn.query(
+      'SELECT COALESCE(SUM(completed_qty + rejected_qty),0) AS packs, COALESCE(SUM(material_qty),0) AS used FROM jw_asa_label WHERE grn_detail_id = ?', [lineId]);
+    const total = Number(sum.packs) + done + rej;
+    const pending = Math.floor(Number(a.accepted_qty) * per + 0.001) - Number(sum.packs);
+    if (done + rej > pending) throw new AppError(`Only ${pending} packs are waiting for a label`, 409);
+    // cumulative rounding, so many small entries add up to exactly the GRN quantity
+    const matQty = r3(r3(total / per) - Number(sum.used));
+    const [[lot]] = await conn.query('SELECT remaining_qty FROM stock_lots WHERE grn_detail_id = ? FOR UPDATE', [lineId]);
+    if (lot && Number(lot.remaining_qty) + 0.0005 < matQty) throw new AppError(`Stock of ${a.grn_no} was already used elsewhere`, 409);
+    if (matQty > 0) {
+      await stock.postTxn(conn, { material_id: a.material_id, direction: 'OUT', txn_type: 'ADJUSTMENT_OUT', qty: matQty, txn_date: date,
+        purpose: `Asafoetida labelling (${a.grn_no})`, grn_no: a.grn_no, grn_detail_id: lineId, entered_by: userId, remarks });
+    }
     let fgId = null;
-    if (done > 0) fgId = await postFinishedGoods(conn, { rateId: a.packing_rate_id, qty: done, date, reference: a.receipt_no, userId, remarks: `Asafoetida labelled${remarks ? `: ${remarks}` : ''}`, unitCost: null });
-    const [r] = await conn.query('INSERT INTO jw_asa_label (receipt_id, entry_date, completed_qty, rejected_qty, remarks, fg_stock_id, client_ref, user_id) VALUES (?,?,?,?,?,?,?,?)',
-      [receiptId, date, done, rej, remarks, fgId, ref, userId]);
-    await audit({ userId, action: 'CREATE', table: 'jw_asa_label', recordId: r.insertId, newValues: { receipt_no: a.receipt_no, completed: done, rejected: rej }, ip }, conn);
-    return { id: r.insertId, receipt_no: a.receipt_no, completed_qty: done, rejected_qty: rej, pending_qty: pending - done - rej };
+    if (done > 0) fgId = await postFinishedGoods(conn, { rateId: a.packing_rate_id, qty: done, date, reference: a.grn_no, userId, remarks: 'Asafoetida labelled', unitCost: null });
+    const [r] = await conn.query(
+      `INSERT INTO jw_asa_label (grn_detail_id, entry_date, completed_qty, rejected_qty, material_qty, label_name, remarks, fg_stock_id, client_ref, user_id)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`, [lineId, date, done, rej, matQty, labelName, remarks, fgId, ref, userId]);
+    await audit({ userId, action: 'CREATE', table: 'jw_asa_label', recordId: r.insertId, newValues: { grn_no: a.grn_no, completed: done, rejected: rej, material_qty: matQty }, ip }, conn);
+    return { id: r.insertId, completed_qty: done, rejected_qty: rej };
   });
 }
 
 async function asaFinishedGoods() {
-  const [rows] = await pool.query(
-    `SELECT a.packing_rate_id, SUM(a.received_qty) AS recv, COALESCE(SUM(l.done), 0) AS done, COALESCE(SUM(l.rej), 0) AS rej
-       FROM jw_asa_receipt a LEFT JOIN (SELECT receipt_id, SUM(completed_qty) AS done, SUM(rejected_qty) AS rej FROM jw_asa_label GROUP BY receipt_id) l ON l.receipt_id = a.id
-      GROUP BY a.packing_rate_id`);
-  const by = new Map(rows.map((r) => [r.packing_rate_id, { received: Number(r.done), rejected: Number(r.rej), pending_label: Math.max(Number(r.recv) - Number(r.done) - Number(r.rej), 0) }]));
-  return fgOf(rows, (id) => by.get(id));
+  const [rows] = await pool.query('SELECT packing_rate_id FROM jw_asa_material UNION SELECT packing_rate_id FROM jw_asa_receipt');
+  const [labels] = await pool.query(
+    `SELECT COALESCE(m.packing_rate_id, a.packing_rate_id) AS rate_id, SUM(l.completed_qty) AS done, SUM(l.rejected_qty) AS rej
+       FROM jw_asa_label l LEFT JOIN grn_details d ON d.id = l.grn_detail_id LEFT JOIN jw_asa_material m ON m.material_id = d.material_id
+       LEFT JOIN jw_asa_receipt a ON a.id = l.receipt_id GROUP BY rate_id`);
+  const pending = new Map();
+  const { items } = await asaReceiptList();
+  const [links] = await pool.query('SELECT d.id, m.packing_rate_id FROM grn_details d JOIN jw_asa_material m ON m.material_id = d.material_id');
+  const rateOf = new Map(links.map((x) => [x.id, x.packing_rate_id]));
+  items.forEach((x) => pending.set(rateOf.get(x.id), (pending.get(rateOf.get(x.id)) || 0) + x.pending_qty));
+  const by = new Map(labels.map((x) => [x.rate_id, x]));
+  return fgOf(rows, (id) => ({ received: Number((by.get(id) || {}).done || 0), rejected: Number((by.get(id) || {}).rej || 0), pending_label: pending.get(id) || 0 }));
 }
 
 module.exports = {
   semiyaLookups, coverList, coverInward, issueList, issueCreate, receiptList, receiptCreate, balances, semiyaFinishedGoods,
-  asaLookups, asaReceiptList, asaReceiptCreate, asaLabelCreate, asaFinishedGoods,
+  asaLookups, asaLinkSave, asaReceiptList, asaLabelCreate, asaFinishedGoods,
 };

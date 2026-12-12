@@ -5,7 +5,7 @@ import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../AuthContext';
 import { useUi } from '../ui';
-import { MENU, GROUPS, whereIs } from '../menu';
+import { MENU, GROUPS, HIDDEN_FROM_MENU, whereIs } from '../menu';
 import { ICON } from '../icons';
 import { COLORS, FONT } from '../theme';
 
@@ -29,13 +29,13 @@ export default function MobileTabBar({ navRef, current }) {
     return () => { show.remove(); hide.remove(); };
   }, []);
 
-  const ready = useMemo(() => MENU.filter((m) => m.screen && can(m.module, 'view')), [user]); // eslint-disable-line react-hooks/exhaustive-deps
+  const ready = useMemo(() => MENU.filter((m) => m.screen && !HIDDEN_FROM_MENU.includes(m.module) && can(m.module, 'view')), [user]); // eslint-disable-line react-hooks/exhaustive-deps
   const shortcuts = useMemo(() => {
     const picks = PREFERRED.map((k) => ready.find((m) => m.module === k)).filter(Boolean);
     ready.forEach((m) => { if (!picks.includes(m)) picks.push(m); });
     return picks.slice(0, 3);
   }, [ready]);
-  const groups = useMemo(() => GROUPS.map((g) => ({ ...g, items: g.modules.map((m) => MENU.find((x) => x.module === m)).filter((m) => m && can(m.module, 'view')) }))
+  const groups = useMemo(() => GROUPS.map((g) => ({ ...g, items: g.modules.map((m) => MENU.find((x) => x.module === m)).filter((m) => m && !HIDDEN_FROM_MENU.includes(m.module) && can(m.module, 'view')) }))
     .filter((g) => g.items.length), [user]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const activeModule = whereIs(current).item?.module;

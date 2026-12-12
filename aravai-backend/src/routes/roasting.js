@@ -6,6 +6,7 @@ router.use(authenticate);
 // material cards (Start / Stop) - used by the Roasting screen (ProcessBoard)
 router.get('/queue', authorize('roasting', 'view'), c.queue);
 router.get('/history', authorize('roasting', 'view'), c.history);
+router.get('/session/:id', authorize('roasting', 'view'), c.detail);
 router.post('/start', authorize('roasting', 'create'), c.start);
 router.post('/stop', authorize('roasting', 'create'), c.stop);
 router.post('/stop-group', authorize('roasting', 'create'), c.stopGroup);

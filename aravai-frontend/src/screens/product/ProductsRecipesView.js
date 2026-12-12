@@ -476,7 +476,7 @@ export default function ProductsRecipesView({ mode = 'product' }) {
 
       {/* ---------- New Job Work / Bought-out product popup ---------- */}
       <ModalShell visible={jwModal && mode === 'product'} onDismiss={closeJw} busy={jwBusy} icon="package-variant-closed" maxWidth={480}
-        title="Add Job Work / Bought-out Product" subtitle="No recipe or batching. Goods come in through Packing & Job Work > Receive Goods"
+        title="Add Job Work / Bought-out Product" subtitle="No recipe or batching. Goods come in through Semiya Process > Receive Goods"
         footer={(
           <View style={{ flexDirection: 'row', alignItems: 'center' }}>
             <View style={{ flex: 1 }} />

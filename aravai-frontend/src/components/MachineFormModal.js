@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, ScrollView, Pressable, Animated, TextInput, StyleSheet, useWindowDimensions } from 'react-native';
+import { View, ScrollView, Pressable, Animated, TextInput, StyleSheet, useWindowDimensions, Platform } from 'react-native';
 import { Text, Button, ActivityIndicator } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import api, { errMsg } from '../api';
@@ -191,6 +191,38 @@ const ds = StyleSheet.create({
   addBtns: { flexDirection: 'row', justifyContent: 'flex-end', marginTop: 8 },
 });
 
+// value / onChangeText / min / max are all 'YYYY-MM-DD' strings.
+// Web: browser calendar picker. Phone app: typed input (same as before).
+function DateField({ label, value, onChangeText, error, min, max }) {
+  if (Platform.OS !== 'web') {
+    return <FormField label={`${label} (YYYY-MM-DD)`} value={value} onChangeText={onChangeText} error={error} maxLength={10} />;
+  }
+
+  // same height and look as the other fields; the label sits on the top border so the rows line up
+  return (
+    <View style={{ marginBottom: 12 }}>
+      <View style={{ height: 50, borderRadius: 12, borderWidth: 1, borderColor: error ? COLORS.danger : COLORS.border, backgroundColor: COLORS.surface, justifyContent: 'center' }}>
+        <Text style={{ position: 'absolute', top: -8, left: 11, paddingHorizontal: 4, fontSize: 12, lineHeight: 15, color: error ? COLORS.danger : COLORS.grey, backgroundColor: COLORS.surface }}>{label}</Text>
+        {React.createElement('input', {
+          type: 'date',
+          value: value || '',
+          min: min || undefined,
+          max: max || undefined,
+          'aria-label': label,
+          onChange: (e) => onChangeText(e.target.value),
+          onClick: (e) => { try { e.target.showPicker(); } catch (x) { /* older browser */ } },
+          style: {
+            width: '100%', height: '100%', boxSizing: 'border-box', padding: '0 14px', border: 'none', borderRadius: 12,
+            background: 'transparent', color: value ? COLORS.text : COLORS.grey, fontSize: 15,
+            fontFamily: 'Inter, system-ui, -apple-system, "Segoe UI", sans-serif', cursor: 'pointer',
+          },
+        })}
+      </View>
+      {!!error && <Text style={{ color: COLORS.danger, fontSize: 12, fontWeight: '600', marginTop: 4 }}>{error}</Text>}
+    </View>
+  );
+}
+
 // ===== the edit / add modal =====
 
 // LEGACY: the real list now comes from the server (useMachineTypes). Kept so older imports keep compiling.
@@ -200,6 +232,28 @@ export const MACHINE_TYPES = [
 ];
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+// ===== date rules (all values are 'YYYY-MM-DD', so plain string compare works) =====
+const pad = (n) => String(n).padStart(2, '0');
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const isDate = (v) => DATE_RE.test(v) && !isNaN(Date.parse(v)) && new Date(v).toISOString().slice(0, 10) === v;
+const nextDay = (v) => { const [y, m, d] = v.split('-').map(Number); return ymd(new Date(y, m - 1, d + 1)); };
+
+export const dateErrors = (f, today = ymd(new Date())) => {
+  const e = {};
+  ['installation_date', 'last_maintenance_date', 'next_maintenance_date', 'calibration_due_date']
+    .forEach((k) => { if (f[k] && !isDate(f[k])) e[k] = 'Enter a valid date (YYYY-MM-DD)'; });
+  const ok = (k) => (f[k] && !e[k] ? f[k] : '');
+  const inst = ok('installation_date');
+  const last = ok('last_maintenance_date');
+  const next = ok('next_maintenance_date');
+  if (inst && inst > today) e.installation_date = 'Installed date cannot be in the future';
+  if (last && last > today) e.last_maintenance_date = 'Last maintenance cannot be in the future';
+  else if (last && inst && last < inst) e.last_maintenance_date = 'Cannot be before the installed date';
+  if (next && last && next <= last) e.next_maintenance_date = 'Must be after the last maintenance date';
+  else if (next && inst && next < inst) e.next_maintenance_date = 'Cannot be before the installed date';
+  return e;
+};
+
 const UNITS = ['KG/HR', 'T/HR', 'L/HR', 'PCS/HR'];
 const ORDER = ['machine_name', 'machine_type', 'status', 'manufacturer', 'operator_id', 'capacity', 'capacity_unit', 'model_no', 'serial_no','print_codes', 'print_code',
   'location', 'calibration_due_date', 'installation_date', 'last_maintenance_date', 'maintenance_interval_days', 'next_maintenance_date'];
@@ -226,7 +280,7 @@ const toForm = (m) => ({
 });
 
 // Wraps one field. When `active`, it gets a soft pulse + a clear border so the user sees what they clicked.
-function Box({ name, active, register, grow, children }) {
+function Box({ name, active, register, grow, size = 1, children }) {
   const ref = useRef(null);
   const pulse = useRef(new Animated.Value(0)).current;
   useEffect(() => { register(name, ref); }, [name, register]);
@@ -241,7 +295,7 @@ function Box({ name, active, register, grow, children }) {
   const bg = pulse.interpolate({ inputRange: [0, 1], outputRange: [`${COLORS.primary}00`, `${COLORS.primary}26`] });
   return (
     <Animated.View ref={ref} collapsable={false}
-      style={[b.box, grow && { flex: 1 }, { backgroundColor: bg, borderColor: active ? COLORS.primary : 'transparent' }]}>
+      style={[b.box, grow && { flex: size, minWidth: 0 }, { backgroundColor: bg, borderColor: active ? COLORS.primary : 'transparent' }]}>
       {children}
     </Animated.View>
   );
@@ -253,8 +307,14 @@ const Row = ({ wide, children }) => (
   </View>
 );
 
-const Section = ({ icon, title }) => (
-  <View style={b.section}><MCI name={icon} size={16} color={COLORS.grey} /><Text style={b.sectionText}>{title}</Text></View>
+const Card = ({ icon, title, children }) => (
+  <View style={b.card}>
+    <View style={b.cardHead}>
+      <View style={b.cardIcon}><MCI name={icon} size={16} color={COLORS.primary} /></View>
+      <Text style={b.cardTitle}>{title}</Text>
+    </View>
+    <View style={b.cardBody}>{children}</View>
+  </View>
 );
 
 function StatusPicker({ value, onChange }) {
@@ -353,7 +413,7 @@ sizeList.forEach((sz) => {
     if (!f.machine_type) e.machine_type = 'Select the type';
     if (f.capacity && !(Number(f.capacity) >= 0)) e.capacity = 'Enter a valid number';
     if (f.maintenance_interval_days && !(Number(f.maintenance_interval_days) >= 1 && Number(f.maintenance_interval_days) <= 3650)) e.maintenance_interval_days = 'Use 1 to 3650 days';
-    ['installation_date', 'last_maintenance_date', 'next_maintenance_date', 'calibration_due_date'].forEach((k) => { if (f[k] && !DATE_RE.test(f[k])) e[k] = 'Use YYYY-MM-DD'; });
+    Object.assign(e, dateErrors(f));
 
     if (f.machine_type === 'PACKING') {
       sizeList.forEach((sz) => {
@@ -385,18 +445,22 @@ sizeList.forEach((sz) => {
       onSaved && onSaved(r.data.data, !!machine);
     } catch (x) { setErr(errMsg(x)); setSaving(false); }
   };
+  const today = ymd(new Date());
+  const dErr = dateErrors(f, today); // live: shows as soon as a wrong date is picked
+  const inst = isDate(f.installation_date) ? f.installation_date : '';
+  const last = isDate(f.last_maintenance_date) ? f.last_maintenance_date : '';
   const Bx = (name, node) => <Box name={name} active={active === name} register={register}>{node}</Box>;
   const showCalibration = f.machine_type === 'WEIGHING' || !!f.calibration_due_date || focusField === 'calibration_due_date';
 
   return (
-    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="cog" maxWidth={680}
+    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="cog" maxWidth={720}
       title={machine ? `Edit ${machine.machine_code}` : 'Add Machine'}
       subtitle={focusField && FIELD_LABELS[focusField] ? `Editing: ${FIELD_LABELS[focusField]}` : 'Machine master'}
       footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} label={machine ? 'Update Machine' : 'Save Machine'} />}>
       <ScrollView ref={scrollRef} nestedScrollEnabled keyboardShouldPersistTaps="handled"
-        style={{ maxHeight: Math.max(Math.min(height * 0.62, 620), 260) }}>
+        style={{ maxHeight: Math.max(Math.min(height * 0.66, 680), 260) }}>
         <View ref={contentRef} collapsable={false}>
-          <Section icon="information-outline" title="BASIC DETAILS" />
+          <Card icon="information-outline" title="Basic details">
           {Bx('machine_name', <FormField label="Machine name *" value={f.machine_name} onChangeText={set('machine_name')} error={errors.machine_name} maxLength={100} />)}
           {Bx('machine_type', (
             <DynamicSelect label="Machine type *" value={f.machine_type} options={types.options} onChange={set('machine_type')} error={errors.machine_type}
@@ -413,7 +477,9 @@ sizeList.forEach((sz) => {
             </Box>
           </Row>
 
-          <Section icon="gauge" title="SPECIFICATIONS" />
+          </Card>
+
+          <Card icon="gauge" title="Specifications">
           <Row wide={wide}>
             <Box name="capacity" active={active === 'capacity'} register={register}>
               <FormField label="Capacity" numeric value={f.capacity} onChangeText={set('capacity')} error={errors.capacity} />
@@ -437,9 +503,21 @@ sizeList.forEach((sz) => {
               <FormField label="Serial no." value={f.serial_no} onChangeText={set('serial_no')} maxLength={50} />
             </Box>
           </Row>
+          <Row wide={wide}>
+            <Box name="location" active={active === 'location'} register={register}>
+              <FormField label="Location / Section" value={f.location} onChangeText={set('location')} maxLength={100} />
+            </Box>
+            {showCalibration ? (
+              <Box name="calibration_due_date" active={active === 'calibration_due_date'} register={register}>
+                <DateField label="Calibration due" value={f.calibration_due_date} onChangeText={set('calibration_due_date')} error={errors.calibration_due_date || dErr.calibration_due_date} />
+              </Box>
+            ) : null}
+          </Row>
+
+          </Card>
+
         {(f.machine_type === 'PACKING' || focusField === 'print_code') && (
-  <View>
-    <Section icon="printer-outline" title="PRINT CODE BY PACK SIZE" />
+  <Card icon="printer-outline" title="Print code by pack size">
     <Text style={b.hint}>Printed in the packing code. Each pack size has its own code, e.g. 50 g = X1, 100 g = X2.</Text>
     {Bx('print_codes', (
       sizeList.length === 0 ? <Text style={b.hint}>No pack sizes yet. Add pack sizes in Product & MRP.</Text> : (
@@ -463,38 +541,29 @@ sizeList.forEach((sz) => {
   onChangeText={(t) => set('print_code')(t.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
   hint="Use only if one code is printed for every pack size. Leave the pack size boxes empty then" />
       ))}
-  </View>
+  </Card>
 )}
-          <Row wide={wide}>
-            <Box name="location" active={active === 'location'} register={register}>
-              <FormField label="Location / Section" value={f.location} onChangeText={set('location')} maxLength={100} />
-            </Box>
-            {showCalibration ? (
-              <Box name="calibration_due_date" active={active === 'calibration_due_date'} register={register}>
-                <FormField label="Calibration due (YYYY-MM-DD)" value={f.calibration_due_date} onChangeText={set('calibration_due_date')} error={errors.calibration_due_date} maxLength={10} />
-              </Box>
-            ) : null}
-          </Row>
 
-          <Section icon="wrench-clock" title="MAINTENANCE" />
+          <Card icon="wrench-clock" title="Maintenance">
           <Row wide={wide}>
             <Box name="installation_date" active={active === 'installation_date'} register={register}>
-              <FormField label="Installed on (YYYY-MM-DD)" value={f.installation_date} onChangeText={set('installation_date')} error={errors.installation_date} maxLength={10} />
+              <DateField label="Installed on" value={f.installation_date} onChangeText={set('installation_date')} error={errors.installation_date || dErr.installation_date} max={today} />
             </Box>
             <Box name="last_maintenance_date" active={active === 'last_maintenance_date'} register={register}>
-              <FormField label="Last maintenance (YYYY-MM-DD)" value={f.last_maintenance_date} onChangeText={set('last_maintenance_date')} error={errors.last_maintenance_date} maxLength={10} />
+              <DateField label="Last maintenance" value={f.last_maintenance_date} onChangeText={set('last_maintenance_date')} error={errors.last_maintenance_date || dErr.last_maintenance_date} min={inst} max={today} />
             </Box>
           </Row>
           <Row wide={wide}>
-            <Box name="maintenance_interval_days" active={active === 'maintenance_interval_days'} register={register}>
-              <FormField label="Maintenance interval (days)" digits value={f.maintenance_interval_days} onChangeText={set('maintenance_interval_days')} error={errors.maintenance_interval_days} maxLength={4} />
+            <Box name="maintenance_interval_days" size={0.6} active={active === 'maintenance_interval_days'} register={register}>
+              <FormField label="Interval (days)" digits value={f.maintenance_interval_days} onChangeText={set('maintenance_interval_days')} error={errors.maintenance_interval_days} maxLength={4} />
             </Box>
-            <Box name="next_maintenance_date" active={active === 'next_maintenance_date'} register={register}>
-              <FormField label="Next maintenance (YYYY-MM-DD)" value={f.next_maintenance_date} onChangeText={set('next_maintenance_date')} error={errors.next_maintenance_date} maxLength={10} />
+            <Box name="next_maintenance_date" size={1.4} active={active === 'next_maintenance_date'} register={register}>
+              <DateField label="Next maintenance" value={f.next_maintenance_date} onChangeText={set('next_maintenance_date')} error={errors.next_maintenance_date || dErr.next_maintenance_date} min={last ? nextDay(last) : inst} />
             </Box>
           </Row>
           <Text style={b.hint}>Leave Next maintenance blank to set it automatically (Last maintenance + interval).</Text>
           {Bx('remarks', <FormField label="Remarks" value={f.remarks} onChangeText={set('remarks')} maxLength={255} multiline />)}
+          </Card>
           <ErrorBox text={err} />
         </View>
       </ScrollView>
@@ -504,8 +573,11 @@ sizeList.forEach((sz) => {
 
 const b = StyleSheet.create({
   box: { borderWidth: 2, borderRadius: 14, padding: 6, marginBottom: 2 },
-  section: { flexDirection: 'row', alignItems: 'center', marginTop: 6, marginBottom: 8, paddingHorizontal: 6 },
-  sectionText: { marginLeft: 6, fontSize: 12, fontWeight: '900', letterSpacing: 0.8, color: COLORS.grey },
+  card: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 16, backgroundColor: COLORS.surface, marginBottom: 14, marginRight: 6 },
+  cardHead: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: COLORS.border, backgroundColor: COLORS.bg, borderTopLeftRadius: 15, borderTopRightRadius: 15 },
+  cardIcon: { width: 28, height: 28, borderRadius: 8, backgroundColor: COLORS.primarySoft, alignItems: 'center', justifyContent: 'center', marginRight: 10 },
+  cardTitle: { fontSize: 14, fontWeight: '800', color: COLORS.text },
+  cardBody: { paddingHorizontal: 6, paddingTop: 10, paddingBottom: 4 },
   label: { fontSize: 13, fontWeight: '700', color: COLORS.grey, marginBottom: 6 },
   chips: { flexDirection: 'row', flexWrap: 'wrap' },
   chip: { flexDirection: 'row', alignItems: 'center', borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, marginRight: 8, marginBottom: 8 },

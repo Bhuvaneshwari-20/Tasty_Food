@@ -15,6 +15,12 @@ module.exports = async function ensureJobWork(pool) {
       created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
       KEY idx_jws_material (material_id)
     )`);
+  // Seal entry with many covers and many grams: one jw_seal row per cover + gram, rows of one entry share entry_no
+  const [sealCols] = await pool.query(
+    "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'jw_seal'");
+  const hasCol = (c) => sealCols.some((x) => x.COLUMN_NAME === c);
+  if (!hasCol('weight_grams')) await pool.query('ALTER TABLE jw_seal ADD COLUMN weight_grams DECIMAL(10,2) NULL AFTER material_id');
+  if (!hasCol('entry_no')) await pool.query('ALTER TABLE jw_seal ADD COLUMN entry_no VARCHAR(30) NULL AFTER id, ADD KEY idx_jws_entry (entry_no)');
   await pool.query(`
     CREATE TABLE IF NOT EXISTS jw_issue (
       id              INT AUTO_INCREMENT PRIMARY KEY,
@@ -32,6 +38,21 @@ module.exports = async function ensureJobWork(pool) {
       KEY idx_jwi_vendor (vendor_id, status),
       KEY idx_jwi_material (material_id)
     )`);
+  // Send to Vendor as a delivery challan: many lines (cover + gram) under one challan_no, with dispatch details
+  const [issueCols] = await pool.query(
+    "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'jw_issue'");
+  const issueAdd = [
+    ['challan_no', 'VARCHAR(30) NULL AFTER issue_no'],
+    ['weight_grams', 'DECIMAL(10,2) NULL AFTER material_id'],
+    ['vendor_mobile', 'VARCHAR(15) NULL'],
+    ['transport_mode', 'VARCHAR(20) NULL'],
+    ['vehicle_no', 'VARCHAR(20) NULL'],
+    ['driver_name', 'VARCHAR(80) NULL'],
+    ['driver_mobile', 'VARCHAR(15) NULL'],
+  ];
+  for (const [col, def] of issueAdd) {
+    if (!issueCols.some((x) => x.COLUMN_NAME === col)) await pool.query(`ALTER TABLE jw_issue ADD COLUMN ${col} ${def}`);
+  }
   await pool.query(`
     CREATE TABLE IF NOT EXISTS jw_receipt (
       id              INT AUTO_INCREMENT PRIMARY KEY,
@@ -48,5 +69,27 @@ module.exports = async function ensureJobWork(pool) {
       user_id         INT          NOT NULL,
       created_at      TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
       KEY idx_jwr_issue (issue_id)
+    )`);
+  // Receive Goods: packets found damaged on checking (not added to Finished Goods) + job work amount of the good packets
+  const [recCols] = await pool.query(
+    "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'jw_receipt'");
+  if (!recCols.some((x) => x.COLUMN_NAME === 'damaged_packets')) await pool.query('ALTER TABLE jw_receipt ADD COLUMN damaged_packets INT NOT NULL DEFAULT 0 AFTER goods_qty');
+  if (!recCols.some((x) => x.COLUMN_NAME === 'amount')) await pool.query('ALTER TABLE jw_receipt ADD COLUMN amount DECIMAL(14,2) NULL AFTER unit_cost');
+  // Job work payments to the vendor, against a challan (DC-xxxx) or an old single job work no (JW-xxxx)
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS jw_payment (
+      id           INT AUTO_INCREMENT PRIMARY KEY,
+      payment_no   VARCHAR(30)   NULL,
+      job_ref      VARCHAR(30)   NOT NULL,
+      vendor_id    INT UNSIGNED  NOT NULL,
+      payment_date DATE          NOT NULL,
+      amount       DECIMAL(14,2) NOT NULL,
+      pay_mode     VARCHAR(20)   NOT NULL DEFAULT 'CASH',
+      reference_no VARCHAR(60)   NULL,
+      remarks      VARCHAR(255)  NULL,
+      user_id      INT           NOT NULL,
+      created_at   TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY idx_jwp_ref (job_ref),
+      KEY idx_jwp_vendor (vendor_id)
     )`);
 };

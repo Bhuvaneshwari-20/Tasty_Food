@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { View, Pressable } from 'react-native';
 import { Text } from 'react-native-paper';
-import api from '../../api';
+import api, { errMsg } from '../../api';
 import PageToolbar from '../../components/PageToolbar';
 import ModalShell from '../../components/ModalShell';
 import FormField from '../../components/FormField';
@@ -16,11 +16,9 @@ import { todayStr, DATE_RE } from '../../productionUtils';
 import { JW_API, day, n0, r3, newRef, labelStatusOf, useJwList, useJwLookups, useSaver, useSearch } from '../../jobwork';
 import { COLORS, fmt } from '../../theme';
 
-/* ASAFOETIDA (the vendor gives READY-FILLED packs; we only put our company name sticker on them)
- *   Receive Ready-filled | Label Status | Asafoetida Finished Goods
- * No empty covers and no vendor filling here. Every call goes to /job-work/asafoetida/... so it never mixes with Semiya. */
+/* ASAFOETIDA: Indent -> Quotation -> PO -> GRN (Purchase screens) -> Label Status -> Finished Goods */
 const API = JW_API.asafoetida;
-const EMPTY_LK = { vendors: [], products: [] };
+const EMPTY_LK = { materials: [], packs: [] };
 const hint = { color: COLORS.grey, fontSize: 12.5, marginBottom: 6 };
 const warnHint = { color: COLORS.warn, fontSize: 12.5, fontWeight: '600', marginBottom: 6 };
 
@@ -38,7 +36,6 @@ const kpis = (t) => [
   ['close-circle-outline', COLORS.danger, fmt(t.rejected), 'Rejected'],
 ];
 const qtyCols = [
-  { key: 'received_boxes', title: 'Boxes', flex: 0.6, align: 'right', sort: (r) => n0(r.received_boxes), render: (r) => (r.received_boxes ? fmt(r.received_boxes) : '-') },
   { key: 'received_qty', title: 'Received (nos)', flex: 0.9, align: 'right', strong: true, sort: (r) => n0(r.received_qty), render: (r) => fmt(r.received_qty) },
   { key: 'pending_qty', title: 'Pending label', flex: 0.9, align: 'right', sort: (r) => n0(r.pending_qty), color: (r) => (n0(r.pending_qty) > 0 ? COLORS.warn : COLORS.textSoft), render: (r) => fmt(r.pending_qty) },
   { key: 'completed_qty', title: 'Completed', flex: 0.8, align: 'right', sort: (r) => n0(r.completed_qty), color: (r) => (n0(r.completed_qty) > 0 ? COLORS.ok : COLORS.textSoft), render: (r) => fmt(r.completed_qty) },
@@ -49,98 +46,36 @@ const rowMeta = (r) => [
   r.label_name ? { icon: 'sticker-text-outline', text: r.label_name } : null,
 ];
 
-/* ---------------- 1. Receive ready-filled products ---------------- */
-function ReceiveModal({ visible, onDismiss, onSaved }) {
-  const blank = () => ({ vendor_id: null, product_id: null, packing_rate_id: null, received_boxes: '', received_qty: '', receipt_date: todayStr(), reference_no: '', label_name: '', label_details: '', remarks: '' });
-  const [f, setF] = useState(blank());
-  const [errs, setErrs] = useState({});
-  const ref = useRef('');
+/* ---------------- Link a purchased material to the pack it becomes ---------------- */
+function LinkModal({ visible, onDismiss, onSaved }) {
+  const blank = { material_id: null, packing_rate_id: null, packs_per_unit: '1' };
+  const [f, setF] = useState(blank);
   const { saving, err, setErr, run } = useSaver();
   const { lk, err: lkErr } = useJwLookups(API, visible, EMPTY_LK);
-  const set = (k) => (x) => { setF((p) => ({ ...p, [k]: x })); setErrs((p) => (p[k] ? { ...p, [k]: undefined } : p)); };
-  useEffect(() => { if (visible) { setF(blank()); setErrs({}); setErr(''); ref.current = newRef('arec'); } }, [visible]); // eslint-disable-line
-  const product = lk.products.find((p) => p.id === f.product_id);
-  const packs = ((product && product.packs) || []).map((k) => ({ value: k.id, label: k.packing_size_label }));
-  const packLabel = ((packs.find((k) => k.value === f.packing_rate_id)) || {}).label || '';
-  const pickProduct = (id) => {
-    const p = lk.products.find((x) => x.id === id);
-    const one = p && p.packs && p.packs.length === 1 ? p.packs[0].id : null;
-    setF((x) => ({ ...x, product_id: id, packing_rate_id: one }));
-    setErrs((x) => ({ ...x, product_id: undefined, packing_rate_id: undefined }));
-  };
+  const set = (k) => (x) => setF((p) => ({ ...p, [k]: x }));
+  useEffect(() => { if (visible) { setF(blank); setErr(''); } }, [visible]); // eslint-disable-line
+  const mat = (lk.materials || []).find((m) => m.id === f.material_id);
   const save = () => {
-    const e = {};
-    if (!f.vendor_id) e.vendor_id = 'Select the vendor';
-    if (!f.product_id) e.product_id = 'Select the product';
-    else if (!f.packing_rate_id) e.packing_rate_id = 'Select the pack size';
-    if (!(n0(f.received_boxes) > 0)) e.received_boxes = 'Enter the number of boxes';
-    if (!(n0(f.received_qty) > 0)) e.received_qty = 'Enter the number of packs (nos)';
-    if (!DATE_RE.test(f.receipt_date)) e.receipt_date = 'Use YYYY-MM-DD';
-    if (!f.label_name.trim()) e.label_name = 'Enter the company name on the sticker / label';
-    setErrs(e);
-    if (Object.keys(e).length) return;
-    run(async () => {
-      const r = await api.post(`${API}/receipts`, { ...f, label_name: f.label_name.trim(), label_details: f.label_details.trim(), client_ref: ref.current });
-      onSaved(`${r.data.data.receipt_no} · ${fmt(n0(f.received_boxes))} boxes (${fmt(n0(f.received_qty))} packs) received, label pending`);
-    });
+    if (!f.material_id || !f.packing_rate_id || !(n0(f.packs_per_unit) > 0)) { setErr('Select the material, the pack and the packs per unit'); return; }
+    run(async () => { await api.post(`${API}/materials`, f); onSaved('Material linked. Its GRN stock now shows in Label Status'); });
   };
   return (
-    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="package-variant-closed-plus" maxWidth={600}
-      title="Receive Ready-filled Asafoetida" subtitle="Packs come filled from the vendor. They reach Finished Goods only after our label is applied"
-      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} label="Save Receipt" />}>
+    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="link-variant" maxWidth={560}
+      title="Link Purchase Material" subtitle="Done once for each Asafoetida material"
+      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} label="Save Link" />}>
       <View>
-        <SelectField label="Vendor *" value={f.vendor_id} options={lk.vendors.map((v) => ({ value: v.id, label: v.vendor_name }))} onChange={set('vendor_id')} error={errs.vendor_id} />
-        <SelectField label="Asafoetida product *" value={f.product_id} options={lk.products.map((p) => ({ value: p.id, label: p.product_name }))} onChange={pickProduct} error={errs.product_id} />
-        {!lk.products.length && !lkErr && <Text style={warnHint}>No Asafoetida product with a pack size found. Add it in Product & MRP first.</Text>}
-        <FormRow>
-          <SelectField label="Pack size *" value={f.packing_rate_id} options={packs} onChange={set('packing_rate_id')} error={errs.packing_rate_id} disabled={!f.product_id} />
-          <DateField label="Date *" value={f.receipt_date} onChangeText={set('receipt_date')} error={errs.receipt_date} />
-        </FormRow>
-        <FormRow>
-          <FormField label="Boxes received *" digits value={f.received_boxes} onChangeText={set('received_boxes')} error={errs.received_boxes} />
-          <FormField label="Total packs (nos) *" digits value={f.received_qty} onChangeText={set('received_qty')} error={errs.received_qty} />
-        </FormRow>
-        {n0(f.received_boxes) > 0 && n0(f.received_qty) > 0 && <Text style={hint}>{`${fmt(n0(f.received_boxes))} boxes = ${fmt(n0(f.received_qty))} packs${packLabel ? ` of ${packLabel}` : ''} (${fmt(Math.round((n0(f.received_qty) / n0(f.received_boxes)) * 100) / 100)} packs per box)`}</Text>}
-        <FormField label="Challan / reference no" value={f.reference_no} onChangeText={set('reference_no')} maxLength={60} />
-        <FormField label="Company name on sticker / label *" value={f.label_name} onChangeText={set('label_name')} error={errs.label_name} maxLength={120} />
-        <FormField label="Label details" value={f.label_details} onChangeText={set('label_details')} maxLength={255} hint="Sticker type, size, batch / MRP print etc." />
-        <FormField label="Remarks" value={f.remarks} onChangeText={set('remarks')} maxLength={255} />
+        <SelectField label="Material (used in Indent / PO) *" value={f.material_id} options={(lk.materials || []).map((m) => ({ value: m.id, label: `${m.material_name}${m.unit ? ` (${m.unit})` : ''}` }))} onChange={set('material_id')} />
+        <SelectField label="Finished Goods pack *" value={f.packing_rate_id} options={(lk.packs || []).map((p) => ({ value: p.id, label: `${p.product_name} ${p.packing_size_label}` }))} onChange={set('packing_rate_id')} />
+        <FormField label={`Packs in 1 ${(mat && mat.unit) || 'unit'} *`} numeric value={f.packs_per_unit} onChangeText={set('packs_per_unit')} hint="PCS / NOS = 1. If you buy in BOX, type the packs in one box" />
         <ErrorBox text={err || lkErr} />
       </View>
     </ModalShell>
   );
 }
 
-export function ReceiveReadyTab({ canAdd, onToast }) {
-  const { data, loading, err, reload } = useJwList(`${API}/receipts`);
-  const [add, setAdd] = useState(false);
-  const items = data.items || [];
-  const { search, setSearch, shown } = useSearch(items, (r) => `${r.receipt_no} ${r.vendor_name} ${r.product_name} ${r.packing_size_label} ${r.reference_no || ''} ${r.label_name || ''}`);
-  const columns = [
-    { key: 'receipt_no', title: 'No / Date', flex: 1, render: (r) => <CellMain title={r.receipt_no} sub={day(r.receipt_date)} icon="package-variant-closed-plus" /> },
-    { key: 'vendor_name', title: 'Vendor', flex: 1.2, render: (r) => r.vendor_name },
-    { key: 'product_name', title: 'Product · pack', flex: 1.6, render: (r) => <CellMain title={r.product_name} sub={r.packing_size_label} /> },
-    ...qtyCols,
-    { key: 'label_status', title: 'Label', flex: 1, sort: false, render: statusBadge },
-  ];
-  return (
-    <View style={{ flex: 1 }}>
-      <PageToolbar icon="package-variant-closed-plus" title="Receive Ready-filled Asafoetida" desc={`${items.length} receipts · packs filled by the vendor, labelled by us`}
-        search={search} onSearch={setSearch} placeholder="Search vendor / product / no" addLabel="Receive Products" onAdd={canAdd ? () => setAdd(true) : null}>
-        <KpiRow cards={kpis(totals(items))} />
-      </PageToolbar>
-      <DataTable columns={columns} data={shown} noun="receipt" loading={loading} error={err} onRetry={reload}
-        emptyIcon="package-variant-closed-plus" emptyTitle={search ? 'No match' : 'Nothing received yet'} emptyMessage={search ? 'Try another name.' : 'Press "Receive Products" when the vendor delivers ready-filled packs.'}
-        card={(r) => ({ icon: 'package-variant-closed-plus', title: `${r.product_name} · ${r.packing_size_label}`, subtitle: `${r.receipt_no} · ${r.vendor_name} · ${day(r.receipt_date)}`,
-          right: `${fmt(r.received_qty)} packs`, rightSub: r.received_boxes ? `${fmt(r.received_boxes)} boxes received` : 'received', meta: rowMeta(r), badges: [statusBadge(r)] })} />
-      <ReceiveModal visible={add} onDismiss={() => setAdd(false)} onSaved={(m) => { setAdd(false); onToast(m); reload(); }} />
-    </View>
-  );
-}
-
-/* ---------------- 2. Label status ---------------- */
+/* ---------------- 1. Label status ---------------- */
 function LabelModal({ row, onDismiss, onSaved }) {
-  const blank = () => ({ entry_date: todayStr(), completed_qty: '', rejected_qty: '', remarks: '' });
+  const blank = () => ({ entry_date: todayStr(), completed_qty: '', rejected_qty: '', label_name: row ? (row.label_name || '') : '', remarks: '' });
   const [f, setF] = useState(blank());
   const [errs, setErrs] = useState({});
   const ref = useRef('');
@@ -153,12 +88,13 @@ function LabelModal({ row, onDismiss, onSaved }) {
   const save = () => {
     const e = {};
     if (!DATE_RE.test(f.entry_date)) e.entry_date = 'Use YYYY-MM-DD';
+    if (done > 0 && !f.label_name.trim()) e.label_name = 'Enter the company name on the sticker / label';
     if (!done && !rej) e.completed_qty = 'Enter the labelled or rejected quantity';
     else if (done + rej > pending + 0.0005) e.completed_qty = `Completed + rejected (${fmt(done + rej)}) is more than the ${fmt(pending)} pending`;
     setErrs(e);
     if (Object.keys(e).length) return;
     run(async () => {
-      const r = await api.post(`${API}/receipts/${row.id}/labels`, { ...f, client_ref: ref.current });
+      const r = await api.post(`${API}/receipts/${row.id}/labels`, { ...f, label_name: f.label_name.trim(), client_ref: ref.current });
       const d = r.data.data;
       onSaved(`${fmt(d.completed_qty)} labelled packs added to Finished Goods${d.rejected_qty ? ` · ${fmt(d.rejected_qty)} rejected` : ''}`);
     });
@@ -178,13 +114,13 @@ function LabelModal({ row, onDismiss, onSaved }) {
             ))}
           </View>
         )}
-        {!!row && !!row.label_name && <Text style={hint}>{`Label: ${row.label_name}${row.label_details ? ` · ${row.label_details}` : ''}`}</Text>}
         <DateField label="Date *" value={f.entry_date} onChangeText={set('entry_date')} error={errs.entry_date} />
         <FormRow>
           <FormField label="Label applied (accepted) *" digits value={f.completed_qty} onChangeText={set('completed_qty')} error={errs.completed_qty} hint="Added to Finished Goods" />
           <FormField label="Rejected" digits value={f.rejected_qty} onChangeText={set('rejected_qty')} hint="Torn / leaking / unusable" />
         </FormRow>
         <Text style={done + rej > pending ? warnHint : hint}>{`Pending after this entry: ${fmt(Math.max(r3(pending - done - rej), 0))}`}</Text>
+        <FormField label="Company name on sticker / label *" value={f.label_name} onChangeText={set('label_name')} error={errs.label_name} maxLength={120} />
         <FormField label="Remarks" value={f.remarks} onChangeText={set('remarks')} maxLength={255} />
         <ErrorBox text={err} />
       </View>
@@ -196,21 +132,22 @@ export function LabelStatusTab({ canAdd, onToast }) {
   const { data, loading, err, reload } = useJwList(`${API}/receipts`);
   const [filter, setFilter] = useState('open');
   const [row, setRow] = useState(null);
+  const [link, setLink] = useState(false);
   const all = data.items || [];
   const base = filter === 'open' ? all.filter((r) => n0(r.pending_qty) > 0) : all;
-  const { search, setSearch, shown } = useSearch(base, (r) => `${r.receipt_no} ${r.vendor_name} ${r.product_name} ${r.packing_size_label} ${r.label_name || ''}`);
+  const { search, setSearch, shown } = useSearch(base, (r) => `${r.receipt_no} ${r.po_number} ${r.vendor_name} ${r.product_name} ${r.packing_size_label} ${r.label_name || ''}`);
   const act = (r) => (canAdd && n0(r.pending_qty) > 0 ? <ActBtn icon="label-percent-outline" label="Update labelling" onPress={() => setRow(r)} /> : null);
   const columns = [
-    { key: 'receipt_no', title: 'Receipt', flex: 1, render: (r) => <CellMain title={r.receipt_no} sub={`${day(r.receipt_date)} · ${r.vendor_name}`} icon="label-outline" /> },
+    { key: 'receipt_no', title: 'GRN', flex: 1, render: (r) => <CellMain title={r.receipt_no} sub={`${day(r.receipt_date)} · ${r.vendor_name}`} icon="label-outline" /> },
     { key: 'product_name', title: 'Product · pack', flex: 1.5, render: (r) => <CellMain title={r.product_name} sub={r.packing_size_label} /> },
-    { key: 'label_name', title: 'Company label', flex: 1.3, render: (r) => <CellMain title={r.label_name || '-'} sub={r.label_details || undefined} /> },
+    { key: 'label_name', title: 'Company label', flex: 1.3, render: (r) => <CellMain title={r.label_name || 'Not labelled yet'} /> },
     ...qtyCols,
     { key: 'label_status', title: 'Status', flex: 1, sort: false, render: statusBadge },
     { key: 'actions', title: '', flex: 1.5, align: 'right', sort: false, render: (r) => act(r) },
   ];
   const chips = (
     <View style={{ flexDirection: 'row', marginTop: 12 }}>
-      {[['open', 'Label pending'], ['all', 'All receipts']].map(([k, label]) => {
+      {[['open', 'Label pending'], ['all', 'All GRNs']].map(([k, label]) => {
         const on = filter === k;
         return (
           <Pressable key={k} onPress={() => setFilter(k)} accessibilityRole="tab" accessibilityState={{ selected: on }}
@@ -223,23 +160,24 @@ export function LabelStatusTab({ canAdd, onToast }) {
   );
   return (
     <View style={{ flex: 1 }}>
-      <PageToolbar icon="label-outline" title="Label Status" desc="Apply our company sticker to the received packs. Only labelled packs reach Finished Goods"
-        search={search} onSearch={setSearch} placeholder="Search receipt / vendor / product">
+      <PageToolbar icon="label-outline" title="Label Status" desc="Packs received through GRN. Only labelled packs reach Finished Goods"
+        search={search} onSearch={setSearch} placeholder="Search GRN / PO / vendor" addLabel="Link Material" onAdd={canAdd ? () => setLink(true) : null}>
         <KpiRow cards={kpis(totals(all))} />
         {chips}
       </PageToolbar>
-      <DataTable columns={columns} data={shown} noun="receipt" loading={loading} error={err} onRetry={reload}
+      <DataTable columns={columns} data={shown} noun="GRN" loading={loading} error={err} onRetry={reload}
         emptyIcon="label-outline" emptyTitle={search ? 'No match' : filter === 'open' ? 'No packs waiting for a label' : 'Nothing received yet'}
-        emptyMessage={search ? 'Try another name.' : 'Received packs that still need our label appear here.'}
+        emptyMessage={search ? 'Try another name.' : 'Raise Indent, PO and GRN for Asafoetida, then press "Link Material" once.'}
         card={(r) => ({ icon: 'label-outline', title: `${r.product_name} · ${r.packing_size_label}`, subtitle: `${r.receipt_no} · ${r.vendor_name}`,
           right: `${fmt(r.pending_qty)} pending`, rightSub: `${fmt(r.received_qty)} received`,
           meta: [...rowMeta(r), act(r)], badges: [statusBadge(r)] })} />
+      <LinkModal visible={link} onDismiss={() => setLink(false)} onSaved={(m) => { setLink(false); onToast(m); reload(); }} />
       <LabelModal row={row} onDismiss={() => setRow(null)} onSaved={(m) => { setRow(null); onToast(m); reload(); }} />
     </View>
   );
 }
 
-/* ---------------- 3. Asafoetida finished goods ---------------- */
+/* ---------------- 2. Asafoetida finished goods ---------------- */
 export function AsafoetidaFgTab() {
   return (
     <ProcessFgTab path={`${API}/finished-goods`} title="Asafoetida Finished Goods" receivedTitle="Labelled (added)"

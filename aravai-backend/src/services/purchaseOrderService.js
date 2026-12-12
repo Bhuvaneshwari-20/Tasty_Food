@@ -61,8 +61,8 @@ async function loadLines(db, poId) {
        LEFT JOIN (SELECT gd.po_detail_id, SUM(gd.received_qty) AS received, SUM(gd.accepted_qty) AS accepted, SUM(gd.rejected_qty) AS rejected
                     FROM grn_details gd JOIN grn_master gm ON gm.id = gd.grn_id AND gm.status = 'POSTED' GROUP BY gd.po_detail_id) g ON g.po_detail_id = d.id
       WHERE d.po_id = ? ORDER BY d.id`, [poId]);
-        const [cfg] = await db.query("SELECT ref_id FROM lab_test_configs WHERE stage = 'RAW_MATERIAL' AND is_required = 1 AND is_active = 1");
-  const needLab = new Set(cfg.map((c) => c.ref_id));
+  const [[ph]] = await db.query('SELECT i.indent_type FROM purchase_order_master p JOIN indent_master i ON i.id = p.indent_id WHERE p.id = ?', [poId]);   // every raw material PO line needs a lab test before GRN
+  const needLab = !!ph && ph.indent_type === 'RAW_MATERIAL';
   const [lt] = await db.query(
     `SELECT po_detail_id, SUM(IF(result = 'PASS', tested_qty - consumed_qty, 0)) AS passed_free,
             SUM(result IN ('PENDING','HOLD','RETEST_REQUIRED')) AS open_tests, SUM(result = 'FAIL') AS failed_tests
@@ -76,7 +76,7 @@ async function loadLines(db, poId) {
     o.pending_qty = P.r3(Math.max(o.ordered_qty - o.accepted_qty, 0));
     o.unit_cost = o.ordered_qty > 0 ? Math.round((o.line_total / o.ordered_qty) * 10000) / 10000 : 0;
         const lx = labBy.get(r.id);
-    o.lab_required = !!(r.material_id && needLab.has(r.material_id));
+    o.lab_required = !!(r.material_id && needLab);
     o.lab_passed_free = lx ? P.r3(lx.passed_free) : 0;
     o.lab_open_tests = lx ? Number(lx.open_tests) : 0;
     o.lab_failed_tests = lx ? Number(lx.failed_tests) : 0;
@@ -280,6 +280,7 @@ async function decide(idRaw, body, userId, ip) {
     if (cur.status !== 'PENDING_APPROVAL') throw new AppError(`PO ${cur.po_number} is not waiting for approval`);
     const status = approve ? 'APPROVED' : 'REJECTED';
     await conn.query('UPDATE purchase_order_master SET status = ?, approved_by = ?, approved_at = NOW(), approval_remarks = ? WHERE id = ?', [status, userId, remarks, id]);
+    if (approve) await require('./labTestService').createForPo(conn, id, userId, ip);   // raw material lines get their lab test now (lazy require: labTestService needs this file)
     await indents.refreshStatus(conn, cur.indent_id);
     await audit({ userId, action: approve ? 'APPROVE' : 'REJECT', table: 'purchase_order_master', recordId: id, oldValues: { status: cur.status }, newValues: { status, remarks }, ip }, conn);
     return getById(id, conn);

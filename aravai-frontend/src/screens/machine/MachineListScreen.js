@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { View, ScrollView, Pressable, Modal, RefreshControl, StyleSheet, useWindowDimensions } from 'react-native';
+import { View, ScrollView, Pressable, Modal, Animated, RefreshControl, StyleSheet, useWindowDimensions } from 'react-native';
 import { Text, Button, ActivityIndicator } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
@@ -181,7 +181,9 @@ function describe(it) {
 
 // View History / Activity Log for one machine type (also works after the type was deleted).
 function MachineTypeHistoryModal({ visible, type, onDismiss }) {
-  const { height, width } = useWindowDimensions();
+  const { width } = useWindowDimensions();
+  const panel = Math.min(width, 440);
+  const slide = useRef(new Animated.Value(panel)).current;
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
 
@@ -192,14 +194,35 @@ function MachineTypeHistoryModal({ visible, type, onDismiss }) {
   }, [type]);
   useEffect(() => { if (visible && type) load(); }, [visible, type, load]);
 
+  // slide in from the right when opened, slide out before closing
+  useEffect(() => {
+    if (!visible) return;
+    slide.setValue(panel);
+    Animated.timing(slide, { toValue: 0, duration: 250, useNativeDriver: false }).start();
+  }, [visible, panel, slide]);
+  const close = () => Animated.timing(slide, { toValue: panel, duration: 200, useNativeDriver: false }).start(() => onDismiss());
+
   const items = data ? data.items : [];
   const created = items.slice().reverse().find((i) => i.action === 'CREATED');
   const deleted = items.find((i) => i.action === 'DELETED');
 
   return (
-    <ModalShell visible={visible} onDismiss={onDismiss} icon="history" maxWidth={Math.min(width - 16, 560)}
-      title="Activity History" subtitle={type ? type.name : ''}>
-      <View>
+    <Modal visible={visible} transparent animationType="none" onRequestClose={close}>
+      <View style={hs.wrap}>
+        <Pressable style={hs.shade} onPress={close} accessibilityLabel="Close history" />
+        <Animated.View style={[hs.panel, { width: panel, transform: [{ translateX: slide }] }]}>
+          <View style={hs.head}>
+            <View style={hs.headIcon}><MCI name="history" size={20} color={COLORS.primary} /></View>
+            <View style={{ flex: 1 }}>
+              <Text style={hs.title}>Activity History</Text>
+              <Text style={hs.subtitle} numberOfLines={1}>{type ? type.name : ''}</Text>
+            </View>
+            <Pressable onPress={close} hitSlop={10} accessibilityRole="button" accessibilityLabel="Close">
+              <MCI name="close" size={22} color={COLORS.grey} />
+            </Pressable>
+          </View>
+
+          <View style={hs.content}>
         {!data && !error && <ActivityIndicator style={{ margin: 30 }} color={COLORS.primary} />}
         <ErrorBox text={error} />
         {!!error && <Button mode="outlined" textColor={COLORS.text} style={{ borderRadius: 12, borderColor: COLORS.border }} onPress={load}>Retry</Button>}
@@ -212,7 +235,7 @@ function MachineTypeHistoryModal({ visible, type, onDismiss }) {
               <Text style={hs.sumLine}><Text style={hs.sumKey}>Total actions: </Text>{items.length}</Text>
             </View>
 
-            <ScrollView style={{ maxHeight: Math.max(height * 0.5, 240) }} nestedScrollEnabled>
+            <ScrollView style={{ flex: 1 }} nestedScrollEnabled>
               {!items.length && <Text style={hs.empty}>No activity recorded yet</Text>}
               {items.map((it, i) => {
                 const a = ACTION[it.action] || ACTION.UPDATED;
@@ -236,12 +259,22 @@ function MachineTypeHistoryModal({ visible, type, onDismiss }) {
             </ScrollView>
           </>
         )}
+          </View>
+        </Animated.View>
       </View>
-    </ModalShell>
+    </Modal>
   );
 }
 
 const hs = StyleSheet.create({
+  wrap: { flex: 1, flexDirection: 'row', justifyContent: 'flex-end', overflow: 'hidden' },
+  shade: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, backgroundColor: 'rgba(23,17,14,0.5)' },
+  panel: { height: '100%', backgroundColor: '#fff', ...SHADOW.lg },
+  head: { flexDirection: 'row', alignItems: 'center', padding: 16, borderBottomWidth: 1, borderBottomColor: COLORS.border },
+  headIcon: { width: 40, height: 40, borderRadius: 12, marginRight: 12, backgroundColor: COLORS.primarySoft, alignItems: 'center', justifyContent: 'center' },
+  title: { fontFamily: FONT.display, fontSize: 17, fontWeight: '800', color: COLORS.text },
+  subtitle: { fontSize: 13, fontWeight: '500', color: COLORS.grey },
+  content: { flex: 1, padding: 16 },
   summary: { backgroundColor: COLORS.surface2, borderRadius: 10, padding: 12, marginBottom: 14, borderWidth: 1, borderColor: COLORS.line },
   sumLine: { fontSize: 13, fontWeight: '500', color: COLORS.text, marginVertical: 2 },
   sumKey: { fontWeight: '700', color: COLORS.grey },

@@ -4,12 +4,16 @@ import { View } from 'react-native';
 import { Text, Button } from 'react-native-paper';
 import FormField from '../../components/FormField';
 
+const XL = { minHeight: 64, fontSize: 20 };
+const SIEVE_MIN = 5;   // sieve time is always 5 minutes
+const BTN = { height: 56 };
+const BTN_L = { fontSize: 18, fontWeight: '800' };
+
 const records = {};   // kept outside the component so closing the popup does not reset a running timer
 const p2 = (n) => String(n).padStart(2, '0');
 const stamp = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`; };
 
 export default function SieveTimer({ id, data, onChange, locked }) {
-  const [minutes, setMinutes] = useState('5');
   const [reason, setReason] = useState('');
   const [, setTick] = useState(0);
   const rec = records[id];
@@ -30,9 +34,7 @@ export default function SieveTimer({ id, data, onChange, locked }) {
   }, [id, locked, data.timer_ended_at, onChange]);
 
   const start = () => {
-    const m = Number(minutes);
-    if (!(m > 0)) return;
-    records[id] = { start: Date.now(), ms: m * 60000 };
+    records[id] = { start: Date.now(), ms: SIEVE_MIN * 60000 };
     setReason('');
     onChange({ timer_started_at: stamp(records[id].start), timer_ended_at: '', timer_stop_reason: '' });
     setTick((x) => x + 1);
@@ -40,21 +42,20 @@ export default function SieveTimer({ id, data, onChange, locked }) {
   const stop = () => { rec.end = Date.now(); rec.why = reason.trim(); setTick((x) => x + 1); };
 
   return (
-    <View style={{ marginBottom: 10 }}>
+    <View style={{ marginBottom: 14 }}>
       {running ? (
         <View>
-          <Text style={{ fontSize: 28, fontWeight: '900' }}>{`${p2(Math.floor(left / 60))}:${p2(left % 60)}`}</Text>
-          <FormField label="Reason to stop early" value={reason} onChangeText={setReason} maxLength={255} />
-          <Button mode="outlined" disabled={!reason.trim()} onPress={stop}>Stop timer</Button>
+          <Text style={{ fontSize: 44, fontWeight: '900', marginBottom: 8 }}>{`${p2(Math.floor(left / 60))}:${p2(left % 60)}`}</Text>
+          <FormField label="Reason to stop early" value={reason} onChangeText={setReason} maxLength={255} style={XL} />
+          <Button mode="outlined" disabled={!reason.trim()} onPress={stop} contentStyle={BTN} labelStyle={BTN_L}>Stop timer</Button>
         </View>
       ) : !locked && (
         <View>
-          <FormField label="Sieve time (minutes)" numeric value={minutes} onChangeText={setMinutes} />
-          <Button mode="outlined" icon="timer-outline" onPress={start}>Start timer</Button>
+          <Button mode="outlined" icon="timer-outline" onPress={start} contentStyle={BTN} labelStyle={BTN_L}>{`Start timer · ${SIEVE_MIN} min`}</Button>
         </View>
       )}
       {!!data.timer_ended_at && (
-        <Text style={{ fontWeight: '700' }}>{`Timer completed. Start ${data.timer_started_at}, end ${data.timer_ended_at}${data.timer_stop_reason ? `. Stopped early: ${data.timer_stop_reason}` : ''}`}</Text>
+        <Text style={{ fontSize: 16, fontWeight: '700', marginTop: 8 }}>{`Timer completed. Start ${data.timer_started_at}, end ${data.timer_ended_at}${data.timer_stop_reason ? `. Stopped early: ${data.timer_stop_reason}` : ''}`}</Text>
       )}
     </View>
   );

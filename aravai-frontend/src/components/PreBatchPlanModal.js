@@ -1,4 +1,4 @@
-// New pre-batch plan: product -> recipe materials -> kg for each. Saving allocates stock lots (FIFO) and creates the lab test requests.
+// New pre sensory process plan: product -> recipe materials -> SAMPLE quantity for each (no batch quantity; that is entered later in Batching). Saving allocates stock lots (FIFO) and creates the lab test requests.
 import React, { useEffect, useRef, useState } from 'react';
 import { View, TextInput, Pressable, StyleSheet } from 'react-native';
 import { Text, ActivityIndicator } from 'react-native-paper';
@@ -68,7 +68,6 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
 
   const setRow = (id, patch) => setRows((p) => ({ ...p, [id]: { ...p[id], ...patch } }));
   const chosen = recipe ? recipe.ingredients.filter((i) => rows[i.material_id] && rows[i.material_id].on) : [];
-  const total = r3(chosen.reduce((a, i) => a + (Number(rows[i.material_id].kg) || 0), 0));
 
   const save = async () => {
     if (savingRef.current) return;
@@ -76,63 +75,68 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
     if (!productId) e.product = 'Select the product';
     if (!chosen.length) e.total = 'Select at least one raw material';
     chosen.forEach((i) => {
-      const kg = Number(rows[i.material_id].kg);
-      if (!(kg > 0)) e[`m${i.material_id}`] = 'Enter the kg needed';
-      else if (kg > stockKg(i) + 0.0005) e[`m${i.material_id}`] = `Only ${fmt(stockKg(i))} kg in stock`;
-    const sq = Number(rows[i.material_id].sample);
-      if (sq > 0 && (rows[i.material_id].unit === 'GRAM' ? sq / 1000 : sq) > kg) e[`m${i.material_id}`] = 'Sample is more than the planned quantity';
+      const sq = Number(rows[i.material_id].sample);
+      const sampleKg = rows[i.material_id].unit === 'GRAM' ? sq / 1000 : sq;
+      if (!(sq > 0)) e[`m${i.material_id}`] = 'Enter the sample quantity';
+      else if (sampleKg > stockKg(i) + 0.0005) e[`m${i.material_id}`] = `Only ${fmt(stockKg(i))} kg in stock`;
     });
     setErrors(e);
     if (Object.keys(e).length || !recipe) return;
     savingRef.current = true; setSaving(true); setErr('');
     try {
       const r = await api.post('/prebatch', { product_id: productId, recipe_id: recipe.id, notes: notes.trim() || undefined,
-    items: chosen.map((i) => ({ material_id: i.material_id, required_kg: Number(rows[i.material_id].kg) })) });
+    items: chosen.map((i) => {
+        const x = rows[i.material_id];
+        return { material_id: i.material_id, sample_qty: Number(x.sample), sample_unit: x.unit };
+      }) });
       setSaving(false); savingRef.current = false;
       onSaved && onSaved(r.data.data);
     } catch (x) { setErr(errMsg(x)); setSaving(false); savingRef.current = false; }
   };
 
   return (
-    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="flask-outline" maxWidth={760} title="New Pre-Batch Plan"
-      subtitle="Raw materials are lab-tested before Batching starts"
-      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} disabled={!recipe || !chosen.length} label="Create plan & request tests" />}>
+    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="flask-outline" maxWidth={760} title="New Pre Sensory Plan"
+      subtitle="Raw materials are checked on a sample before Batching starts"
+      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} disabled={!recipe || !chosen.length} label="Create plan & request check" />}>
       <View>
         <SelectField label="Product *" value={productId} options={products} onChange={setProductId} error={errors.product} disabled={!!fixedProduct} />
         {loading && <View style={{ alignItems: 'center', margin: 16 }}><ActivityIndicator color={COLORS.primary} /><Text style={s.sub}>Loading recipe…</Text></View>}
         {!!recipe && (
           <View>
-            <InfoBox text="Stock lots are reserved first-in-first-out for these quantities and a lab test is requested for every lot that is not already approved. Weigh exactly these quantities when you start Batching." />
+            <InfoBox text="Enter only the sample quantity. The sample is taken from the oldest stock lot (first-in-first-out) and a pre sensory process is requested for that lot. After the check is approved, enter the batch quantity in Batching." />
             {recipe.ingredients.map((i) => {
               const r = rows[i.material_id] || {};
+              const key = `m${i.material_id}`;
               return (
-                <View key={i.material_id} style={[s.row, !r.on && { opacity: 0.55 }]}>
-                  <Pressable onPress={() => setRow(i.material_id, { on: !r.on })} hitSlop={8} accessibilityRole="checkbox" accessibilityState={{ checked: !!r.on }}>
-                    <MCI name={r.on ? 'checkbox-marked' : 'checkbox-blank-outline'} size={26} color={r.on ? COLORS.primary : COLORS.grey} />
-                  </Pressable>
-                  <View style={{ flex: 1, marginLeft: 10 }}>
-                    <Text style={s.name} numberOfLines={1}>{i.material_name}</Text>
-                    <Text style={s.sub}>{`${i.material_code} · Stock ${fmt(stockKg(i))} kg`}</Text>
-                    {!!errors[`m${i.material_id}`] && <Text style={s.err}>{errors[`m${i.material_id}`]}</Text>}
-                    {!!r.on && (
-  <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 6 }}>
-    <TextInput value={r.sample || ''} onChangeText={(x) => setRow(i.material_id, { sample: numeric(x) })} placeholder="Lab sample" placeholderTextColor="#B8A99C"
-      keyboardType="decimal-pad" textAlign="center" style={[s.input, { width: 90, height: 36 }]} />
-    <Pressable onPress={() => setRow(i.material_id, { unit: r.unit === 'KG' ? 'GRAM' : 'KG' })} hitSlop={6} style={{ marginLeft: 8, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: COLORS.primarySoft }}>
-      <Text style={{ fontWeight: '800', color: COLORS.primary }}>{r.unit === 'KG' ? 'kg' : 'g'}</Text>
-    </Pressable>
-    <Text style={[s.sub, { marginLeft: 8 }]}>sample (not batch qty)</Text>
-  </View>
-)}
+                <View key={i.material_id} style={[s.card, !r.on && { opacity: 0.55 }, !!errors[key] && { borderColor: COLORS.danger }]}>
+                  <View style={s.head}>
+                    <Pressable onPress={() => setRow(i.material_id, { on: !r.on })} hitSlop={8} accessibilityRole="checkbox" accessibilityState={{ checked: !!r.on }}>
+                      <MCI name={r.on ? 'checkbox-marked' : 'checkbox-blank-outline'} size={26} color={r.on ? COLORS.primary : COLORS.grey} />
+                    </Pressable>
+                    <View style={{ flex: 1, marginLeft: 10 }}>
+                      <Text style={s.name} numberOfLines={1}>{i.material_name}</Text>
+                      <Text style={s.sub}>{`${i.material_code} · Stock ${fmt(stockKg(i))} kg`}</Text>
+                    </View>
                   </View>
-                  <TextInput value={r.kg || ''} editable={!!r.on} onChangeText={(x) => setRow(i.material_id, { kg: numeric(x) })} placeholder="kg" placeholderTextColor="#B8A99C"
-                    keyboardType="decimal-pad" textAlign="center"
-                    style={[s.input, !!errors[`m${i.material_id}`] && { borderColor: COLORS.danger, backgroundColor: COLORS.dangerBg }]} />
-                  <Text style={s.kg}>kg</Text>
+                  {!!r.on && (
+                    <View style={s.fields}>
+                      <View style={s.field}>
+                        <Text style={s.lbl}>Sample quantity for the check (taken out of stock) *</Text>
+                        <View style={s.inRow}>
+                          <TextInput value={r.sample || ''} onChangeText={(x) => setRow(i.material_id, { sample: numeric(x) })} placeholder="0" placeholderTextColor="#B8A99C"
+                            keyboardType="decimal-pad" style={[s.input, !!errors[key] && { borderColor: COLORS.danger, backgroundColor: COLORS.dangerBg }]} />
+                          <Pressable onPress={() => setRow(i.material_id, { unit: r.unit === 'KG' ? 'GRAM' : 'KG' })} hitSlop={6} style={[s.unit, { backgroundColor: COLORS.primarySoft }]} accessibilityLabel="Change sample unit">
+                            <Text style={[s.unitT, { color: COLORS.primary }]}>{r.unit === 'KG' ? 'kg' : 'g'}</Text>
+                            <MCI name="swap-horizontal" size={13} color={COLORS.primary} style={{ marginLeft: 3 }} />
+                          </Pressable>
+                        </View>
+                      </View>
+                    </View>
+                  )}
+                  {!!errors[key] && <Text style={s.err}>{errors[key]}</Text>}
                 </View>
               );
             })}
-            <View style={s.total}><Text style={s.totalT}>Total to test</Text><Text style={s.totalT}>{fmt(total)} kg</Text></View>
             <FormField label="Notes (optional)" value={notes} onChangeText={setNotes} maxLength={255} />
           </View>
         )}
@@ -144,11 +148,18 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
 
 const s = StyleSheet.create({
   sub: { fontSize: 12, fontWeight: '600', color: COLORS.grey },
-  err: { fontSize: 11.5, fontWeight: '700', color: COLORS.danger, marginTop: 2 },
-  row: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: COLORS.border, paddingVertical: 10 },
+  err: { fontSize: 12, fontWeight: '700', color: COLORS.danger, marginTop: 6 },
+  hint: { fontSize: 12, fontWeight: '700', color: COLORS.ok, marginTop: 8 },
+  card: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, padding: 12, marginTop: 10, backgroundColor: '#fff' },
+  head: { flexDirection: 'row', alignItems: 'center' },
   name: { fontSize: 15.5, fontWeight: '800', color: COLORS.text },
-  input: { width: 96, height: 44, borderWidth: 1, borderColor: '#E3D3C8', borderRadius: 8, backgroundColor: '#fff', fontSize: 15, fontWeight: '700', color: COLORS.text, outlineStyle: 'none' },
-  kg: { width: 26, marginLeft: 6, fontWeight: '700', color: COLORS.grey },
+  fields: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 10, marginHorizontal: -6 },
+  field: { flexGrow: 1, flexBasis: 220, paddingHorizontal: 6, marginBottom: 4 },
+  lbl: { fontSize: 11.5, fontWeight: '800', color: COLORS.grey, marginBottom: 4 },
+  inRow: { flexDirection: 'row', alignItems: 'center' },
+  input: { flex: 1, minWidth: 0, height: 44, borderWidth: 1, borderColor: '#E3D3C8', borderRadius: 8, backgroundColor: '#fff', fontSize: 15, fontWeight: '700', color: COLORS.text, paddingHorizontal: 10, outlineStyle: 'none' },
+  unit: { height: 44, minWidth: 46, marginLeft: 6, paddingHorizontal: 10, borderRadius: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.greyBg },
+  unitT: { fontWeight: '800', color: COLORS.grey },
   total: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: COLORS.okBg, borderRadius: 10, padding: 12, marginTop: 10, marginBottom: 10 },
   totalT: { fontWeight: '900', color: COLORS.ok },
 });

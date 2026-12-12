@@ -92,6 +92,8 @@ async function list(q = {}) {
   if (search) { w += ' AND (p.product_name LIKE ? OR r.sku_code LIKE ?)'; args.push(`%${search}%`, `%${search}%`); }
   const [skus] = await pool.query(
     `SELECT r.id AS packing_rate_id, r.sku_code, r.packing_size_label, r.weight_grams, r.mrp, p.id AS product_id, p.product_name, p.product_code,
+            (p.product_type = 'BOUGHT_OUT' OR r.id IN (SELECT packing_rate_id FROM jw_asa_material UNION SELECT packing_rate_id FROM jw_asa_receipt)) AS is_asafoetida,
+            p.product_type = 'JOB_WORK' AS is_semiya,
             COALESCE(SUM(fg.available_qty), 0) AS available, COALESCE(SUM(fg.stock_inward), 0) AS produced,
             COALESCE(SUM(fg.stock_outward - COALESCE(sx.net, 0)), 0) AS sold, COALESCE(SUM(sx.net), 0) AS at_stalls
        FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id
@@ -101,7 +103,8 @@ async function list(q = {}) {
   const [rows] = await pool.query(
     `SELECT ${cost.FG_COST_SELECT}, fg.available_qty, fg.stock_inward, fg.remarks, b.batch_no, b.production_date, b.status AS batch_status,
             DATE_FORMAT(fg.updated_at, '%Y-%m-%d') AS updated_on,
-            (SELECT COUNT(*) FROM finished_goods_transactions xt WHERE xt.fg_stock_id = fg.id AND NOT (xt.txn_type = 'ADJUSTMENT' AND xt.reference_no = 'OPENING')) AS used_txns
+            (SELECT COUNT(*) FROM finished_goods_transactions xt WHERE xt.fg_stock_id = fg.id AND NOT (xt.txn_type = 'ADJUSTMENT' AND xt.reference_no = 'OPENING')) AS used_txns,
+            (SELECT CASE WHEN ft.txn_type = 'INWARD' THEN ft.reference_no END FROM finished_goods_transactions ft WHERE ft.fg_stock_id = fg.id ORDER BY ft.id LIMIT 1) AS received_ref
        FROM finished_goods_stock fg JOIN product_packing_rates pr ON pr.id = fg.packing_rate_id LEFT JOIN batch_master b ON b.id = fg.batch_id
        WHERE fg.available_qty > 0 AND ${QC_FG} ORDER BY (fg.batch_id IS NOT NULL), b.production_date, fg.id`);
   // packets the stalls have already sold: they left the godown at issue time and are not at the stall any more
@@ -112,14 +115,14 @@ async function list(q = {}) {
   const demand = await demandByRate(pool, skus.map((s) => s.packing_rate_id));
   const items = skus.map((s) => {
     const lots = rows.filter((r) => r.packing_rate_id === s.packing_rate_id).map((r) => ({
-      fg_stock_id: r.id, batch_id: r.batch_id, batch_no: r.batch_no || 'Opening stock', production_date: r.production_date ? String(r.production_date).slice(0, 10) : r.updated_on,
+      fg_stock_id: r.id, batch_id: r.batch_id, batch_no: r.batch_no || r.received_ref || 'Opening stock', production_date: r.production_date ? String(r.production_date).slice(0, 10) : r.updated_on,
       available: Number(r.available_qty), unit_cost: unit.get(r.id) || 0, remarks: r.remarks,
       deletable: !r.batch_id && Number(r.used_txns) === 0 && Number(r.available_qty) === Number(r.stock_inward),
     }));
     const value = S.r2(lots.reduce((a, l) => a + l.available * l.unit_cost, 0));
     const available = Number(s.available);
     const need = demand.get(s.packing_rate_id) || 0;
-    return { ...s, weight_grams: Number(s.weight_grams), mrp: Number(s.mrp), available, produced: Number(s.produced),
+    return { ...s, is_asafoetida: !!Number(s.is_asafoetida), is_semiya: !!Number(s.is_semiya), weight_grams: Number(s.weight_grams), mrp: Number(s.mrp), available, produced: Number(s.produced),
       sold: Number(s.sold) + (stallSold.get(s.packing_rate_id) || 0),                         // invoices + sold at stalls
       at_stalls: Math.max(Number(s.at_stalls) - (stallSold.get(s.packing_rate_id) || 0), 0),   // still with the stalls (issued - returned - sold)
       available_kg: S.r3(available * S.packKg(s.weight_grams)), stock_value: value, order_demand: need, shortage: Math.max(need - available, 0), lots };

@@ -1,6 +1,6 @@
 // src/screens/lab/SamplePanel.js : sample list for the 3 stages + test entry popup
-import React, { useCallback, useEffect, useState } from 'react';
-import { View, ScrollView } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { View, StyleSheet, TextInput, Pressable } from 'react-native';
 import { Text, Button } from 'react-native-paper';
 import api, { errMsg } from '../../api';
 import { useAuth } from '../../AuthContext';
@@ -10,31 +10,125 @@ import ModalShell from '../../components/ModalShell';
 import FormField from '../../components/FormField';
 import FormRow from '../../components/FormRow';
 import SelectField from '../../components/SelectField';
+import DateField from '../../components/DateField';
+import TimeField from '../../components/TimeField';
 import { ErrorBox } from '../../components/FormBits';
 import DataTable, { CellMain } from '../../components/ui/DataTable';
+import useLayout from '../../hooks/useLayout';
 import { COLORS } from '../../theme';
 import SieveTimer from './SieveTimer';
+import SieveSheet from './SieveSheet';
+import LabTestModal from '../../components/LabTestModal';
 
 const STAGES = [{ value: 'PURCHASE', label: 'Purchase' }, { value: 'POST_BATCH', label: 'After batching' }, { value: 'POST_BLEND', label: 'After blending' }];
-const RESULTS = ['PASS', 'FAIL', 'HOLD'].map((v) => ({ value: v, label: v }));
-const NAMES = { MOISTURE: 'Moisture', SIEVE: 'Sieve', BULK_DENSITY: 'Bulk density', COLOUR: 'ASTA colour', HEAT: 'Heat', CURCUMIN: 'Curcumin', PIPERINE: 'Piperine' };
+const RESULTS = ['PASS', 'FAIL', 'HOLD'];
+const CHIP = { PASS: [COLORS.ok, COLORS.okBg], FAIL: [COLORS.danger, COLORS.dangerBg], HOLD: [COLORS.warn, COLORS.warnBg] };
+const NAMES = { COOKING: 'Cooking', MOISTURE: 'Moisture', SIEVE: 'Sieve', COLOUR: 'ASTA colour', HEAT: 'Heat', CURCUMIN: 'Curcumin', PIPERINE: 'Piperine' };
 const ONLY = { HEAT: /chilli|chili|milagai/i, CURCUMIN: /turmeric|manjal/i, PIPERINE: /pepper|milagu/i };
 const FIELDS = {
-  MOISTURE: [['empty_dish_g', 'Empty dish (g)'], ['tar_g', 'Tar: dish + sample (g)'], ['moisture_g', 'After 2 hours: dish + sample (g)'], ['temperature_c', 'Temperature (°C)']],
-  COLOUR: [['absorbance', 'Absorbance'], ['sample_g', 'Sample (g)']],
+    COOKING: [['sample_g', 'Powder cooked (g)']],
+  SIEVE: [['sample_g', 'Powder taken for sieve (g)']],
+  COLOUR: [['absorbance', 'Observation (absorbance)']],   // 16.4 and 0.3 g are fixed, only the observation changes
   HEAT: [['b248', 'B (248 nm)'], ['d248', 'D (248 nm)'], ['b296', 'B (296 nm)'], ['d296', 'D (296 nm)']],
   CURCUMIN: [['absorbance', 'Absorbance 420 nm'], ['dilution', 'Dilution factor'], ['sample_g', 'Sample (g)'], ['e1', 'E1% of curcumin']],
   PIPERINE: [['absorbance', 'Absorbance 342.5 nm'], ['dilution', 'Dilution factor'], ['sample_g', 'Sample (g)']],
 };
-const DEFAULTS = { MOISTURE: { temperature_c: '135' }, COLOUR: { sample_g: '0.3' }, CURCUMIN: { sample_g: '0.3', dilution: '250', e1: '1658' }, PIPERINE: { dilution: '25000' } };
+const DEFAULTS = { COOKING: { sample_g: '25' }, SIEVE: { sample_g: '500' }, MOISTURE: { temperature_c: '135' }, COLOUR: { sample_g: '0.3' }, CURCUMIN: { sample_g: '0.3', dilution: '250', e1: '1658' }, PIPERINE: { dilution: '25000' } };
 const SHOW = [['sample_g', 'Sample weight (g)'], ['moisture_pct', 'Moisture %'], ['average', 'Average'], ['total_g', 'Total retained (g)'], ['asta_colour', 'ASTA colour'], ['heat_value', 'Heat value'], ['curcumin_pct', 'Curcumin %'], ['e1_avg', 'Standard E1% average'], ['piperine_pct', 'Piperine %']];
 const asObj = (x) => (typeof x === 'string' ? JSON.parse(x) : x || {});
 const p2 = (n) => String(n).padStart(2, '0');
 const stamp = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`; };
+const XL = { minHeight: 64, fontSize: 20 };          // XL input look for every field in this popup
+const r3 = (n) => Math.round(n * 1000) / 1000;
+const MOIST_MIN = 5.02, MOIST_MAX = 5.09;           // same sample-weight limits the server checks
+const TEST_HOURS = 2;                               // moisture oven time, end = start + 2 hours
+const endOf = (st) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/.exec(String(st || '').trim());
+  if (!m) return '';
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
+  d.setHours(d.getHours() + TEST_HOURS);
+  return stamp(d.getTime());
+};
+const leftText = (ended) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})/.exec(String(ended || ''));
+  if (!m) return '';
+  const min = Math.round((new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5])).getTime() - Date.now()) / 60000);
+  if (min <= 0) return 'oven time over';
+  return min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min left` : `${min} min left`;
+};
+const pairs = (a) => a.reduce((o, x, i) => (i % 2 ? (o[o.length - 1].push(x), o) : (o.push([x]), o)), []);
 const clean = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== '' && v != null));
 
-function TestModal({ sample, onClose }) {
+
+// one line of the weighing sheet (same look as the pre-batch moisture sheet, XL size)
+function WeighRow({ label, hint, sign, value, onChange, editable, unit = 'g', last, inputRef, onNext, autoFocus }) {
+  return (
+    <View style={[st.wr, last && { borderBottomWidth: 0 }]}>
+      <Text style={st.wSign}>{sign || ''}</Text>
+      <View style={{ flex: 1 }}>
+        <Text style={st.wLabel}>{label}</Text>
+        {!!hint && <Text style={st.wHint}>{hint}</Text>}
+      </View>
+      {editable
+        ? <TextInput ref={inputRef} autoFocus={autoFocus} value={value} onChangeText={(v) => onChange(v.replace(/[^0-9.]/g, ''))} keyboardType="decimal-pad" placeholder="0.000" placeholderTextColor="#B8A99C" textAlign="right" returnKeyType={onNext ? 'next' : 'done'} blurOnSubmit={!onNext} onSubmitEditing={onNext} selectTextOnFocus style={st.wInput} />
+        : <Text style={st.wFixed}>{value === '' || value == null ? '-' : value}</Text>}
+      <Text style={st.wUnit}>{unit}</Text>
+    </View>
+  );
+}
+function CalcRow({ label, sign, value, last }) {
+  return (
+    <View style={[st.wr, last && { borderBottomWidth: 0 }]}>
+      <Text style={st.wSign}>{sign || ''}</Text>
+      <View style={{ flex: 1 }}><Text style={st.wLabel}>{label}</Text></View>
+      <Text style={st.wCalc}>{value}</Text>
+    </View>
+  );
+}
+// final (QC) approval of the blended batch: state of one sample row
+const isApproved = (s) => ['APPROVED', 'PARTIAL'].includes(s.fp_qc_status);
+const finalState = (s) => {
+  if (isApproved(s)) return { text: `Approved ${Number(s.fp_qc_approved_kg)} kg, in Packing`, color: COLORS.ok };
+  if (s.fp_qc_status === 'REJECTED') return { text: 'Rejected', color: COLORS.danger, open: !!s.fp_test_id };
+  if (!s.fp_test_id) return { text: '-', color: COLORS.grey };
+  if (s.tests_done !== s.tests_total) return { text: 'Finish the tests first', color: COLORS.grey };
+  return { text: 'Ready for final approval', color: COLORS.warn, open: true };
+};
+
+// shown in the test popup: what goes to Packing, and the final approval button
+function FinalCard({ sample, onFinal }) {
+  const state = finalState(sample);
+  if (!sample.fp_test_id) return null;
+  return (
+    <View style={st.final}>
+      <Text style={st.moistL}>Final approval</Text>
+      {!isApproved(sample) && sample.fp_output_kg != null && (
+        <Text style={st.moistF}>{`${Number(sample.fp_output_kg)} kg goes to Packing. The unused ${sample.back_to_blending_g} g of this sample is already included.`}</Text>
+      )}
+      <Text style={{ fontSize: 16, fontWeight: '800', color: state.color, marginTop: 6 }}>{state.text}</Text>
+      {state.open && <Button mode="contained" icon="check-decagram" buttonColor={COLORS.green} onPress={() => onFinal(sample.fp_test_id)} style={st.bigBtn} contentStyle={st.bigBtnC} labelStyle={st.bigBtnL}>Final approval</Button>}
+    </View>
+  );
+}
+// XL tab chips (the shared FilterChips is only 34 px high)
+function TabChips({ options, value, onChange }) {
+  return (
+    <View style={st.tabs}>
+      {options.map((o) => {
+        const on = value === o.value;
+        return (
+          <Pressable key={o.value} onPress={() => onChange(o.value)} style={[st.tab, on && st.tabOn]}>
+            <Text style={[st.tabT, on && { color: '#fff' }]}>{o.label}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+function TestModal({ sample, onClose, onChanged, onFinal }) {
   const { can } = useAuth();
+  const { isWide } = useLayout();
   const product = sample.product_name || '';
   const types = sample.stage !== 'POST_BLEND' ? ['MOISTURE']
     : Object.keys(NAMES).filter((k) => !ONLY[k] || ONLY[k].test(product));
@@ -44,9 +138,13 @@ function TestModal({ sample, onClose }) {
   const [rows, setRows] = useState([]);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const rawRef = useRef(null);
+  const afterRef = useRef(null);
   const test = tests.find((t) => t.test_type === type);
   const locked = !!test && (!!test.approved_at || test.result === 'FAIL');
-  const meshTest = type === 'SIEVE' || type === 'BULK_DENSITY';
+  const meshTest = type === 'SIEVE';
+  const isMoist = type === 'MOISTURE';
+  const isCooking = type === 'COOKING';   // cooking has only Save: a PASS is saved and approved in one step (server side)
 
   const load = useCallback(async () => {
     try { setTests((await api.get(`/lab-samples/${sample.id}/tests`)).data.data); } catch (e) { setErr(errMsg(e)); }
@@ -57,10 +155,13 @@ function TestModal({ sample, onClose }) {
     let live = true;
     const saved = asObj(test && test.inputs_json);
     setErr('');
-    setF({ ...DEFAULTS[type], ...(type === 'MOISTURE' ? { started_at: stamp(Date.now()), ended_at: stamp(Date.now() + 7200000) } : {}),
+    const base = { ...DEFAULTS[type], ...(isMoist ? { started_at: stamp(Date.now()), ended_at: stamp(Date.now() + 7200000) } : {}),
       ...saved, result: test && test.result !== 'PENDING' ? test.result : null,
       observations: (test && test.observations) || '',
-      ...(test && test.started_at ? { started_at: String(test.started_at).replace('T', ' ').slice(0, 16), ended_at: String(test.ended_at).replace('T', ' ').slice(0, 16) } : {}) });
+      ...(test && test.started_at ? { started_at: String(test.started_at).replace('T', ' ').slice(0, 16), ended_at: String(test.ended_at).replace('T', ' ').slice(0, 16) } : {}) };
+    // moisture: the sample weight (raw material) = dish + sample minus empty dish
+    if (isMoist && Number.isFinite(parseFloat(saved.tar_g)) && Number.isFinite(parseFloat(saved.empty_dish_g))) base.raw_g = String(r3(parseFloat(saved.tar_g) - parseFloat(saved.empty_dish_g)));
+    setF(base);
     const old = type === 'PIPERINE' ? saved.standard : saved.rows;
     setRows(old || (type === 'PIPERINE' ? [2, 3, 4, 5, 6].map((ml) => ({ ml: String(ml), absorbance: '' })) : []));
     if (meshTest && !old) {
@@ -71,81 +172,177 @@ function TestModal({ sample, onClose }) {
   }, [type, test && test.id, test && test.result]); // eslint-disable-line
 
   const set = (k) => (v) => setF((p) => ({ ...p, [k]: v }));
+  // moisture weights: tar (dish + sample) is always worked out from empty dish + raw material, so only 2 numbers are typed
+  const setW = (k) => (v) => setF((p) => {
+    const n = { ...p, [k]: v };
+    const d = parseFloat(n.empty_dish_g), r = parseFloat(n.raw_g);
+    n.tar_g = Number.isFinite(d) && Number.isFinite(r) ? String(r3(d + r)) : '';
+    return n;
+  });
+  const setStart = (date, time) => setF((p) => { const s = `${date || ''} ${time || ''}`.trim() === '' ? '' : `${date || ''} ${time || ''}`; return { ...p, started_at: s, ended_at: endOf(s) }; });
   const patch = useCallback((x) => setF((p) => ({ ...p, ...x })), []);
   const setRow = (i, k) => (v) => setRows((p) => p.map((r, n) => (n === i ? { ...r, [k]: v } : r)));
   const run = async (fn) => {
     setBusy(true); setErr('');
-    try { await fn(); await load(); } catch (e) { setErr(errMsg(e)); }
+    try { await fn(); await load(); onChanged && onChanged(); } catch (e) { setErr(errMsg(e)); }
     setBusy(false);
   };
   const save = () => run(() => {
     const body = clean(f);
     if (type === 'PIPERINE') body.standard = rows.filter((r) => r.absorbance);
     if (meshTest) body.rows = rows;
-    const url = type === 'MOISTURE' ? `/lab-samples/${sample.id}/moisture` : `/lab-samples/${sample.id}/tests/${type}`;
+    const url = isMoist ? `/lab-samples/${sample.id}/moisture` : `/lab-samples/${sample.id}/tests/${type}`;
     return api.post(url, body);
   });
   const decide = (what) => () => run(() => api.post(`/lab-samples/tests/${test.id}/${what}`, { remarks: f.remarks || undefined }));
   const retest = () => run(() => api.post(`/lab-tests/${test.id}/retest`, {}));
 
-  const w = Number(f.tar_g) - Number(f.empty_dish_g);
-  const live = type === 'MOISTURE' && f.empty_dish_g && f.tar_g && f.moisture_g && w > 0
-    ? `Sample ${w.toFixed(3)} g, moisture ${(((Number(f.tar_g) - Number(f.moisture_g)) / w) * 100).toFixed(2)} %` : '';
+  // moisture sheet maths: total = empty dish + raw material, moisture % = (total - after oven) / raw material x 100
+  const dishN = parseFloat(f.empty_dish_g), rawN = parseFloat(f.raw_g), afterN = parseFloat(f.moisture_g);
+  const totalG = Number.isFinite(dishN) && Number.isFinite(rawN) ? r3(dishN + rawN) : null;
+  const rawBad = Number.isFinite(rawN) && (rawN < MOIST_MIN - 1e-9 || rawN > MOIST_MAX + 1e-9);
+  const afterTooBig = totalG != null && Number.isFinite(afterN) && afterN > totalG;
+  const afterTooSmall = Number.isFinite(dishN) && Number.isFinite(afterN) && afterN < dishN;
+  const moistureP = totalG != null && Number.isFinite(afterN) && !afterTooBig && !afterTooSmall && rawN > 0 ? Math.round(((totalG - afterN) / rawN) * 10000) / 100 : null;
+
   const results = asObj(test && test.results_json);
-  const field = (k, label) => <FormField key={k} label={label} numeric value={String(f[k] ?? '')} onChangeText={set(k)} editable={!locked} />;
+  // ASTA colour = (absorbance x 16.4) / 0.3 g, cut to 2 decimals like the notebook (1.986 -> 108.56)
+  const ASTA_F = 16.4;
+  const astaW = Number(f.sample_g) > 0 ? Number(f.sample_g) : 0.3;
+  const astaAbs = parseFloat(f.absorbance);
+  const astaV = Number.isFinite(astaAbs) ? Math.floor(((astaAbs * ASTA_F) / astaW) * 100 + 1e-9) / 100 : null;
+  const mt = tests.find((t) => t.test_type === 'MOISTURE');   // moisture of this same sample, shown in the sieve sheet header
+  const moistSaved = mt ? asObj(mt.results_json).moisture_pct ?? null : null;
+  const field = (k, label) => <FormField key={k} label={label} numeric value={String(f[k] ?? '')} onChangeText={set(k)} editable={!locked} style={XL} />;
+  const editable = !locked;
+  const showSave = !locked && can('lab_test', 'create');
+  const showApprove = !isCooking && !!test && !test.approved_at && can('qc', 'approve');
 
   return (
-    <ModalShell visible onDismiss={onClose} busy={busy} icon="flask-outline" maxWidth={680}
+    <ModalShell visible onDismiss={onClose} busy={busy} icon="flask-outline" maxWidth={1040}
       title={`${sample.sample_no} ${NAMES[type]}`} subtitle={[sample.material_name || product, sample.batch_no].filter(Boolean).join(', ')}>
-      <ScrollView>
-        {types.length > 1 && <FilterChips options={types.map((k) => ({ value: k, label: NAMES[k] }))} value={type} onChange={setType} />}
-        {!!test && <Badge tone={test.approved_at ? (Number(test.qc_approved_qty) > 0 ? 'ok' : 'danger') : 'warn'}
-          text={test.approved_at ? (Number(test.qc_approved_qty) > 0 ? 'Approved' : 'Rejected') : test.result} />}
-        {(FIELDS[type] || []).map(([k, label]) => field(k, label))}
-        {type === 'MOISTURE' && (
-          <FormRow>
-            <FormField label="Start (YYYY-MM-DD HH:mm)" value={f.started_at || ''} onChangeText={set('started_at')} editable={!locked} />
-            <FormField label="End (YYYY-MM-DD HH:mm)" value={f.ended_at || ''} onChangeText={set('ended_at')} editable={!locked} />
-          </FormRow>
+      <View>
+        {sample.stage === 'POST_BLEND' && (
+          <Text style={{ fontSize: 16, fontWeight: '700', color: COLORS.textSoft, marginBottom: 10 }}>
+            {`Sample ${sample.sample_qty_g} g  ·  used ${sample.used_g ?? 0} g  ·  back to blending ${sample.back_to_blending_g ?? sample.sample_qty_g} g`}
+          </Text>
         )}
-        {!!live && <Text style={{ fontWeight: '800', marginBottom: 8 }}>{live}</Text>}
-        {meshTest && <SieveTimer key={`${type}-${test ? test.id : 0}`} id={`${sample.id}-${type}-${test ? test.id : 0}`} data={f} onChange={patch} locked={locked} />}
-        {(meshTest || type === 'PIPERINE') && rows.map((r, i) => (
-          <FormRow key={i}>
-            {meshTest ? <Text style={{ fontWeight: '700' }}>{`${r.mesh} mesh, d ${r.d_mm}`}</Text>
-              : <FormField label="Volume (ml)" numeric value={String(r.ml)} onChangeText={setRow(i, 'ml')} editable={!locked} />}
-            {(type === 'SIEVE' ? [['retained_g', 'Retained (g)']] : type === 'BULK_DENSITY' ? [['gross_g', 'Gross (g)'], ['tare_g', 'Tare (g)']] : [['absorbance', 'Absorbance']])
-              .map(([k, label]) => <FormField key={k} label={label} numeric value={String(r[k] ?? '')} onChangeText={setRow(i, k)} editable={!locked} />)}
-          </FormRow>
-        ))}
-        {SHOW.filter(([k]) => results[k] != null && !(type !== 'MOISTURE' && k === 'sample_g'))
-          .map(([k, label]) => <Text key={k} style={{ fontWeight: '800', color: COLORS.ok }}>{`${label}: ${results[k]}`}</Text>)}
-        <SelectField label="Result" value={f.result} options={RESULTS} onChange={set('result')} disabled={locked} />
-        <FormField label="Observations" value={f.observations || ''} onChangeText={set('observations')} editable={!locked} maxLength={500} />
+        {types.length > 1 && <TabChips options={types.map((k) => ({ value: k, label: NAMES[k] }))} value={type} onChange={setType} />}
+        {!!test && <View style={{ alignSelf: 'flex-start', marginBottom: 8 }}><Badge tone={test.approved_at ? (Number(test.qc_approved_qty) > 0 ? 'ok' : 'danger') : 'warn'}
+          text={test.approved_at ? (Number(test.qc_approved_qty) > 0 ? 'Approved' : 'Rejected') : test.result} /></View>}
+
+        {isMoist ? (
+          <>
+            <Text style={st.stepH}>1 · Weigh the sample</Text>
+            <View style={st.sheet}>
+              <WeighRow label="Empty dish" hint="tare weight" value={f.empty_dish_g ?? ''} onChange={setW('empty_dish_g')} editable={editable} autoFocus={editable && !f.empty_dish_g} onNext={() => rawRef.current && rawRef.current.focus()} />
+              <WeighRow sign="+" label="Raw material" hint={`sample weight, ${MOIST_MIN} to ${MOIST_MAX} g`} value={f.raw_g ?? ''} onChange={setW('raw_g')} editable={editable} inputRef={rawRef} onNext={() => afterRef.current && afterRef.current.focus()} />
+              <CalcRow sign="=" label="Total (dish + sample)" value={totalG == null ? '-' : `${totalG.toFixed(3)} g`} last />
+            </View>
+            {rawBad && <Text style={st.warn}>{`Raw material must be ${MOIST_MIN} to ${MOIST_MAX} g`}</Text>}
+
+            <Text style={st.stepH}>2 · After 2 hours in the oven</Text>
+            <View style={st.sheet}>
+              {editable ? (
+                <View style={{ paddingTop: 14 }}>
+                  <FormRow>
+                    <DateField floating label="Start date" value={(f.started_at || '').slice(0, 10)} onChangeText={(d) => setStart(d, (f.started_at || '').slice(11, 16))} />
+                    <TimeField label="Start time" value={(f.started_at || '').slice(11, 16)} onChangeText={(tm) => setStart((f.started_at || '').slice(0, 10), tm)} />
+                  </FormRow>
+                </View>
+              ) : <CalcRow label="Start" value={f.started_at || '-'} />}
+              <CalcRow label={editable ? 'Ready at' : 'End'} value={editable ? `${(f.ended_at || '').slice(11, 16) || '-'}${leftText(f.ended_at) ? `  ·  ${leftText(f.ended_at)}` : ''}` : (f.ended_at || '-')} />
+              <WeighRow label="Weight after oven" hint="dish + dried material" value={f.moisture_g ?? ''} onChange={setW('moisture_g')} editable={editable} inputRef={afterRef} />
+              <WeighRow label="Oven temperature" unit="°C" value={f.temperature_c ?? ''} onChange={set('temperature_c')} editable={editable} last />
+            </View>
+            <View style={[st.moist, moistureP != null && { backgroundColor: COLORS.okBg, borderColor: COLORS.ok }]}>
+              <View style={{ flex: 1 }}>
+                <Text style={st.moistL}>Moisture</Text>
+                <Text style={st.moistF}>{afterTooBig ? 'Weight after oven is more than total' : afterTooSmall ? 'Weight after oven is less than the empty dish' : '(total − after oven) ÷ raw material × 100'}</Text>
+              </View>
+              <Text style={[st.moistV, moistureP == null && { color: COLORS.grey }]}>{moistureP == null ? '-' : `${moistureP.toFixed(2)} %`}</Text>
+            </View>
+            <Text style={st.stepH}>3 · Note and result</Text>
+          </>
+        ) : (
+          <>
+            {meshTest && (
+              <View style={st.info}>
+                {[['Date', stamp(Date.now()).slice(0, 10)], ['Name', product || sample.material_name || '-'], ['Code', sample.batch_no || '-'],
+                  ['Moisture %', moistSaved != null ? String(moistSaved) : '-'], ['BD', 'input'], ['Total weight', sample.blended_kg != null ? `${Number(sample.blended_kg)} kg` : '-']].map(([k, v]) => (
+                  <View key={k} style={st.infoI}>
+                    <Text style={st.infoK}>{k}</Text>
+                    {v === 'input' && !locked
+                      ? <TextInput value={String(f.bd ?? '')} onChangeText={(x) => set('bd')(x.replace(/[^0-9.]/g, ''))} keyboardType="decimal-pad" placeholder="0.00" placeholderTextColor="#C9BBAE" style={st.infoIn} />
+                      : <Text style={st.infoV} numberOfLines={1}>{v === 'input' ? (f.bd || '-') : v}</Text>}
+                  </View>
+                ))}
+              </View>
+            )}
+            {pairs(FIELDS[type] || []).map((pr, i) => (
+              <FormRow key={i}>{pr.map(([k, label]) => field(k, label))}</FormRow>
+            ))}
+            {type === 'COLOUR' && (
+              <View style={[st.moist, astaV != null && { backgroundColor: COLORS.okBg, borderColor: COLORS.ok }]}>
+                <View style={{ flex: 1 }}>
+                  <Text style={st.moistL}>ASTA colour</Text>
+                  <Text style={st.formula}>{`( ${Number.isFinite(astaAbs) ? f.absorbance : 'observation'} × ${ASTA_F} ) ÷ ${astaW}`}</Text>
+                </View>
+                <Text style={[st.moistV, astaV == null && { color: COLORS.grey }]}>{astaV == null ? '-' : `= ${astaV.toFixed(2)}`}</Text>
+              </View>
+            )}
+            {meshTest && <SieveTimer key={`${type}-${test ? test.id : 0}`} id={`${sample.id}-${type}-${test ? test.id : 0}`} data={f} onChange={patch} locked={locked} />}
+            {meshTest && <SieveSheet rows={rows} onRow={setRow} sampleG={f.sample_g} locked={locked} mode={type} />}
+            {type === 'PIPERINE' && rows.map((r, i) => (
+              <FormRow key={i}>
+                <FormField label="Volume (ml)" numeric value={String(r.ml)} onChangeText={setRow(i, 'ml')} editable={!locked} style={XL} />
+                <FormField label="Absorbance" numeric value={String(r.absorbance ?? '')} onChangeText={setRow(i, 'absorbance')} editable={!locked} style={XL} />
+              </FormRow>
+            ))}
+            {SHOW.filter(([k]) => results[k] != null && k !== 'sample_g' && !meshTest && type !== 'COLOUR')
+              .map(([k, label]) => <Text key={k} style={{ fontSize: 16, fontWeight: '800', color: COLORS.ok, marginBottom: 4 }}>{`${label}: ${results[k]}`}</Text>)}
+          </>
+        )}
+
+        <Text style={st.resL}>Result</Text>
+        <View style={st.chips}>
+          {RESULTS.map((r) => {
+            const on = f.result === r; const [fg, bg] = CHIP[r];
+            return (
+              <Pressable key={r} disabled={locked} onPress={() => set('result')(r)} style={[st.chip, on && { backgroundColor: bg, borderColor: fg }, locked && { opacity: 0.6 }]}>
+                <Text style={[st.chipT, on && { color: fg }]}>{r}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        <FormField label={isMoist ? 'Note (optional)' : 'Observations'} value={f.observations || ''} onChangeText={set('observations')} editable={!locked} maxLength={500} style={XL} />
         <ErrorBox text={err} />
-        {!locked && can('lab_test', 'create') && <Button mode="contained" loading={busy} disabled={busy} onPress={save}>Save result</Button>}
-        {!!test && !test.approved_at && can('qc', 'approve') && (
-          <View>
-            <FormField label="Approval remarks (needed to reject)" value={f.remarks || ''} onChangeText={set('remarks')} maxLength={255} />
-            {test.result === 'PASS' && <Button mode="contained" buttonColor={COLORS.green} disabled={busy} onPress={decide('approve')}>Approve saved result</Button>}
-            {test.result === 'PASS' && <Button textColor={COLORS.danger} disabled={busy || !f.remarks} onPress={decide('reject')}>Reject</Button>}
+        {showSave && <Button mode="contained" loading={busy} disabled={busy} onPress={save} style={st.bigBtn} contentStyle={st.bigBtnC} labelStyle={st.bigBtnL}>Save result</Button>}
+        {showApprove && (
+          <View style={st.approve}>
+            <FormField label="Approval remarks (needed to reject)" value={f.remarks || ''} onChangeText={set('remarks')} maxLength={255} style={XL} />
+            {test.result === 'PASS' && <Button mode="contained" buttonColor={COLORS.green} disabled={busy} onPress={decide('approve')} style={st.bigBtn} contentStyle={st.bigBtnC} labelStyle={st.bigBtnL}>Approve saved result</Button>}
+            {test.result === 'PASS' && <Button textColor={COLORS.danger} disabled={busy || !f.remarks} onPress={decide('reject')} style={{ marginTop: 6 }} contentStyle={st.bigBtnC} labelStyle={{ fontSize: 16, fontWeight: '800' }}>Reject</Button>}
           </View>
         )}
         {!!test && (['FAIL', 'HOLD'].includes(test.result) || (test.approved_at && !Number(test.qc_approved_qty))) && can('lab_test', 'edit')
-          && <Button icon="refresh" disabled={busy} onPress={retest}>Retest</Button>}
-      </ScrollView>
+          && <Button icon="refresh" disabled={busy} onPress={retest} contentStyle={st.bigBtnC} labelStyle={{ fontSize: 16, fontWeight: '800' }}>Retest</Button>}
+        {sample.stage === 'POST_BLEND' && <FinalCard sample={sample} onFinal={onFinal} />}
+      </View>
     </ModalShell>
   );
 }
 
-export default function SamplePanel() {
+export default function SamplePanel({ fixedStage } = {}) {   // fixedStage = 'POST_BLEND' when opened from the Post Sensory Process menu (no stage chips)
   const { can } = useAuth();
-  const [stage, setStage] = useState('PURCHASE');
+  const { isWide, pad } = useLayout();
+  const [stage, setStage] = useState(fixedStage || 'PURCHASE');
   const [items, setItems] = useState(null);
   const [sources, setSources] = useState([]);
   const [source, setSource] = useState(null);
   const [qty, setQty] = useState('11');
   const [open, setOpen] = useState(null);
+  const [finalId, setFinalId] = useState(null);   // finished-product test opened for final approval
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -155,35 +352,96 @@ export default function SamplePanel() {
       setItems(a.data.data.items); setSources(b.data.data); setErr('');
     } catch (e) { setErr(errMsg(e)); setItems([]); }
   }, [stage]);
-  useEffect(() => { setItems(null); setSource(null); setQty(stage === 'POST_BLEND' ? '1500' : '11'); load(); }, [load, stage]);
+  useEffect(() => { setItems(null); setSource(null); setQty(stage === 'POST_BLEND' ? '' : '11'); load(); }, [load, stage]);
 
   const collect = async () => {
     setBusy(true); setErr('');
     const key = { PURCHASE: 'grn_detail_id', POST_BATCH: 'batching_detail_id', POST_BLEND: 'blending_id' }[stage];
-    try { await api.post('/lab-samples', { stage, [key]: source, sample_qty_g: qty }); setSource(null); await load(); } catch (e) { setErr(errMsg(e)); }
+    if (!(Number(qty) > 0)) { setErr('Enter the sample quantity in grams'); setBusy(false); return; }
+    try { await api.post('/lab-samples', { stage, [key]: source, sample_qty_g: qty }); setSource(null); if (stage === 'POST_BLEND') setQty(''); await load(); } catch (e) { setErr(errMsg(e)); }
     setBusy(false);
   };
   const columns = [
     { key: 'sample_no', title: 'Sample', flex: 1.4, render: (s) => <CellMain title={s.sample_no} sub={[s.material_name || s.product_name, s.batch_no].filter(Boolean).join(', ')} /> },
     { key: 'sample_qty_g', title: 'Collected (g)', flex: 0.8, align: 'right' },
-    { key: 'moisture_result', title: 'Moisture', flex: 0.8, render: (s) => <Text>{s.moisture_result || 'Not tested'}</Text> },
+    ...(stage === 'POST_BLEND' ? [
+      { key: 'tests_done', title: 'Tests approved', flex: 1,
+        render: (s) => <Text style={{ fontWeight: '800', color: s.tests_failed ? COLORS.danger : s.tests_done === s.tests_total ? COLORS.ok : COLORS.textSoft }}>{`${s.tests_done} of ${s.tests_total}${s.tests_failed ? '  (failed)' : ''}`}</Text> },
+      { key: 'used_g', title: 'Used (g)', flex: 0.7, align: 'right' },
+      { key: 'back_to_blending_g', title: 'Back to blending (g)', flex: 1, align: 'right' },
+      { key: 'fp_qc_status', title: 'Final approval', flex: 1.4, render: (s) => { const f = finalState(s); return <Text style={{ fontWeight: '800', color: f.color }}>{f.text}</Text>; } },
+    ] : [{ key: 'moisture_result', title: 'Moisture', flex: 0.8, render: (s) => <Text>{s.moisture_result || 'Not tested'}</Text> }]),
   ];
 
   return (
     <View style={{ flex: 1 }}>
-      <FilterChips options={STAGES} value={stage} onChange={setStage} />
+      {!fixedStage && <FilterChips options={STAGES} value={stage} onChange={setStage} />}
       {can('lab_test', 'create') && (
-        <FormRow>
-          <SelectField label="Take a sample from" value={source} options={sources.map((s) => ({ value: s.id, label: s.label }))} onChange={setSource} />
-          <FormField label="Sample quantity (g)" numeric value={qty} onChangeText={setQty} />
-          <Button mode="contained" disabled={!source || busy} loading={busy} onPress={collect}>Collect sample</Button>
-        </FormRow>
+        <View style={[st.card, { marginHorizontal: pad }]}>
+          <Text style={st.cardT}>Take a new sample</Text>
+          <Text style={st.cardH}>{stage === 'POST_BLEND' ? 'Pick the blended batch, weigh the powder you take out, and type the grams.' : 'Pick the source and type the sample grams.'}</Text>
+          <View style={{ flexDirection: isWide ? 'row' : 'column', alignItems: isWide ? 'flex-start' : 'stretch' }}>
+            <View style={{ flex: isWide ? 2 : undefined, marginRight: isWide ? 12 : 0 }}>
+              <SelectField label="Batch / source" value={source} options={sources.map((s) => ({ value: s.id, label: s.label }))} onChange={setSource} />
+            </View>
+            <View style={{ flex: isWide ? 1 : undefined, marginRight: isWide ? 12 : 0 }}>
+              <FormField label="Sample quantity (g)" numeric value={qty} onChangeText={setQty} />
+            </View>
+            <Button mode="contained" icon="test-tube" disabled={!source || !(Number(qty) > 0) || busy} loading={busy} onPress={collect}
+              style={[st.btn, !isWide && { marginTop: 4 }]} contentStyle={{ height: 48 }}>Collect sample</Button>
+          </View>
+        </View>
       )}
-      <ErrorBox text={err} />
+      {!!err && <View style={{ paddingHorizontal: pad }}><ErrorBox text={err} /></View>}
       <DataTable columns={columns} data={items || []} noun="sample" keyExtractor={(s) => String(s.id)} loading={items === null}
         onRetry={load} onRowPress={setOpen} emptyIcon="flask-outline" emptyTitle="No samples" emptyMessage="Choose a source above and collect a sample."
-        card={(s) => ({ icon: 'flask-outline', title: s.sample_no, subtitle: s.material_name || s.product_name, right: s.moisture_result || 'Not tested' })} />
-      {!!open && <TestModal sample={open} onClose={() => { setOpen(null); load(); }} />}
+        card={(s) => ({ icon: 'flask-outline', title: s.sample_no, subtitle: s.material_name || s.product_name, right: stage === 'POST_BLEND' ? finalState(s).text : s.moisture_result || 'Not tested' })} />
+      {!!open && <TestModal sample={(items || []).find((x) => x.id === open.id) || open} onChanged={load} onClose={() => { setOpen(null); load(); }}
+        onFinal={(id) => { setOpen(null); setFinalId(id); }} />}
+      <LabTestModal id={finalId} onDismiss={() => { setFinalId(null); load(); }} onChanged={load} />
     </View>
   );
 }
+const st = StyleSheet.create({
+  card: { marginTop: 14, backgroundColor: '#fff', borderRadius: 14, borderWidth: 1, borderColor: COLORS.border, padding: 14 },
+  cardT: { fontSize: 15, fontWeight: '800', color: COLORS.text },
+  cardH: { fontSize: 12.5, fontWeight: '500', color: COLORS.grey, marginTop: 2, marginBottom: 12 },
+  btn: { borderRadius: 10, alignSelf: 'flex-start', minWidth: 170 },
+  // XL popup styles
+  info: { flexDirection: 'row', flexWrap: 'wrap', backgroundColor: COLORS.surface2, borderRadius: 14, borderWidth: 1, borderColor: COLORS.border, paddingHorizontal: 16, paddingVertical: 10, marginBottom: 12 },
+  infoI: { minWidth: 120, flex: 1, paddingVertical: 4, paddingRight: 12 },
+  infoK: { fontSize: 12, fontWeight: '800', letterSpacing: 0.5, color: COLORS.grey },
+  infoV: { fontSize: 17, fontWeight: '800', color: COLORS.text, marginTop: 1 },
+  infoIn: { height: 36, marginTop: 2, borderWidth: 1, borderColor: COLORS.border, borderRadius: 8, backgroundColor: '#fff', paddingHorizontal: 8, fontSize: 16, fontWeight: '800', color: COLORS.text },
+  tabs: { flexDirection: 'row', flexWrap: 'wrap', marginBottom: 10 },
+  tab: { height: 46, borderRadius: 23, paddingHorizontal: 22, marginRight: 10, marginBottom: 8, backgroundColor: '#fff', borderWidth: 1, borderColor: COLORS.border, alignItems: 'center', justifyContent: 'center' },
+  tabOn: { backgroundColor: COLORS.text, borderColor: COLORS.text },
+  tabT: { fontSize: 16, fontWeight: '700', color: COLORS.textSoft },
+  stepH: { fontSize: 16, fontWeight: '800', color: COLORS.textSoft, marginTop: 8, marginBottom: 10 },
+  sheet: { backgroundColor: '#fff', borderRadius: 16, borderWidth: 1, borderColor: COLORS.border, paddingHorizontal: 18, marginBottom: 12 },
+  wr: { flexDirection: 'row', alignItems: 'center', minHeight: 74, borderBottomWidth: 1, borderBottomColor: COLORS.line },
+  wSign: { width: 24, fontSize: 20, fontWeight: '800', color: COLORS.grey },
+  wLabel: { fontSize: 18, fontWeight: '700', color: COLORS.text },
+  wHint: { fontSize: 13.5, fontWeight: '500', color: COLORS.grey, marginTop: 2 },
+  wInput: { width: 200, height: 54, borderWidth: 1, borderColor: COLORS.border, borderRadius: 10, backgroundColor: COLORS.surface2, paddingHorizontal: 14, fontSize: 22, fontWeight: '800', color: COLORS.text },
+  wFixed: { fontSize: 22, fontWeight: '800', color: COLORS.text },
+  wCalc: { fontSize: 22, fontWeight: '800', color: COLORS.text },
+  wUnit: { width: 34, marginLeft: 8, fontSize: 16, fontWeight: '700', color: COLORS.grey },
+  warn: { fontSize: 14, fontWeight: '700', color: COLORS.danger, marginBottom: 8 },
+  moist: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surface2, borderRadius: 16, borderWidth: 1, borderColor: COLORS.border, paddingHorizontal: 20, paddingVertical: 18, marginBottom: 12 },
+  moistL: { fontSize: 16, fontWeight: '800', color: COLORS.textSoft },
+  formula: { fontSize: 22, fontWeight: '800', color: COLORS.text, marginTop: 4 },
+  moistF: { fontSize: 13.5, fontWeight: '500', color: COLORS.grey, marginTop: 2 },
+  moistV: { fontSize: 38, fontWeight: '800', color: COLORS.ok },
+  meshRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 2 },
+  meshL: { width: 190, fontSize: 18, fontWeight: '800', color: COLORS.text, marginRight: 12 },
+  resL: { fontSize: 14, fontWeight: '800', letterSpacing: 0.6, color: COLORS.grey, marginTop: 6, marginBottom: 8 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', marginBottom: 10 },
+  chip: { minWidth: 120, height: 52, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 22, borderRadius: 26, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#fff', marginRight: 10, marginBottom: 6 },
+  chipT: { fontSize: 17, fontWeight: '800', color: COLORS.grey },
+  bigBtn: { borderRadius: 12, marginTop: 6 },
+  bigBtnC: { height: 58 },
+  bigBtnL: { fontSize: 18, fontWeight: '800' },
+  final: { marginTop: 16, backgroundColor: COLORS.surface2, borderRadius: 16, borderWidth: 1, borderColor: COLORS.border, paddingHorizontal: 20, paddingVertical: 16 },
+  approve: { marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: COLORS.line },
+});

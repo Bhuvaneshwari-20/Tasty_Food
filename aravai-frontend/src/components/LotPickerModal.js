@@ -1,120 +1,110 @@
-// New pre-batch plan: product -> recipe materials -> kg for each. Saving allocates stock lots (FIFO) and creates the lab test requests.
-import React, { useEffect, useRef, useState } from 'react';
+// Change stock lot (replacement stock) of ONE pre sensory plan material: pick other lots, kg per lot, total must equal the planned kg.
+// The new lots get their own lab test request. Props: item (plan item, null = closed), onDismiss, onSaved.
+import React, { useEffect, useState } from 'react';
 import { View, TextInput, Pressable, StyleSheet } from 'react-native';
 import { Text, ActivityIndicator } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import api, { errMsg } from '../api';
 import ModalShell from './ModalShell';
-import SelectField from './SelectField';
 import FormField from './FormField';
 import { ErrorBox, InfoBox, ModalFooter } from './FormBits';
-import useOptions from '../hooks/useOptions';
+import { LabStateBadge } from './LabStateBadge';
 import { COLORS, fmt } from '../theme';
 
 const r3 = (n) => Math.round(n * 1000) / 1000;
-const stockKg = (i) => Number(i.current_stock || 0) / (String(i.unit || '').toUpperCase() === 'GRAM' ? 1000 : 1);
-const numeric = (t) => { let x = String(t).replace(/[^0-9.]/g, ''); const i = x.indexOf('.'); return i === -1 ? x : x.slice(0, i + 1) + x.slice(i + 1).replace(/\./g, ''); };
-const fetchRecipe = async (productId) => {
-  const l = (await api.get('/recipes', { params: { product_id: productId, active: 'true', limit: 1 } })).data.data.items;
-  if (!l.length) return null;
-  return (await api.get(`/recipes/${l[0].id}`)).data.data;
-};
+const fac = (u) => (String(u || '').toUpperCase() === 'GRAM' ? 1000 : 1);
+const numeric = (t) => { const x = String(t).replace(/[^0-9.]/g, ''); const i = x.indexOf('.'); return i === -1 ? x : x.slice(0, i + 1) + x.slice(i + 1).replace(/\./g, ''); };
 
-// productId (optional) fixes the product, required (optional) = { material_id: kg } prefilled from a production request
-export default function PreBatchPlanModal({ visible, onDismiss, onSaved, productId: fixedProduct, required }) {
-  const products = useOptions('/products', { active: 'true' }, (p) => ({ value: p.id, label: p.product_name }), visible);
-  const [productId, setProductId] = useState(null);
-  const [recipe, setRecipe] = useState(null);
-  const [rows, setRows] = useState({});   // material_id -> { on, kg }
-  const [notes, setNotes] = useState('');
+export default function LotPickerModal({ item, onDismiss, onSaved }) {
+  const visible = !!item;
+  const [lots, setLots] = useState([]);
+  const [sel, setSel] = useState({});       // lot_id -> kg (text)
+  const [reason, setReason] = useState('');
   const [loading, setLoading] = useState(false);
-  const [errors, setErrors] = useState({});
-  const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
-  const savingRef = useRef(false);
+  const [err, setErr] = useState('');
+  const f = item ? fac(item.unit) : 1;
+  const need = item ? Number(item.required_kg) : 0;
 
   useEffect(() => {
-    if (visible) { setProductId(fixedProduct || null); setRecipe(null); setRows({}); setNotes(''); setErrors({}); setErr(''); setSaving(false); savingRef.current = false; }
-  }, [visible]); // eslint-disable-line
-
-  useEffect(() => {
-    setRecipe(null); setRows({}); setErrors({}); setLoading(false);
-    if (!visible || !productId) return undefined;
+    if (!item) return undefined;
     let live = true;
+    setLots([]); setReason(''); setErr(''); setSaving(false); setLoading(true);
+    // start from the lots the plan uses now
+    setSel(Object.fromEntries((item.allocations || []).map((a) => [a.lot_id, String(r3(a.qty / f))])));
     (async () => {
-      setLoading(true); setErr('');
       try {
-        const r = await fetchRecipe(productId);
-        if (!live) return;
-        if (!r) { setErr('This product has no active recipe. Create the recipe first.'); } else {
-          setRecipe(r);
-          setRows(Object.fromEntries(r.ingredients.map((i) => [i.material_id, { on: true, kg: required && required[i.material_id] != null ? String(r3(Number(required[i.material_id]))) : '' }])));
-        }
+        const r = (await api.get('/prebatch/lots', { params: { material_id: item.material_id } })).data.data.items;
+        if (live) setLots(r);
       } catch (e) { if (live) setErr(errMsg(e)); }
       if (live) setLoading(false);
     })();
     return () => { live = false; };
-  }, [productId, visible]); // eslint-disable-line
+  }, [item]); // eslint-disable-line
 
-  const setRow = (id, patch) => setRows((p) => ({ ...p, [id]: { ...p[id], ...patch } }));
-  const chosen = recipe ? recipe.ingredients.filter((i) => rows[i.material_id] && rows[i.material_id].on) : [];
-  const total = r3(chosen.reduce((a, i) => a + (Number(rows[i.material_id].kg) || 0), 0));
+  const kgOf = (l) => r3(Number(l.remaining_qty) / f);
+  const total = r3(Object.values(sel).reduce((a, x) => a + (Number(x) || 0), 0));
+  const diff = r3(need - total);
+  const toggle = (l) => setSel((p) => {
+    const n = { ...p };
+    if (n[l.id] !== undefined) { delete n[l.id]; return n; }
+    const others = Object.values(n).reduce((a, x) => a + (Number(x) || 0), 0);
+    n[l.id] = String(r3(Math.min(kgOf(l), Math.max(need - others, 0))));
+    return n;
+  });
+  const setKg = (l, x) => setSel((p) => ({ ...p, [l.id]: numeric(x) }));
 
   const save = async () => {
-    if (savingRef.current) return;
-    const e = {};
-    if (!productId) e.product = 'Select the product';
-    if (!chosen.length) e.total = 'Select at least one raw material';
-    chosen.forEach((i) => {
-      const kg = Number(rows[i.material_id].kg);
-      if (!(kg > 0)) e[`m${i.material_id}`] = 'Enter the kg needed';
-      else if (kg > stockKg(i) + 0.0005) e[`m${i.material_id}`] = `Only ${fmt(stockKg(i))} kg in stock`;
-    });
-    setErrors(e);
-    if (Object.keys(e).length || !recipe) return;
-    savingRef.current = true; setSaving(true); setErr('');
+    if (saving) return;
+    if (!reason.trim()) { setErr('Enter the reason for changing the stock lot'); return; }
+    if (Math.abs(diff) > 0.0005) { setErr(`Selected lots give ${fmt(total)} kg, the plan needs ${fmt(need)} kg`); return; }
+    const chosen = lots.filter((l) => sel[l.id] !== undefined);
+    const bad = chosen.find((l) => !(Number(sel[l.id]) > 0) || Number(sel[l.id]) > kgOf(l) + 0.0005);
+    if (bad) { setErr(`Lot ${bad.lot_no}: enter a quantity up to ${fmt(kgOf(bad))} kg`); return; }
+    setSaving(true); setErr('');
     try {
-      const r = await api.post('/prebatch', { product_id: productId, recipe_id: recipe.id, notes: notes.trim() || undefined,
-        items: chosen.map((i) => ({ material_id: i.material_id, required_kg: Number(rows[i.material_id].kg) })) });
-      setSaving(false); savingRef.current = false;
-      onSaved && onSaved(r.data.data);
-    } catch (x) { setErr(errMsg(x)); setSaving(false); savingRef.current = false; }
+      await api.put(`/prebatch/items/${item.id}/allocations`, { reason: reason.trim(), allocations: chosen.map((l) => ({ lot_id: l.id, qty_kg: Number(sel[l.id]) })) });
+      setSaving(false);
+      onSaved && onSaved();
+    } catch (e) { setErr(errMsg(e)); setSaving(false); }
   };
 
   return (
-    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="flask-outline" maxWidth={760} title="New Pre-Batch Plan"
-      subtitle="Raw materials are lab-tested before Batching starts"
-      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} disabled={!recipe || !chosen.length} label="Create plan & request tests" />}>
+    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="swap-horizontal" maxWidth={640}
+      title="Change stock lot" subtitle={item ? `${item.material_name} · plan needs ${fmt(need)} kg` : ''}
+      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} label="Save lots" />}>
       <View>
-        <SelectField label="Product *" value={productId} options={products} onChange={setProductId} error={errors.product} disabled={!!fixedProduct} />
-        {loading && <View style={{ alignItems: 'center', margin: 16 }}><ActivityIndicator color={COLORS.primary} /><Text style={s.sub}>Loading recipe…</Text></View>}
-        {!!recipe && (
-          <View>
-            <InfoBox text="Stock lots are reserved first-in-first-out for these quantities and a lab test is requested for every lot that is not already approved. Weigh exactly these quantities when you start Batching." />
-            {recipe.ingredients.map((i) => {
-              const r = rows[i.material_id] || {};
-              return (
-                <View key={i.material_id} style={[s.row, !r.on && { opacity: 0.55 }]}>
-                  <Pressable onPress={() => setRow(i.material_id, { on: !r.on })} hitSlop={8} accessibilityRole="checkbox" accessibilityState={{ checked: !!r.on }}>
-                    <MCI name={r.on ? 'checkbox-marked' : 'checkbox-blank-outline'} size={26} color={r.on ? COLORS.primary : COLORS.grey} />
-                  </Pressable>
-                  <View style={{ flex: 1, marginLeft: 10 }}>
-                    <Text style={s.name} numberOfLines={1}>{i.material_name}</Text>
-                    <Text style={s.sub}>{`${i.material_code} · Stock ${fmt(stockKg(i))} kg`}</Text>
-                    {!!errors[`m${i.material_id}`] && <Text style={s.err}>{errors[`m${i.material_id}`]}</Text>}
-                  </View>
-                  <TextInput value={r.kg || ''} editable={!!r.on} onChangeText={(x) => setRow(i.material_id, { kg: numeric(x) })} placeholder="kg" placeholderTextColor="#B8A99C"
-                    keyboardType="decimal-pad" textAlign="center"
-                    style={[s.input, !!errors[`m${i.material_id}`] && { borderColor: COLORS.danger, backgroundColor: COLORS.dangerBg }]} />
-                  <Text style={s.kg}>kg</Text>
+        <InfoBox text="Pick the lots to use and the kg from each. A lot that is not lab-approved yet gets a new lab test request." />
+        {loading && <View style={{ alignItems: 'center', margin: 16 }}><ActivityIndicator color={COLORS.primary} /></View>}
+        {!loading && !lots.length && <Text style={s.sub}>No stock lot with quantity left for this material.</Text>}
+        {lots.map((l) => {
+          const on = sel[l.id] !== undefined;
+          return (
+            <View key={l.id} style={[s.card, on && { borderColor: COLORS.primary }]}>
+              <Pressable onPress={() => toggle(l)} hitSlop={8} style={s.head} accessibilityRole="checkbox" accessibilityState={{ checked: on }}>
+                <MCI name={on ? 'checkbox-marked' : 'checkbox-blank-outline'} size={24} color={on ? COLORS.primary : COLORS.grey} />
+                <View style={{ flex: 1, marginLeft: 10 }}>
+                  <Text style={s.name}>{l.lot_no}{l.grn_no ? ` · ${l.grn_no}` : l.source === 'OPENING' ? ' · opening stock' : ''}</Text>
+                  <Text style={s.sub}>{`${fmt(kgOf(l))} kg left`}</Text>
                 </View>
-              );
-            })}
-            <View style={s.total}><Text style={s.totalT}>Total to test</Text><Text style={s.totalT}>{fmt(total)} kg</Text></View>
-            <FormField label="Notes (optional)" value={notes} onChangeText={setNotes} maxLength={255} />
-          </View>
-        )}
-        <ErrorBox text={errors.total || err} />
+                <LabStateBadge lab={l.lab} />
+              </Pressable>
+              {on && (
+                <View style={s.qtyRow}>
+                  <Text style={s.lbl}>Use from this lot</Text>
+                  <TextInput value={sel[l.id]} onChangeText={(x) => setKg(l, x)} keyboardType="decimal-pad" textAlign="center" style={s.input} />
+                  <Text style={s.sub}> kg</Text>
+                </View>
+              )}
+            </View>
+          );
+        })}
+        <View style={[s.total, Math.abs(diff) > 0.0005 && { backgroundColor: COLORS.warnBg }]}>
+          <Text style={[s.totalT, Math.abs(diff) > 0.0005 && { color: COLORS.warn }]}>Selected</Text>
+          <Text style={[s.totalT, Math.abs(diff) > 0.0005 && { color: COLORS.warn }]}>{`${fmt(total)} / ${fmt(need)} kg`}</Text>
+        </View>
+        <FormField label="Reason *" value={reason} onChangeText={setReason} maxLength={255} />
+        <ErrorBox text={err} />
       </View>
     </ModalShell>
   );
@@ -122,11 +112,12 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
 
 const s = StyleSheet.create({
   sub: { fontSize: 12, fontWeight: '600', color: COLORS.grey },
-  err: { fontSize: 11.5, fontWeight: '700', color: COLORS.danger, marginTop: 2 },
-  row: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: COLORS.border, paddingVertical: 10 },
-  name: { fontSize: 15.5, fontWeight: '800', color: COLORS.text },
-  input: { width: 96, height: 44, borderWidth: 1, borderColor: '#E3D3C8', borderRadius: 8, backgroundColor: '#fff', fontSize: 15, fontWeight: '700', color: COLORS.text, outlineStyle: 'none' },
-  kg: { width: 26, marginLeft: 6, fontWeight: '700', color: COLORS.grey },
+  name: { fontSize: 14.5, fontWeight: '800', color: COLORS.text },
+  card: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, padding: 12, marginTop: 8, backgroundColor: '#fff' },
+  head: { flexDirection: 'row', alignItems: 'center' },
+  qtyRow: { flexDirection: 'row', alignItems: 'center', marginTop: 10 },
+  lbl: { flex: 1, fontSize: 12.5, fontWeight: '800', color: COLORS.textSoft },
+  input: { width: 110, height: 40, borderWidth: 1, borderColor: '#E3D3C8', borderRadius: 8, backgroundColor: '#fff', fontSize: 15, fontWeight: '700', color: COLORS.text, outlineStyle: 'none' },
   total: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: COLORS.okBg, borderRadius: 10, padding: 12, marginTop: 10, marginBottom: 10 },
   totalT: { fontWeight: '900', color: COLORS.ok },
 });

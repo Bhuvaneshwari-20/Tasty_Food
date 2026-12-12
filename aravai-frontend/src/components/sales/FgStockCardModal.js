@@ -52,7 +52,8 @@ export default function FgStockCardModal({ sku, onDismiss }) {
               { key: 'purpose', label: 'Purpose · ref', flex: 2, width: 200, render: (t) => (
                 <View>
                   <Text style={{ fontSize: 13.5, fontWeight: '700', color: COLORS.text }}>{isPhone ? `${t.sl}. ${t.purpose}` : t.purpose}</Text>
-                  <Text style={{ fontSize: 12, color: COLORS.grey, fontWeight: '500' }} numberOfLines={2}>{[isPhone && t.txn_date, t.reference_no, t.batch_no || 'Opening lot', t.entered_by_name].filter(Boolean).join(' · ')}</Text>
+                  {/* who entered it stays in the DB only; Semiya / Asafoetida show no reference line */}
+                  <Text style={{ fontSize: 12, color: COLORS.grey, fontWeight: '500' }} numberOfLines={2}>{[isPhone && t.txn_date, ...(sku && (sku.is_asafoetida || sku.is_semiya) ? [] : [t.reference_no, t.batch_no])].filter(Boolean).join(' · ')}</Text>
                 </View>
               ) },
               { key: 'received_qty', label: 'Available', flex: 0.7, width: 80, align: 'right', render: (t) => (t.received_qty ? fmt(t.received_qty) : ''), color: () => COLORS.ok },

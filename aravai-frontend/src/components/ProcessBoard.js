@@ -95,12 +95,31 @@ const lossOf = (ip, op) => {
   return { kg: Math.round((a - b) * 1000) / 1000, pct: Math.round(((a - b) / a) * 10000) / 100 };
 };
 const LOSS_ALERT_PCT = 12; // same limit the Stop form uses to turn the loss red
-// "Loss  1 kg · 12.5 %" - shown on every completed Filtering / Roasting / Grinding card and history row
-const LossRow = ({ ip, op }) => {
+// Finished result: "5 → 4 kg" with the loss beside it, then one line of times. Everything else is in "View full details".
+const Result = ({ name, ip, op }) => {
   const l = lossOf(ip, op);
-  if (!l) return null;
-  return <Stat label="LOSS" value={`${fmt(l.kg)} kg · ${l.pct} %`} strong color={l.pct > LOSS_ALERT_PCT ? COLORS.danger : COLORS.ok} />;
+  const color = l && l.pct > LOSS_ALERT_PCT ? COLORS.danger : COLORS.ok;
+  return (
+    <View style={s.result}>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={s.statLabel} numberOfLines={1}>{name || 'INPUT → OUTPUT'}</Text>
+        <Text style={s.resultValue} numberOfLines={1}>{fmt(ip)} → {fmt(op)} kg</Text>
+      </View>
+      {!!l && (
+        <View style={[s.lossPill, { backgroundColor: l.pct > LOSS_ALERT_PCT ? COLORS.dangerBg : COLORS.okBg }]}>
+          <Text style={[s.lossText, { color }]}>{l.kg > 0 ? `Loss ${fmt(l.kg)} kg · ${l.pct}%` : 'No loss'}</Text>
+        </View>
+      )}
+    </View>
+  );
 };
+const TimeLine = ({ start, end, took, manual, date, late }) => (
+  <View style={s.timeLine}>
+    <MCI name="clock-outline" size={15} color={COLORS.grey} />
+    <Text style={s.timeText}>{date ? `${date}  ·  ` : ''}{t12(start)} → <Text style={late ? { color: COLORS.danger } : null}>{t12(end)}</Text>  ·  {durText(took)}</Text>
+    {!!manual && <View style={s.manualTag}><Text style={s.manualText}>Manual {durText(manual)}</Text></View>}
+  </View>
+);
 
 /* ------------------------------ batch-wise: batch card + batch header ------------------------------ */
 const STATUS_ORDER = ['RUNNING', 'DELAYED', 'PENDING', 'WAITING', 'COMPLETED'];
@@ -192,9 +211,8 @@ function MaterialCard({ card, label, machines, canAct, fetchedAt, draft, setDraf
   const isRoast = card.process_type === 'ROASTING';
   const choice = d.roast_choice;                 // Roast Individually | Wait (Combine opens its own dialog)
   const gnames = card.is_group ? [] : (card.group_names || []);   // other materials roasted together with this one
-  const managed = isRoast && !!card.pair_managed;   // partner saved with the batch: a pair starts together, an unpaired material roasts alone, the worker chooses nothing
-const askChoice = false;      // Roasting always starts directly (Roast Individually / Combine / Wait are removed)
-const showForm = pending;
+  const askChoice = false;      // Roasting always starts directly (Roast Individually / Combine / Wait are removed)
+  const showForm = pending;
   const qtyStat = <Stat label="QUANTITY" value={card.quantity == null ? '–' : `${fmt(card.quantity)} kg`} strong wide />;
 
   return (
@@ -203,18 +221,17 @@ const showForm = pending;
         <View style={[s.mIcon, { backgroundColor: st.bg }]}><MCI name={st.icon} size={22} color={st.color} /></View>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={s.mat} numberOfLines={1}>{card.material_name}</Text>
-          <Text style={s.sub} numberOfLines={1}>{card.batch_no}  •  {card.product_name}</Text>
+          {!!ses && !!ses.machine_code && <Text style={s.sub} numberOfLines={1}>{ses.machine_code} · {ses.machine_name}</Text>}
         </View>
         <Chip st={st} />
       </View>
 
       <View style={s.tags}>
-        <ModeTag mode={card.process_mode} />
         {isRoast && !!card.roast_type && <View style={[s.tag, { backgroundColor: COLORS.primarySoft }]}><Text style={[s.tagText, { color: COLORS.primary }]}>{card.roast_type === 'ROAST_PARTNER' ? 'Roasting with Partner' : 'Only Roasting'}</Text></View>}
         {card.batch_status === 'ON_HOLD' && <View style={[s.tag, { backgroundColor: COLORS.warnBg }]}><Text style={[s.tagText, { color: COLORS.warn }]}>Batch on hold</Text></View>}
       </View>
 
-      {card.is_group && (
+      {!!card.is_group && (
         <View style={s.groupBox}>
           <Text style={s.groupHead}>{`${label.toUpperCase()} PAIR · ONE MACHINE`}</Text>
           {card.members.map((m) => (
@@ -273,7 +290,7 @@ const showForm = pending;
             <Button mode="contained" icon="play" buttonColor={COLORS.green} style={s.btn} contentStyle={s.btnContent} labelStyle={s.btnLabel}
               loading={busy} disabled={busy || !machines.length} onPress={onStart}>{card.is_group ? 'Start Pair' : 'Start'}</Button>
           )}
-{isRoast && !managed && canAct && <Button mode="text" compact textColor={COLORS.grey} onPress={() => setDraft({ roast_choice: undefined })}>Change roasting option</Button>}        </View>
+        </View>
       )}
 
       {/* ----- waiting: only the quantity ----- */}
@@ -290,12 +307,9 @@ const showForm = pending;
           </View>
           <StatGrid>
             <Stat label="QUANTITY" value={`${fmt(card.quantity)} kg`} strong />
-            <Stat label="MACHINE" value={`${ses.machine_code} · ${ses.machine_name}`} />
+            <Stat label="EXPECTED END" value={t12(ses.expected_end)} strong color={delayed ? COLORS.danger : undefined} />
             <Stat label="START TIME" value={t12(ses.start_time)} />
-            <Stat label="EXPECTED COMPLETION" value={t12(ses.expected_end)} strong color={delayed ? COLORS.danger : undefined} />
-            <Stat label="CONFIGURED" value={durText(ses.configured_seconds)} />
             <Stat label="MANUAL" value={durText(ses.manual_seconds)} color={ses.manual_seconds ? COLORS.warn : undefined} />
-            <Stat label="EFFECTIVE (TIMER)" value={fmtDuration(total)} strong wide />
           </StatGrid>
           {!!ses.duration_change_reason && <Text style={s.byLine}>Duration changed: {ses.duration_change_reason}</Text>}
           <Text style={s.byLine}>Started by {ses.started_by_name}</Text>
@@ -307,20 +321,10 @@ const showForm = pending;
       {/* ----- completed ----- */}
       {card.status === 'COMPLETED' && ses && (
         <View>
-          <StatGrid>
-            <Stat label="MACHINE" value={`${ses.machine_code} · ${ses.machine_name}`} wide />
-            <Stat label="START TIME" value={t12(ses.start_time)} />
-            <Stat label="ACTUAL END" value={t12(ses.actual_end)} strong />
-            <Stat label="EXPECTED" value={t12(ses.expected_end)} />
-            <Stat label="CONFIGURED" value={durText(ses.configured_seconds)} />
-            <Stat label="MANUAL" value={durText(ses.manual_seconds)} color={ses.manual_seconds ? COLORS.warn : undefined} />
-            <Stat label="ACTUAL" value={durText(ses.actual_seconds)} strong />
-            <Stat label="DURATION SOURCE" value={ses.manual_seconds ? 'Manually changed' : 'Default (configured)'} color={ses.manual_seconds ? COLORS.warn : COLORS.ok} wide />
-            {card.is_group
-              ? card.members.map((m) => <Stat key={m.material_id} label={`${m.material_name} I/P → O/P`} value={`${fmt(m.quantity)} → ${fmt(m.session && m.session.output_weight)} kg`} wide />)
-              : <Stat label="I/P → O/P" value={`${fmt(card.quantity)} → ${fmt(ses.output_weight)} kg`} />}
-            {!card.is_group && <LossRow ip={card.quantity} op={ses.output_weight} />}
-          </StatGrid>
+          {card.is_group
+            ? card.members.map((m) => <Result key={m.material_id} name={m.material_name} ip={m.quantity} op={m.session && m.session.output_weight} />)
+            : <Result ip={card.quantity} op={ses.output_weight} />}
+          <TimeLine start={ses.start_time} end={ses.actual_end} took={ses.actual_seconds} manual={ses.manual_seconds} />
           <Pressable onPress={onView} accessibilityRole="button" style={({ hovered }) => [s.viewLink, hovered && { backgroundColor: COLORS.primarySoft }]}>
             <MCI name="file-document-outline" size={16} color={COLORS.primary} />
             <Text style={s.viewText}>View full details</Text>
@@ -329,7 +333,7 @@ const showForm = pending;
         </View>
       )}
       {card.status === 'COMPLETED' && !ses && <Text style={s.legacy}>Completed earlier (saved with the old form).</Text>}
-      {card.awaiting_proceed && canAct && (
+      {!!card.awaiting_proceed && canAct && (
         <View style={s.proceedBox}>
           <Text style={s.proceedText}>Filtering is complete. Proceed to Roasting?</Text>
           <Button mode="contained" icon="fire" buttonColor={COLORS.primary} style={s.btn} contentStyle={s.btnContent} labelStyle={s.btnLabel}
@@ -395,7 +399,7 @@ function StopModal({ type, card, label, canAddMesh, toast, onDismiss, onDone }) 
         {type === 'GRINDING' && (
           <FormRow>
             {/* sizes come from the Mesh Size master; a new size can be added right here and is selected at once */}
-                        <MeshSelectField value={f.mesh_id} onChange={(id) => set('mesh_id')(id)} error={errors.mesh}
+            <MeshSelectField value={f.mesh_id} onChange={(id) => set('mesh_id')(id)} error={errors.mesh}
               canAdd={canAddMesh} onAdded={(m) => toast(`Mesh ${m.mesh_size} mm added`)} />
             <SelectField label="Sieved" value={f.sieved} options={YESNO} onChange={set('sieved')} />
           </FormRow>
@@ -593,21 +597,9 @@ function HistoryList({ path, search, label, onOpen }) {
               </View>
               <Chip st={STATUS.COMPLETED} />
             </View>
-            <StatGrid>
-              <Stat label="MACHINE" value={`${i.machine_code} · ${i.machine_name}`} wide />
-              <Stat label="START" value={`${t12(i.start_time)}  ${dmy(i.start_time)}`} />
-              <Stat label="ACTUAL END" value={`${t12(i.actual_end)}  ${dmy(i.actual_end)}`} strong color={late ? COLORS.danger : undefined} />
-              <Stat label="EXPECTED END" value={t12(i.expected_end)} />
-              <Stat label="CONFIGURED" value={durText(i.configured_seconds)} />
-              <Stat label="MANUAL" value={durText(i.manual_seconds)} />
-              <Stat label="EFFECTIVE" value={durText(i.effective_seconds)} />
-              <Stat label="ACTUAL" value={durText(i.actual_seconds)} strong />
-              <Stat label="DURATION SOURCE" value={i.manual_seconds ? 'Manually changed' : 'Default (configured)'} color={i.manual_seconds ? COLORS.warn : COLORS.ok} wide />
-              <Stat label="I/P → O/P" value={`${fmt(i.input_weight)} → ${fmt(i.output_weight)} kg`} />
-              <LossRow ip={i.input_weight} op={i.output_weight} />
-            </StatGrid>
-            {!!i.duration_change_reason && <Text style={s.byLine}>Reason: {i.duration_change_reason}</Text>}
-            <Text style={s.byLine}>Started by {i.started_by_name}  ·  Completed by {i.completed_by_name || '–'}</Text>
+            <Result ip={i.input_weight} op={i.output_weight} />
+            <TimeLine date={dmy(i.start_time)} start={i.start_time} end={i.actual_end} took={i.actual_seconds} manual={i.manual_seconds} late={late} />
+            <Text style={s.byLine} numberOfLines={1}>{i.machine_code} · {i.machine_name}</Text>
             <View style={s.viewLink}>
               <MCI name="file-document-outline" size={16} color={COLORS.primary} />
               <Text style={s.viewText}>View full details</Text>
@@ -818,6 +810,14 @@ const s = StyleSheet.create({
   groupName: { flex: 1, marginLeft: 8, fontSize: 14, fontWeight: '700', color: COLORS.text },
   groupQty: { fontSize: 13.5, fontWeight: '700', color: COLORS.textSoft, fontVariant: ['tabular-nums'] },
   hintLine: { fontSize: 12, fontWeight: '500', color: COLORS.grey, marginTop: 8 },
+  result: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surface2, borderRadius: 12, paddingVertical: 10, paddingHorizontal: 12, marginTop: 10 },
+  resultValue: { fontSize: 19, fontWeight: '800', color: COLORS.text, marginTop: 2, fontVariant: ['tabular-nums'] },
+  lossPill: { borderRadius: 8, paddingHorizontal: 9, paddingVertical: 5, marginLeft: 8 },
+  lossText: { fontSize: 12.5, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  timeLine: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', marginTop: 10 },
+  timeText: { marginLeft: 6, marginRight: 8, fontSize: 12.5, fontWeight: '600', color: COLORS.textSoft, fontVariant: ['tabular-nums'] },
+  manualTag: { backgroundColor: COLORS.warnBg, borderRadius: 7, paddingHorizontal: 7, paddingVertical: 2 },
+  manualText: { fontSize: 11.5, fontWeight: '700', color: COLORS.warn },
   viewLink: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 10, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: COLORS.primary100 },
   viewText: { color: COLORS.primary, fontWeight: '700', fontSize: 13, marginHorizontal: 6 },
   combHead: { fontSize: 11.5, fontWeight: '700', letterSpacing: 0.8, color: COLORS.grey, marginTop: 4, marginBottom: 6 },

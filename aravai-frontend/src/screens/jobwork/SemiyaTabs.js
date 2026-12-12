@@ -219,7 +219,7 @@ export function SendCoversTab({ canAdd, onToast }) {
 
 /* ---------------- 3. Receive filled Semiya ---------------- */
 function ReceiptModal({ visible, openIssues, presetIssueId, onDismiss, onSaved }) {
-  const blank = () => ({ issue_id: presetIssueId || null, receipt_date: todayStr(), filled_qty: '', packing_rate_id: null, covers_returned: '', covers_damaged: '', reference_no: '', remarks: '', close_issue: false });
+  const blank = () => ({ issue_id: presetIssueId || null, receipt_date: todayStr(), filled_qty: '', packing_rate_id: null, covers_returned: '', covers_damaged: '', job_rate: '', reference_no: '', remarks: '', close_issue: false });
   const [f, setF] = useState(blank());
   const [errs, setErrs] = useState({});
   const ref = useRef('');
@@ -240,6 +240,7 @@ function ReceiptModal({ visible, openIssues, presetIssueId, onDismiss, onSaved }
   };
   const incoming = n0(f.filled_qty) + n0(f.covers_returned) + n0(f.covers_damaged);
   const left = issue ? r3(n0(issue.balance) - incoming) : 0;
+  const amount = Math.round(n0(f.filled_qty) * n0(f.job_rate) * 100) / 100;
   const save = () => {
     const e = {};
     if (!f.issue_id) e.issue_id = 'Select the covers sent to the vendor';
@@ -252,7 +253,7 @@ function ReceiptModal({ visible, openIssues, presetIssueId, onDismiss, onSaved }
     run(async () => {
       const r = await api.post(`${API}/receipts`, { ...f, client_ref: ref.current });
       const d = r.data.data;
-      onSaved(`${fmt(d.filled_qty)} filled Semiya packets added to Finished Goods${d.closed ? ' · job work closed' : ''}`);
+      onSaved(`${fmt(d.filled_qty)} filled Semiya packets added to Finished Goods${d.closed ? ' · job work closed' : ''}${d.written_off > 0 ? ` · ${fmt(d.written_off)} covers written off` : ''}`);
     });
   };
   return (
@@ -272,12 +273,18 @@ function ReceiptModal({ visible, openIssues, presetIssueId, onDismiss, onSaved }
           <FormField label="Damaged covers" digits value={f.covers_damaged} onChangeText={set('covers_damaged')} hint="Spoiled at the vendor" />
         </FormRow>
         {!!issue && <Text style={left < 0 ? warnHint : hint}>{`Pending with vendor after this receipt: ${fmt(Math.max(left, 0))}`}</Text>}
+        <FormRow>
+          <FormField label="Job work rate per packet (₹)" numeric value={f.job_rate} onChangeText={set('job_rate')} hint="What the vendor charges. Added to the packet cost" />
+          <FormField label="Weight received (kg)" numeric value={f.goods_weight || ''} onChangeText={set('goods_weight')} hint="Optional" />
+        </FormRow>
+        {amount > 0 && <Text style={hint}>{`Job work amount payable to vendor: ₹${fmt(amount)}`}</Text>}
         <FormField label="Challan / reference no" value={f.reference_no} onChangeText={set('reference_no')} maxLength={60} />
         <FormField label="Remarks" value={f.remarks} onChangeText={set('remarks')} maxLength={255} />
         <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 6 }}>
           <Switch value={!!f.close_issue} onValueChange={set('close_issue')} color={COLORS.green} />
           <Text style={{ marginLeft: 10, flex: 1, color: COLORS.text, fontSize: 13.5 }}>Close this job work (the vendor will not send anything more)</Text>
         </View>
+        {!!f.close_issue && !!issue && left > 0 && <Text style={warnHint}>{`${fmt(left)} covers are not accounted for. They will be written off as lost when you close.`}</Text>}
         <ErrorBox text={err || lkErr} />
       </View>
     </ModalShell>
@@ -299,6 +306,7 @@ export function ReceiveFilledTab({ canAdd, onToast }) {
     { key: 'filled_qty', title: 'Filled packets', flex: 0.9, align: 'right', strong: true, render: (r) => fmt(r.filled_qty) },
     { key: 'covers_returned', title: 'Covers returned', flex: 0.9, align: 'right', render: (r) => fmt(r.covers_returned) },
     { key: 'covers_damaged', title: 'Damaged', flex: 0.7, align: 'right', color: (r) => (n0(r.covers_damaged) > 0 ? COLORS.danger : COLORS.text), render: (r) => fmt(r.covers_damaged) },
+    { key: 'amount', title: 'Job work ₹', flex: 0.9, align: 'right', sort: (r) => n0(r.amount), render: (r) => (r.amount == null ? '' : fmt(r.amount)) },
     { key: 'reference_no', title: 'Reference', flex: 1, render: (r) => r.reference_no || '' },
   ];
   return (
@@ -354,6 +362,7 @@ export function VendorBalanceTab() {
     { key: 'filled_received', title: 'Filled received', flex: 0.9, align: 'right', mono: true, sort: (r) => n0(r.filled_received), render: (r) => fmt(r.filled_received) },
     { key: 'covers_returned', title: 'Returned', flex: 0.8, align: 'right', mono: true, sort: (r) => n0(r.covers_returned), render: (r) => fmt(r.covers_returned) },
     { key: 'covers_damaged', title: 'Damaged', flex: 0.8, align: 'right', mono: true, sort: (r) => n0(r.covers_damaged), color: (r) => (n0(r.covers_damaged) > 0 ? COLORS.danger : COLORS.text), render: (r) => fmt(r.covers_damaged) },
+    { key: 'payable', title: 'Job work payable ₹', flex: 1, align: 'right', mono: true, sort: (r) => n0(r.payable), render: (r) => fmt(r.payable) },
     { key: 'pending', title: 'Pending covers', flex: 1, align: 'right', strong: true, sort: (r) => n0(r.pending), color: (r) => (n0(r.pending) > 0 ? COLORS.warn : COLORS.ok), render: (r) => fmt(r.pending) },
     { key: 'state', title: 'Status', flex: 0.9, sort: false, render: (r) => <Badge tone={n0(r.pending) > 0 ? 'warn' : 'ok'} text={n0(r.pending) > 0 ? 'Pending' : 'Settled'} /> },
   ];

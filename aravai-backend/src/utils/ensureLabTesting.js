@@ -376,7 +376,11 @@ module.exports = async function ensureLabTesting(pool, log = console) {
     await q("ALTER TABLE lab_tests MODIFY COLUMN stage ENUM('RAW_MATERIAL','FINISHED_PRODUCT','PRE_BATCH','POST_BATCH','SAMPLE') NOT NULL");
     log.log('Lab: lab_tests.stage now allows SAMPLE');
   }
-  for (const [c, def] of [['sample_id', 'INT UNSIGNED NULL'], ['test_type', "VARCHAR(20) NULL"], ['inputs_json', 'JSON NULL'], ['results_json', 'JSON NULL']]) {
+  for (const [c, def] of [['sample_id', 'INT UNSIGNED NULL'], ['test_type', "VARCHAR(20) NULL"], ['inputs_json', 'JSON NULL'], ['results_json', 'JSON NULL'],
+    // pre-batch moisture check: empty container weight + sample weight, total = tare + sample
+    ['tare_weight_g', 'DECIMAL(10,3) NULL'], ['total_weight_g', 'DECIMAL(10,3) NULL'],
+    // weight of dish + sample after the oven, and moisture % = (total - final) / sample x 100
+    ['final_weight_g', 'DECIMAL(10,3) NULL'], ['moisture_pct', 'DECIMAL(8,2) NULL']]) {
     if (!(await hasCol('lab_tests', c))) { await q(`ALTER TABLE lab_tests ADD COLUMN ${c} ${def}`); log.log(`Lab: added lab_tests.${c}`); }
   }
   if (!(await hasTable('lab_samples'))) {

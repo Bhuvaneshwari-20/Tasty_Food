@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { View, Pressable } from 'react-native';
+import { View, Pressable, Platform } from 'react-native';
 import { Text } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import api, { errMsg } from '../../api';
@@ -15,6 +15,28 @@ import { useSalesLookups, kgText } from '../../sales';
 import { COLORS } from '../../theme';
 
 const r3 = (n) => Math.round(Number(n || 0) * 1000) / 1000;
+
+// Same height and look as FormField (label on the top border), so the two boxes in a row line up.
+function NeededBy({ value, onChangeText }) {
+  if (Platform.OS !== 'web') return <DateField label="Needed by" value={value} onChangeText={onChangeText} />;
+  return (
+    <View style={{ height: 50, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#fff' }}>
+      <Text style={{ position: 'absolute', top: -8, left: 11, paddingHorizontal: 4, fontSize: 12, lineHeight: 15, color: COLORS.grey, backgroundColor: '#fff' }}>Needed by</Text>
+      {React.createElement('input', {
+        type: 'date',
+        value: value || '',
+        'aria-label': 'Needed by',
+        onChange: (e) => onChangeText(e.target.value),
+        onClick: (e) => { try { e.target.showPicker(); } catch (x) { /* older browser */ } },
+        style: {
+          width: '100%', height: '100%', boxSizing: 'border-box', padding: '0 14px', border: 'none', borderRadius: 12,
+          background: 'transparent', color: value ? COLORS.text : COLORS.grey, fontSize: 15,
+          fontFamily: 'Inter, system-ui, -apple-system, "Segoe UI", sans-serif', cursor: 'pointer',
+        },
+      })}
+    </View>
+  );
+}
 
 // Product preparation.
 //   order given -> one row per product that is short on the order (kg to make = packets short x pack size, can be increased)
@@ -91,11 +113,18 @@ export default function ProductionRequestFormModal({ visible, order, onDismiss, 
               <LineCard key={r.product_id} index={i} title={r.name} dim={!r.on} subtitle={`Short: ${r.detail.join(', ')} = ${kgText(r.kg)}`}>
                 {r.busy ? <InfoBox text="A production request is already open for this product of the order." /> : (
                   <>
-                    <Pressable onPress={() => setRow(i, 'on')(!r.on)} style={{ flexDirection: 'row', alignItems: 'center', marginTop: -4, marginBottom: 8 }} accessibilityRole="checkbox" accessibilityState={{ checked: r.on }}>
-                      <MCI name={r.on ? 'checkbox-marked' : 'checkbox-blank-outline'} size={21} color={r.on ? COLORS.primary : COLORS.grey} />
-                      <Text style={{ marginLeft: 8, fontWeight: '700', color: COLORS.textSoft }}>Make this product</Text>
-                    </Pressable>
-                    {r.on && <FormField label="Kg to make *" numeric value={r.planned_kg} onChangeText={setRow(i, 'planned_kg')} error={errors[`k${i}`]} hint="You can make more than the shortage (for stock)" />}
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'space-between' }}>
+                      <Pressable onPress={() => setRow(i, 'on')(!r.on)} style={{ flexDirection: 'row', alignItems: 'center', height: 50, marginRight: 12 }} accessibilityRole="checkbox" accessibilityState={{ checked: r.on }}>
+                        <MCI name={r.on ? 'checkbox-marked' : 'checkbox-blank-outline'} size={22} color={r.on ? COLORS.primary : COLORS.grey} />
+                        <Text style={{ marginLeft: 8, fontWeight: '700', color: COLORS.textSoft }}>Make this product</Text>
+                      </Pressable>
+                      {r.on && (
+                        <View style={{ flexGrow: 1, flexBasis: 180, maxWidth: 260 }}>
+                          <FormField label="Kg to make *" numeric value={r.planned_kg} onChangeText={setRow(i, 'planned_kg')} error={errors[`k${i}`]} />
+                        </View>
+                      )}
+                    </View>
+                    {r.on && <Text style={{ fontSize: 12, fontWeight: '600', color: COLORS.grey }}>You can make more than the shortage (for stock)</Text>}
                   </>
                 )}
               </LineCard>
@@ -109,7 +138,7 @@ export default function ProductionRequestFormModal({ visible, order, onDismiss, 
           </FormRow>
         )}
         <FormRow>
-          <DateField label="Needed by" value={f.required_by} onChangeText={(v) => setF((p) => ({ ...p, required_by: v }))} />
+          <NeededBy value={f.required_by} onChangeText={(v) => setF((p) => ({ ...p, required_by: v }))} />
           <FormField label="Remarks" value={f.remarks || ''} onChangeText={(v) => setF((p) => ({ ...p, remarks: v }))} maxLength={255} />
         </FormRow>
         <InfoBox tone="ok" text="Next: the system checks the recipe ingredients against material stock. If something is short you can raise a purchase indent in one tap." />

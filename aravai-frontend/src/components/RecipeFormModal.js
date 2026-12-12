@@ -49,7 +49,7 @@ const STEPS = [
 // selected processes -> the fields the backend keeps (null = nothing ticked)
 const deriveFR = (st) => {
   if (!st.F && !st.R && !st.G && !st.B && !st.P) return null;
-  return { filter: !!st.F, roast: st.R ? 'ROAST_ONLY' : (st.F && !st.G && !st.B && st.P ? 'FILTER_ONLY' : null), blend: !!st.B };
+  return { filter: !!st.F, roast: st.R ? 'ROAST_ONLY' : (st.F && !st.G && !st.B ? 'FILTER_ONLY' : null), blend: !!st.B };
 };
 // saved recipe line -> selected processes (the backend sends `flow`; old lines get it derived there)
 const stepsFrom = (flow) => ({ F: !!flow.F, R: !!flow.R, G: !!flow.G, B: !!flow.B, P: !!flow.P });
@@ -146,7 +146,7 @@ export default function IngredientListScreen() {
               const r = roastOf(i);
               const old = r === 'ROAST_PARTNER';   // partner roasting was removed: such materials roast alone
               const roast = old ? 'ROAST_ONLY' : r;
-              const steps = stepsFrom(i.flow || { F: filterOf(i), R: !!roast && roast !== 'FILTER_ONLY', G: roast !== 'FILTER_ONLY', B: Number(i.needs_blending) !== 0, P: true });
+            const steps = stepsFrom(i.flow || { F: filterOf(i), R: !!roast && roast !== 'FILTER_ONLY', G: roast !== 'FILTER_ONLY', B: Number(i.needs_blending) !== 0, P: !!Number(i.needs_packing) });
               return { material_id: i.material_id, name: i.material_name, filter: filterOf(i), roast, blend: steps.B, steps,
                 roast0: i.roast_type || null, rtouched: old, qty: Number(i.quantity_kg) ? String(Number(i.quantity_kg)) : '' };
             }));
@@ -172,7 +172,7 @@ export default function IngredientListScreen() {
     const steps = { ...x.steps, [key]: !x.steps[key] };
     return { ...x, steps, ...(deriveFR(steps) || { filter: false, roast: null, blend: false }), rtouched: true };
   }));
-  // kg of the material for 1 kg of finished product (used by Sales > Product Preparation to check ingredient stock)
+ // kg of the material for 1 kg of finished product (saved with the recipe only, not used anywhere else)
   const setQty = (k, t) => setItems((l) => l.map((x, j) => (j === k ? { ...x, qty: t.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1') } : x)));
   const drop = (i) => { setItems((l) => l.filter((_, k) => k !== i)); setErrs((e) => ({ ...e, list: '' })); };
 
@@ -417,7 +417,7 @@ const none = !st.F && !st.R && !st.G && !st.B && !st.P;
                           );
                         })}
                       </ScrollView>
-                      <Text style={s.hint}>{`KG PER 1 KG = how much of the material is needed to make 1 kg of the finished product (include loss in processing). Total now: ${(Math.round(items.reduce((a, x) => a + (Number(x.qty) || 0), 0) * 1000) / 1000)} kg per kg. Sales uses it to check ingredient stock before production.`}</Text>
+                   <Text style={s.hint}>{`KG PER 1 KG = how much of the material is needed to make 1 kg of the finished product. It is saved with the recipe for reference only. Total now: ${(Math.round(items.reduce((a, x) => a + (Number(x.qty) || 0), 0) * 1000) / 1000)} kg per kg.`}</Text>
                       <Text style={s.hint}>Open PROCESSES and tick the steps the material goes through. The material goes through the ticked processes only, in the order Filtering, Roasting, Grinding, Blending, Packing. Nothing is ticked automatically. Tick at least one. Every change is saved as a new recipe version.</Text>
                     </View>
                   )}

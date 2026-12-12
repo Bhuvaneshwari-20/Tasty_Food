@@ -7,6 +7,7 @@ router.get('/staff', authorize('filtering', 'view'), c.staff);
 // material cards
 router.get('/queue', authorize('filtering', 'view'), c.queue);
 router.get('/history', authorize('filtering', 'view'), c.history);
+router.get('/session/:id', authorize('filtering', 'view'), c.detail);
 router.post('/start', authorize('filtering', 'create'), c.start);
 router.post('/stop', authorize('filtering', 'create'), c.stop);
 router.post('/proceed', authorize('filtering', 'create'), c.proceed);   // sequential mode: "Proceed to Roasting?" -> Yes

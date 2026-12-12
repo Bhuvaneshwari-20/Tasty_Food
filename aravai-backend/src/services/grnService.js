@@ -198,13 +198,21 @@ async function create(body, userId, ip) {
         if (dupItem) throw new AppError(`${l.pl.material_description}: invoice ${invoiceNo} of this vendor was already received in ${dupItem.grn_no} (PO ${dupItem.po_number})`, 409);
       }
     }
-    // Test-before-stock materials (Material Master config): the GRN is saved NOW, but stock is posted only after
-    // Sample collection -> Moisture test (PASS + approved) -> Final QC (qcDecide). No lab test is needed before the GRN any more.
+    // Raw material PO: a lab test is raised for every line when the PO is approved. Goods can be received (stock added) only for the
+    // quantity that PASSED that test. A line needs one PASS test whose free quantity covers the accepted quantity.
     for (const l of lines) {
-      l.lab = null;
+      l.lab = null; l.test = null;
       if (po.indent_type !== 'RAW_MATERIAL' || !l.pl.material_id || l.accepted <= 0) continue;
-      if (!(await lab.requiresRawTest(conn, l.pl.material_id))) continue;
-      l.lab = { id: null };   // raw_qc_status = PENDING, the sample test is linked at QC approval
+      const [tests] = await conn.query(
+        `SELECT id, test_no, tested_qty - consumed_qty AS free FROM lab_tests
+          WHERE po_detail_id = ? AND stage = 'RAW_MATERIAL' AND is_current = 1 AND result = 'PASS' AND tested_qty - consumed_qty > 0
+          ORDER BY id FOR UPDATE`, [l.pl.id]);
+      const t = tests.find((x) => Number(x.free) + P.EPS >= l.accepted);
+      if (!t) {
+        const best = tests.reduce((m, x) => Math.max(m, Number(x.free)), 0);
+        throw new AppError(`${l.pl.material_description}: the lab test must be PASS before GRN. Passed quantity available ${P.r3(best)} ${l.pl.unit || ''}, accepted ${l.accepted}`, 409);
+      }
+      l.test = t;
     }
     const no = await nextNumber(conn, 'GRN');
     const value = P.r2(lines.reduce((s, l) => s + l.accepted * l.pl.unit_cost, 0));
@@ -263,9 +271,15 @@ async function create(body, userId, ip) {
         // Stock is posted later, at QC approval (after the moisture test)
         await conn.query(`UPDATE grn_details SET raw_qc_status = 'PENDING' WHERE id = ?`, [gd.insertId]);
       }
+      if (l.test) {
+        // tested before GRN: link the passed test, use up its quantity
+        await conn.query(`UPDATE grn_details SET lab_test_id = ?, raw_qc_status = 'APPROVED', qc_approved_qty = ? WHERE id = ?`, [l.test.id, l.accepted, gd.insertId]);
+        await conn.query('UPDATE lab_tests SET consumed_qty = consumed_qty + ? WHERE id = ?', [l.accepted, l.test.id]);
+      }
       if (txnId) {
         await lots.createGrnLot(conn, {
           material_id: l.pl.material_id, grn_detail_id: gd.insertId, lot_no: `${no}-${gd.insertId}`, qty: l.accepted,
+          lab_test_id: l.test ? l.test.id : null, po_approved: l.test ? 1 : 0,
         });
       }
     }

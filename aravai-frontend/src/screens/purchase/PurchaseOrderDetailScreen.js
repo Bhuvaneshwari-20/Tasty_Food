@@ -55,6 +55,8 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
   const live = PAYABLE.includes(p.status);
   const postedGrns = p.grns.filter((g) => g.status === 'POSTED').length;
   const postedPays = p.payments.filter((x) => x.status === 'POSTED').length;
+  // raw material PO: Receive Goods works only after a lab test of one of its items is PASS
+  const labBlocked = p.indent_type === 'RAW_MATERIAL' && !p.lines.some((l) => Number(l.lab_passed_free) > 0);
 
   const decide = (approve) => ask({
     title: approve ? 'Approve purchase order?' : 'Reject purchase order?', message: `${p.po_number} · ${p.vendor_name} · ${money(p.total_amount)}`,
@@ -77,7 +79,7 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
       {['PENDING_APPROVAL', 'REJECTED'].includes(p.status) && can('purchase_order', 'edit') && <ActionBtn outline icon="pencil" label={p.status === 'REJECTED' ? 'Edit & resubmit' : 'Edit'} onPress={() => setModal({ kind: 'edit' })} />}
       {p.status === 'PENDING_APPROVAL' && can('purchase_order', 'approve') && <ActionBtn outline icon="close-octagon" color={COLORS.danger} label="Reject" onPress={() => decide(false)} />}
       {p.status === 'PENDING_APPROVAL' && can('purchase_order', 'approve') && <ActionBtn icon="check-decagram" color={COLORS.ok} label="Approve" onPress={() => decide(true)} />}
-      {RECEIVABLE.includes(p.status) && can('grn', 'create') && <ActionBtn icon="truck-check-outline" color={COLORS.green} label={isPhone ? 'Receive' : 'Receive Goods'} onPress={() => setModal({ kind: 'grn' })} />}
+    {RECEIVABLE.includes(p.status) && can('grn', 'create') && <ActionBtn icon="truck-check-outline" color={labBlocked ? COLORS.grey : COLORS.green} label={isPhone ? 'Receive' : 'Receive Goods'} onPress={() => (labBlocked ? toast('Lab test must be PASS first. Goods can be received only for the tested quantity') : setModal({ kind: 'grn' }))} />}
       {live && p.outstanding > 0 && can('vendor_payment', 'create') && <ActionBtn outline icon="cash-plus" color={COLORS.green} label={isPhone ? 'Pay' : 'Record Payment'} onPress={() => setModal({ kind: 'pay' })} />}
       {RECEIVABLE.includes(p.status) && can('purchase_order', 'edit') && (
         <ActionBtn outline icon="lock-check" color={COLORS.grey} label={isPhone ? 'Close' : 'Close (short)'} onPress={() => ask({ title: 'Close this PO?', message: 'Use this when the rest will not be delivered. The quantity not received goes back to the indent, and only the accepted goods are payable.', required: true, label: 'Reason', confirmText: 'Close PO', color: COLORS.grey, icon: 'lock-check', run: (t) => api.patch(`/purchase/orders/${id}/close`, { reason: t }), msg: 'PO closed' })} />
@@ -215,12 +217,12 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
       <GrnFormModal visible={modal?.kind === 'grn'} poId={id} onDismiss={close}
         onSaved={(g) => done(g.low_stock_alerts?.length ? g.low_stock_alerts[0] : `${g.grn_no} saved${g.stock_updated ? ', stock updated' : ''}${g.qc_pending ? ', tested material waits for final QC' : ''}`)} />
       <RawTestRequestModal visible={modal?.kind === 'lab'} poNumber={p.po_number} line={modal?.line} onDismiss={close}
-        onSaved={(t) => { done(`Lab test ${t.test_no} created`); navigation.navigate('LabTestList'); }} />
+        onSaved={(t) => { done(`Lab test ${t.test_no} created`); navigation.navigate('RawLabTestList'); }} />
       <PaymentFormModal visible={modal?.kind === 'pay'} poId={id} onDismiss={close} onSaved={(x) => done(`${x.payment_no} saved · outstanding ${money(x.po_outstanding)}`)} />
       <ReasonDialog visible={modal?.kind === 'reason'} title={modal?.title} message={modal?.message} label={modal?.label} required={modal?.required}
         confirmText={modal?.confirmText} color={modal?.color} icon={modal?.icon} onDismiss={close}
         onConfirm={async (t) => { await modal.run(t); done(modal.msg); }} />
-    </View>
+       </View>
   );
 }
 
