@@ -51,7 +51,7 @@ export const Note = ({ text, tone = 'info' }) => (!text ? null : (
 // so Sales, Dispatch, Sales Return and the stall screens read the very same numbers.
 //   props.path    : '/job-work/semiya/finished-goods' | '/job-work/asafoetida/finished-goods'
 //   props.extra   : [{ key, title, field, tone }] extra columns (e.g. pending label / rejected for Asafoetida)
-export function ProcessFgTab({ path, title, receivedTitle, intro, extra = [], extraCards = [] }) {
+export function ProcessFgTab({ path, title, receivedTitle, intro, extra = [], extraCards = [], link }) {
   const nav = useNavigation();
   const { data, loading, err, reload } = useJwList(path);
   const { search, setSearch, shown } = useSearch(data.items || [], (r) => `${r.product_name} ${r.packing_size_label}`);
@@ -74,7 +74,8 @@ export function ProcessFgTab({ path, title, receivedTitle, intro, extra = [], ex
   return (
     <View style={{ flex: 1 }}>
       <PageToolbar icon="warehouse" title={title} desc={intro} search={search} onSearch={setSearch} placeholder="Search product / pack"
-        actions={<View style={{ marginRight: 10 }}><ActBtn icon="open-in-new" label="Open Finished Goods" onPress={() => nav.navigate('FinishedGoods')} /></View>}>
+        actions={<View style={{ marginRight: 10 }}><ActBtn icon="open-in-new" label="Open Finished Goods" onPress={() => nav.navigate('FinishedGoods')} /></View>}
+        addLabel="Link Material" onAdd={link}>
         <KpiRow cards={[
           ['warehouse', COLORS.green, fmt(sum('available')), 'Available packets'],
           ['package-variant-closed-plus', COLORS.info, fmt(sum('received')), receivedTitle],

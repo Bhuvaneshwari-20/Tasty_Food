@@ -12,6 +12,9 @@ import Badge from '../../components/Badge';
 import DataTable, { CellMain } from '../../components/ui/DataTable';
 import { ErrorBox, ModalFooter } from '../../components/FormBits';
 import { KpiRow, ProcessFgTab } from '../../components/jobwork/JwParts';
+import LinkModal from '../../components/jobwork/LinkModal';
+import { useAuth } from '../../AuthContext';
+import { useUi } from '../../ui';
 import { todayStr, DATE_RE } from '../../productionUtils';
 import { JW_API, day, unitOf, n0, r3, newRef, useJwList, useJwLookups, useSaver, useSearch } from '../../jobwork';
 import { COLORS, fmt } from '../../theme';
@@ -389,8 +392,16 @@ export function VendorBalanceTab() {
 
 /* ---------------- 5. Semiya finished goods ---------------- */
 export function SemiyaFgTab() {
+  const { can } = useAuth();
+  const { toast } = useUi();
+  const [link, setLink] = useState(false);
   return (
-    <ProcessFgTab path={`${API}/finished-goods`} title="Semiya Finished Goods" receivedTitle="Received from vendors"
-      intro="Filled Semiya packets accepted from vendors. This stock is available in Sales Orders, Invoices and Dispatch." />
+    <View style={{ flex: 1 }}>
+      <ProcessFgTab path={`${API}/finished-goods`} title="Semiya Finished Goods" receivedTitle="Received"
+        intro="Filled Semiya packets (from vendors or GRN). This stock is available in Sales Orders, Invoices and Dispatch."
+        link={can('job_work', 'create') ? () => setLink(true) : null} />
+      <LinkModal api={API} name="Semiya" lookups="link-lookups" visible={link} onDismiss={() => setLink(false)}
+        onSaved={(m) => { setLink(false); toast(m); }} />
+    </View>
   );
 }

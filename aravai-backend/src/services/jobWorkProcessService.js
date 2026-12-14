@@ -286,14 +286,25 @@ async function fgOf(rateRows, extraByRate) {
   }));
   return { items };
 }
+// packets that came into Finished Goods directly from a GRN: Map(packing_rate_id -> packets)
+async function grnDirect() {
+  const [rows] = await pool.query(
+    `SELECT f.packing_rate_id, SUM(d.fg_qty) AS q FROM grn_details d JOIN grn_master g ON g.id = d.grn_id AND g.status = 'POSTED'
+       JOIN finished_goods_stock f ON f.id = d.fg_stock_id GROUP BY f.packing_rate_id`);
+  return new Map(rows.map((x) => [x.packing_rate_id, Number(x.q)]));
+}
+
 async function semiyaFinishedGoods() {
   const [rows] = await pool.query(
     `SELECT DISTINCT x.packing_rate_id FROM (
         SELECT t.packing_rate_id FROM jw_receipt t JOIN jw_issue i ON i.id = t.issue_id AND i.process = 'SEMIYA' WHERE t.packing_rate_id IS NOT NULL
-        UNION SELECT packing_rate_id FROM jw_issue WHERE process = 'SEMIYA' AND packing_rate_id IS NOT NULL) x`);
+        UNION SELECT packing_rate_id FROM jw_issue WHERE process = 'SEMIYA' AND packing_rate_id IS NOT NULL
+        UNION SELECT l.packing_rate_id FROM jw_asa_material l JOIN product_packing_rates r ON r.id = l.packing_rate_id
+              JOIN product_master p ON p.id = r.product_id AND p.product_type = 'JOB_WORK') x`);
   const [got] = await pool.query(
     `SELECT t.packing_rate_id, SUM(t.goods_qty) AS q FROM jw_receipt t JOIN jw_issue i ON i.id = t.issue_id AND i.process = 'SEMIYA' WHERE t.packing_rate_id IS NOT NULL GROUP BY t.packing_rate_id`);
   const received = new Map(got.map((g) => [g.packing_rate_id, Number(g.q)]));
+  (await grnDirect()).forEach((q, id) => received.set(id, (received.get(id) || 0) + q));
   return fgOf(rows, (id) => ({ received: received.get(id) || 0 }));
 }
 
@@ -301,20 +312,29 @@ async function semiyaFinishedGoods() {
  * Purchase flow (Indent -> Quotation -> PO -> GRN) brings the ready-filled packs into material stock.
  * A material linked to a pack size (jw_asa_material) shows its GRN lines in Label Status.
  * Labelling: material stock OUT (that GRN lot) and, for accepted packs, Finished Goods IN. */
-async function asaLookups() {
+async function linkLookups(productType) {
   const [materials] = await pool.query('SELECT id, material_name, unit FROM materials WHERE is_active = 1 ORDER BY material_name');
   const [packs] = await pool.query(
     `SELECT r.id, p.product_name, r.packing_size_label FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id
-      WHERE r.is_active = 1 AND p.is_active = 1 AND p.product_type = 'BOUGHT_OUT' ORDER BY p.product_name, r.weight_grams`);
+      WHERE r.is_active = 1 AND p.is_active = 1 AND p.product_type = ? ORDER BY p.product_name, r.weight_grams`, [productType]);
   return { materials, packs };
 }
+const asaLookups = () => linkLookups('BOUGHT_OUT');
+const semiyaLinkLookups = () => linkLookups('JOB_WORK');
 
-async function asaLinkSave(body, userId, ip) {
+const asaLinkSave = (body, userId, ip) => linkSave('BOUGHT_OUT', body, userId, ip);
+const semiyaLinkSave = (body, userId, ip) => linkSave('JOB_WORK', body, userId, ip);
+
+async function linkSave(productType, body, userId, ip) {
   const materialId = v.toId(body.material_id, 'material');
   const rateId = v.toId(body.packing_rate_id, 'pack size');
   const perUnit = v.positive(body.packs_per_unit, 'Packs per unit', { max: 1000000 });
   return withTransaction(async (conn) => {
-    await packOk(conn, rateId, 'BOUGHT_OUT');
+    await packOk(conn, rateId, productType);
+    const [[mat]] = await conn.query('SELECT material_name FROM materials WHERE id = ?', [materialId]);
+    if (!mat) throw new AppError('Material not found', 404);
+    // an empty cover is stock that goes to the vendor, never a finished packet
+    if (/cover/i.test(mat.material_name)) throw new AppError(`${mat.material_name} is a cover. Link the filled product material, not the cover`, 409);
     const [[used]] = await conn.query(
       'SELECT COUNT(*) AS n FROM jw_asa_label l JOIN grn_details d ON d.id = l.grn_detail_id WHERE d.material_id = ?', [materialId]);
     const [[old]] = await conn.query('SELECT * FROM jw_asa_material WHERE material_id = ? FOR UPDATE', [materialId]);
@@ -337,7 +357,7 @@ async function asaReceiptList() {
        FROM grn_details d
        JOIN grn_master g ON g.id = d.grn_id AND g.status = 'POSTED'
        JOIN jw_asa_material m ON m.material_id = d.material_id
-       JOIN product_packing_rates r ON r.id = m.packing_rate_id JOIN product_master p ON p.id = r.product_id
+       JOIN product_packing_rates r ON r.id = m.packing_rate_id JOIN product_master p ON p.id = r.product_id AND p.product_type = 'BOUGHT_OUT'
        JOIN purchase_order_master po ON po.id = g.po_id JOIN vendors vn ON vn.id = g.vendor_id
        LEFT JOIN stock_lots s ON s.grn_detail_id = d.id
        LEFT JOIN (SELECT grn_detail_id, SUM(completed_qty) AS done, SUM(rejected_qty) AS rej, SUM(material_qty) AS used, MAX(label_name) AS label_name
@@ -398,7 +418,11 @@ async function asaLabelCreate(idRaw, body, userId, ip) {
 }
 
 async function asaFinishedGoods() {
-  const [rows] = await pool.query('SELECT packing_rate_id FROM jw_asa_material UNION SELECT packing_rate_id FROM jw_asa_receipt');
+  const [rows] = await pool.query(
+    `SELECT l.packing_rate_id FROM jw_asa_material l JOIN product_packing_rates r ON r.id = l.packing_rate_id
+       JOIN product_master p ON p.id = r.product_id AND p.product_type = 'BOUGHT_OUT'
+      UNION SELECT packing_rate_id FROM jw_asa_receipt`);
+  const direct = await grnDirect();
   const [labels] = await pool.query(
     `SELECT COALESCE(m.packing_rate_id, a.packing_rate_id) AS rate_id, SUM(l.completed_qty) AS done, SUM(l.rejected_qty) AS rej
        FROM jw_asa_label l LEFT JOIN grn_details d ON d.id = l.grn_detail_id LEFT JOIN jw_asa_material m ON m.material_id = d.material_id
@@ -409,10 +433,10 @@ async function asaFinishedGoods() {
   const rateOf = new Map(links.map((x) => [x.id, x.packing_rate_id]));
   items.forEach((x) => pending.set(rateOf.get(x.id), (pending.get(rateOf.get(x.id)) || 0) + x.pending_qty));
   const by = new Map(labels.map((x) => [x.rate_id, x]));
-  return fgOf(rows, (id) => ({ received: Number((by.get(id) || {}).done || 0), rejected: Number((by.get(id) || {}).rej || 0), pending_label: pending.get(id) || 0 }));
+  return fgOf(rows, (id) => ({ received: Number((by.get(id) || {}).done || 0) + (direct.get(id) || 0), rejected: Number((by.get(id) || {}).rej || 0), pending_label: pending.get(id) || 0 }));
 }
 
 module.exports = {
   semiyaLookups, coverList, coverInward, issueList, issueCreate, receiptList, receiptCreate, balances, semiyaFinishedGoods,
-  asaLookups, asaLinkSave, asaReceiptList, asaLabelCreate, asaFinishedGoods,
+  asaLookups, asaLinkSave, asaReceiptList, asaLabelCreate, asaFinishedGoods, semiyaLinkLookups, semiyaLinkSave, postFinishedGoods,
 };

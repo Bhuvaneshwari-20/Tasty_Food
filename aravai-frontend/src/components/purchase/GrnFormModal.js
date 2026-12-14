@@ -13,6 +13,9 @@ import { LineCard, TotalsBox } from './FormParts';
 import { num, qtyText } from '../../purchase';
 import { COLORS, money } from '../../theme';
 
+const isBox = (u) => /box|carton|case/i.test(String(u || ''));
+const isCount = (u) => /^(pcs|pc|nos|no|pkt|pkts|packet|packets|piece|pieces|unit|units)\.?$/i.test(String(u || '').trim());
+
 // Goods Receipt Note against an approved PO. received = accepted + rejected. Part deliveries = several GRNs.
 // Raw material POs: the accepted quantity is added to Material Stock.
 export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
@@ -34,7 +37,8 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
       const p = (await api.get(`/purchase/orders/${id}`)).data.data;
       setPo(p);
       setLines(p.lines.map((l) => ({ po_detail_id: l.id, name: l.material_description, unit: l.unit, ordered: l.ordered_qty, accepted_before: l.accepted_qty,
-        pending: l.pending_qty, unit_cost: l.unit_cost, po_rate: l.rate, received_qty: '', accepted_qty: '', remarks: '' })));
+        pending: l.pending_qty, unit_cost: l.unit_cost, po_rate: l.rate, direct: l.direct_fg, box_count: '',
+        pcs_per_box: l.direct_fg && isBox(l.unit) ? String(l.direct_fg.packs_per_unit) : '', received_qty: '', accepted_qty: '', remarks: '' })));
     } catch (x) { setErr(errMsg(x)); }
   };
 
@@ -45,6 +49,14 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
     if (poId) loadPo(poId); else { setPo(null); setLines([]); }
   }, [visible, poId]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // PO in pcs: boxes x pcs per box fills the received quantity
+  const setBox = (i, k) => (val) => setLines((ls) => ls.map((l, j) => {
+    if (j !== i) return l;
+    const n = { ...l, [k]: val };
+    if (!isBox(l.unit) && num(n.box_count) > 0 && num(n.pcs_per_box) > 0) n.received_qty = String(num(n.box_count) * num(n.pcs_per_box));
+    return n;
+  }));
+  const packs = (l) => Math.floor(acc(l) * (isBox(l.unit) && num(l.pcs_per_box) > 0 ? num(l.pcs_per_box) : l.direct.packs_per_unit) + 0.001);
   const acc = (l) => (l.accepted_qty === '' ? num(l.received_qty) : num(l.accepted_qty));
   const value = lines.reduce((s, l) => s + acc(l) * l.unit_cost, 0);
   const raw = po?.indent_type === 'RAW_MATERIAL';
@@ -66,7 +78,8 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
     setErrors(e);
     if (Object.keys(e).length) return;
     lock.current = true; setSaving(true); setErr('');
-    const body = { ...f, lines: lines.filter((l) => num(l.received_qty) > 0).map((l) => ({ po_detail_id: l.po_detail_id, received_qty: l.received_qty, accepted_qty: l.accepted_qty === '' ? l.received_qty : l.accepted_qty, remarks: l.remarks })) };
+    const body = { ...f, lines: lines.filter((l) => num(l.received_qty) > 0).map((l) => ({ po_detail_id: l.po_detail_id, received_qty: l.received_qty, accepted_qty: l.accepted_qty === '' ? l.received_qty : l.accepted_qty, remarks: l.remarks,
+      box_count: isBox(l.unit) ? (l.direct ? Math.floor(num(l.received_qty)) || '' : '') : l.box_count, pcs_per_box: l.pcs_per_box })) };
     try {
       const r = await api.post('/purchase/grns', body);
       setSaving(false); lock.current = false;
@@ -82,7 +95,7 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
         {!poId && <SelectField label="Purchase order *" value={f.po_id} options={orders} onChange={(id) => { set('po_id')(id); loadPo(id); }} error={errors.po} />}
         {!poId && !orders.length && <InfoBox text="No approved purchase order is waiting for delivery." />}
         {!!po && (raw
-          ? <InfoBox tone="ok" text="Accepted quantity will be added to Material Stock automatically." />
+          ? <InfoBox tone="ok" text="Accepted quantity will be added to Material Stock automatically. Linked Semiya / Asafoetida items go straight to Finished Goods." />
           : <InfoBox text="Machine / other purchase: recorded only, Material Stock is not changed." />)}
         <FormRow>
           <DateField label="Receipt date *" value={f.grn_date} onChangeText={set('grn_date')} min={po?.po_date} />
@@ -104,6 +117,15 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
                   subtitle={`Ordered ${qtyText(l.ordered, l.unit)} · accepted so far ${qtyText(l.accepted_before, l.unit)} · pending ${qtyText(l.pending, l.unit)}`}>
                   {l.pending <= 0 ? <Text style={{ color: COLORS.ok, fontWeight: '700', marginBottom: 10 }}>Fully received</Text> : (
                     <>
+                      {!!l.direct && !isBox(l.unit) && isCount(l.unit) && (
+                        <FormRow>
+                          <FormField label="No of boxes" digits value={l.box_count} onChangeText={setBox(i, 'box_count')} />
+                          <FormField label="Pcs in one box" digits value={l.pcs_per_box} onChangeText={setBox(i, 'pcs_per_box')} hint="Boxes x pcs fills Received" />
+                        </FormRow>
+                      )}
+                      {!!l.direct && isBox(l.unit) && (
+                        <FormField label="Pcs in one box" digits value={l.pcs_per_box} onChangeText={setLine(i, 'pcs_per_box')} hint="Received = number of boxes" />
+                      )}
                       <FormRow>
                         <FormField label={`Received (${l.unit || ''})`} numeric value={l.received_qty} onChangeText={setLine(i, 'received_qty')} />
                         <FormField label="Accepted" numeric value={l.accepted_qty} onChangeText={setLine(i, 'accepted_qty')} error={errors[`a${i}`]} hint="Same as received if empty" />
@@ -114,7 +136,7 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
                         <Text style={{ fontSize: 12.5, color: COLORS.textSoft, fontWeight: '600' }}>{`PO rate ${money(l.po_rate)} · GRN unit cost ${money(l.unit_cost)} (net, incl. GST)`}</Text>
                         {acc(l) > 0 && (
                           <Text style={{ fontSize: 12.5, color: COLORS.text, fontWeight: '700', marginTop: 4 }}>
-                            {raw ? `Stock inward: ${qtyText(acc(l), l.unit)} at ${money(l.unit_cost)} = ${money(Math.round(acc(l) * l.unit_cost * 100) / 100)}` : `Purchase value: ${qtyText(acc(l), l.unit)} × ${money(l.unit_cost)} = ${money(Math.round(acc(l) * l.unit_cost * 100) / 100)}`}
+                            {l.direct ? `To Finished Goods: ${packs(l)} pcs of ${l.direct.product_name} ${l.direct.packing_size_label}` : raw ? `Stock inward: ${qtyText(acc(l), l.unit)} at ${money(l.unit_cost)} = ${money(Math.round(acc(l) * l.unit_cost * 100) / 100)}` : `Purchase value: ${qtyText(acc(l), l.unit)} × ${money(l.unit_cost)} = ${money(Math.round(acc(l) * l.unit_cost * 100) / 100)}`}
                           </Text>
                         )}
                       </View>

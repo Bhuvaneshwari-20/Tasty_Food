@@ -28,6 +28,9 @@ router.post('/semiya/receipts', authorize('job_work', 'create'), wrap((req) => p
 router.get('/semiya/balances', authorize('job_work', 'view'), wrap(() => proc.balances()));
 router.get('/semiya/finished-goods', authorize('job_work', 'view'), wrap(() => proc.semiyaFinishedGoods()));
 
+router.get('/semiya/link-lookups', authorize('job_work', 'view'), wrap(() => proc.semiyaLinkLookups()));
+router.post('/semiya/materials', authorize('job_work', 'create'), wrap((req) => proc.semiyaLinkSave(req.body, req.user.id, req.ip), 201));
+
 // Asafoetida: stock comes from Purchase (GRN) -> our label -> Finished Goods
 router.get('/asafoetida/lookups', authorize('job_work', 'view'), wrap(() => proc.asaLookups()));
 router.post('/asafoetida/materials', authorize('job_work', 'create'), wrap((req) => proc.asaLinkSave(req.body, req.user.id, req.ip), 201));

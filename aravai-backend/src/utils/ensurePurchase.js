@@ -146,6 +146,11 @@ module.exports = async function ensurePurchase(pool, log = console) {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
     log.log('Purchase: created grn_details');
   }
+  // box-wise receipt, and Semiya / Asafoetida lines that went straight into Finished Goods
+  await addCol('grn_details', 'box_count', 'INT NULL');
+  await addCol('grn_details', 'pcs_per_box', 'DECIMAL(14,3) NULL');
+  await addCol('grn_details', 'fg_stock_id', 'INT NULL');
+  await addCol('grn_details', 'fg_qty', 'INT NULL');
 
   /* ---------- Vendor payment ---------- */
   if (!(await hasTable('vendor_payments'))) {

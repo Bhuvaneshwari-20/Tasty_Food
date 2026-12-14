@@ -12,13 +12,13 @@ import Badge from '../../components/Badge';
 import DataTable, { CellMain } from '../../components/ui/DataTable';
 import { ErrorBox, ModalFooter } from '../../components/FormBits';
 import { KpiRow, ActBtn, ProcessFgTab } from '../../components/jobwork/JwParts';
+import LinkModal from '../../components/jobwork/LinkModal';
 import { todayStr, DATE_RE } from '../../productionUtils';
-import { JW_API, day, n0, r3, newRef, labelStatusOf, useJwList, useJwLookups, useSaver, useSearch } from '../../jobwork';
+import { JW_API, day, n0, r3, newRef, labelStatusOf, useJwList, useSaver, useSearch } from '../../jobwork';
 import { COLORS, fmt } from '../../theme';
 
 /* ASAFOETIDA: Indent -> Quotation -> PO -> GRN (Purchase screens) -> Label Status -> Finished Goods */
 const API = JW_API.asafoetida;
-const EMPTY_LK = { materials: [], packs: [] };
 const hint = { color: COLORS.grey, fontSize: 12.5, marginBottom: 6 };
 const warnHint = { color: COLORS.warn, fontSize: 12.5, fontWeight: '600', marginBottom: 6 };
 
@@ -45,33 +45,6 @@ const rowMeta = (r) => [
   { icon: 'label-outline', text: `Pending ${fmt(r.pending_qty)} · Completed ${fmt(r.completed_qty)} · Rejected ${fmt(r.rejected_qty)}` },
   r.label_name ? { icon: 'sticker-text-outline', text: r.label_name } : null,
 ];
-
-/* ---------------- Link a purchased material to the pack it becomes ---------------- */
-function LinkModal({ visible, onDismiss, onSaved }) {
-  const blank = { material_id: null, packing_rate_id: null, packs_per_unit: '1' };
-  const [f, setF] = useState(blank);
-  const { saving, err, setErr, run } = useSaver();
-  const { lk, err: lkErr } = useJwLookups(API, visible, EMPTY_LK);
-  const set = (k) => (x) => setF((p) => ({ ...p, [k]: x }));
-  useEffect(() => { if (visible) { setF(blank); setErr(''); } }, [visible]); // eslint-disable-line
-  const mat = (lk.materials || []).find((m) => m.id === f.material_id);
-  const save = () => {
-    if (!f.material_id || !f.packing_rate_id || !(n0(f.packs_per_unit) > 0)) { setErr('Select the material, the pack and the packs per unit'); return; }
-    run(async () => { await api.post(`${API}/materials`, f); onSaved('Material linked. Its GRN stock now shows in Label Status'); });
-  };
-  return (
-    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="link-variant" maxWidth={560}
-      title="Link Purchase Material" subtitle="Done once for each Asafoetida material"
-      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} label="Save Link" />}>
-      <View>
-        <SelectField label="Material (used in Indent / PO) *" value={f.material_id} options={(lk.materials || []).map((m) => ({ value: m.id, label: `${m.material_name}${m.unit ? ` (${m.unit})` : ''}` }))} onChange={set('material_id')} />
-        <SelectField label="Finished Goods pack *" value={f.packing_rate_id} options={(lk.packs || []).map((p) => ({ value: p.id, label: `${p.product_name} ${p.packing_size_label}` }))} onChange={set('packing_rate_id')} />
-        <FormField label={`Packs in 1 ${(mat && mat.unit) || 'unit'} *`} numeric value={f.packs_per_unit} onChangeText={set('packs_per_unit')} hint="PCS / NOS = 1. If you buy in BOX, type the packs in one box" />
-        <ErrorBox text={err || lkErr} />
-      </View>
-    </ModalShell>
-  );
-}
 
 /* ---------------- 1. Label status ---------------- */
 function LabelModal({ row, onDismiss, onSaved }) {
@@ -160,18 +133,18 @@ export function LabelStatusTab({ canAdd, onToast }) {
   );
   return (
     <View style={{ flex: 1 }}>
-      <PageToolbar icon="label-outline" title="Label Status" desc="Packs received through GRN. Only labelled packs reach Finished Goods"
+      <PageToolbar icon="label-outline" title="Label Status" desc="Older GRN stock still waiting for a label. A GRN of a linked material now goes straight to Finished Goods"
         search={search} onSearch={setSearch} placeholder="Search GRN / PO / vendor" addLabel="Link Material" onAdd={canAdd ? () => setLink(true) : null}>
         <KpiRow cards={kpis(totals(all))} />
         {chips}
       </PageToolbar>
       <DataTable columns={columns} data={shown} noun="GRN" loading={loading} error={err} onRetry={reload}
         emptyIcon="label-outline" emptyTitle={search ? 'No match' : filter === 'open' ? 'No packs waiting for a label' : 'Nothing received yet'}
-        emptyMessage={search ? 'Try another name.' : 'Raise Indent, PO and GRN for Asafoetida, then press "Link Material" once.'}
+        emptyMessage={search ? 'Try another name.' : 'Press "Link Material" once. After that, a GRN of that material goes straight to Finished Goods.'}
         card={(r) => ({ icon: 'label-outline', title: `${r.product_name} · ${r.packing_size_label}`, subtitle: `${r.receipt_no} · ${r.vendor_name}`,
           right: `${fmt(r.pending_qty)} pending`, rightSub: `${fmt(r.received_qty)} received`,
           meta: [...rowMeta(r), act(r)], badges: [statusBadge(r)] })} />
-      <LinkModal visible={link} onDismiss={() => setLink(false)} onSaved={(m) => { setLink(false); onToast(m); reload(); }} />
+      <LinkModal api={API} name="Asafoetida" visible={link} onDismiss={() => setLink(false)} onSaved={(m) => { setLink(false); onToast(m); reload(); }} />
       <LabelModal row={row} onDismiss={() => setRow(null)} onSaved={(m) => { setRow(null); onToast(m); reload(); }} />
     </View>
   );
@@ -180,8 +153,8 @@ export function LabelStatusTab({ canAdd, onToast }) {
 /* ---------------- 2. Asafoetida finished goods ---------------- */
 export function AsafoetidaFgTab() {
   return (
-    <ProcessFgTab path={`${API}/finished-goods`} title="Asafoetida Finished Goods" receivedTitle="Labelled (added)"
-      intro="Only labelled and accepted Asafoetida packs. This stock is available in Sales Orders, Invoices and Dispatch."
+    <ProcessFgTab path={`${API}/finished-goods`} title="Asafoetida Finished Goods" receivedTitle="Added"
+      intro="Asafoetida packs from GRN and labelling. This stock is available in Sales Orders, Invoices and Dispatch."
       extra={[{ key: 'pending_label', title: 'Pending label', field: 'pending_label', tone: 'warn' }, { key: 'rejected', title: 'Rejected', field: 'rejected', tone: 'danger' }]}
       extraCards={[{ icon: 'label-outline', tone: 'warn', field: 'pending_label', label: 'Pending label' }, { icon: 'close-circle-outline', tone: 'danger', field: 'rejected', label: 'Rejected' }]} />
   );

@@ -17,6 +17,8 @@ const orders = require('./purchaseOrderService');
 const purchaseAlerts = require('./purchaseNotifyService');
 const lab = require('./labTestService');
 const lots = require('./stockLotService');
+const directFg = require('../utils/directFg');
+const jobWork = require('./jobWorkProcessService');
 
 // QC result of a GRN: everything accepted / part rejected / everything rejected
 const QC = ['ACCEPTED', 'PARTIAL', 'REJECTED'];
@@ -175,7 +177,8 @@ async function create(body, userId, ip) {
         throw new AppError(`${name}: received (${received}) must be accepted + rejected`);
       }
       if (accepted > pl.pending_qty + P.EPS) throw new AppError(`${name}: only ${pl.pending_qty} ${pl.unit || ''} is pending on this PO (accepted ${accepted})`);
-      return { pl, received, accepted, rejected, remarks: v.optStr(l.remarks, `${name}: remarks`, 255) };
+      const count = (val, label) => (val === undefined || val === null || val === '' ? null : v.intRange(val, `${name}: ${label}`, 1, 1000000, null));
+      return { pl, received, accepted, rejected, boxes: count(l.box_count, 'boxes'), perBox: count(l.pcs_per_box, 'pcs per box'), remarks: v.optStr(l.remarks, `${name}: remarks`, 255) };
     }).filter((l) => l.received > 0);
     if (!lines.length) throw new AppError('Enter the received quantity of at least one item');
     // same for a delivery challan (no invoice yet): one challan cannot bring the same material in twice
@@ -200,9 +203,19 @@ async function create(body, userId, ip) {
     }
     // Raw material PO: a lab test is raised for every line when the PO is approved. Goods can be received (stock added) only for the
     // quantity that PASSED that test. A line needs one PASS test whose free quantity covers the accepted quantity.
+    const free = await directFg.labFree(conn, lines.map((l) => l.pl.material_id));
+    const links = await directFg.packLinks(conn, lines.map((l) => l.pl.material_id));
     for (const l of lines) {
       l.lab = null; l.test = null;
-      if (po.indent_type !== 'RAW_MATERIAL' || !l.pl.material_id || l.accepted <= 0) continue;
+      l.link = links.get(l.pl.material_id) || null;
+      if (l.link && l.accepted > 0) {
+        // PO in boxes: pcs in one box (as typed on this GRN). PO in pcs / other: the saved "packs in 1 unit".
+        const per = directFg.isBoxUnit(l.pl.unit) && l.perBox ? l.perBox : l.link.packs_per_unit;
+        l.packs = Math.floor(l.accepted * per + 0.001);
+        l.per = per;
+        if (l.packs <= 0) throw new AppError(`${l.pl.material_description}: the accepted quantity is less than one packet`);
+      }
+      if (po.indent_type !== 'RAW_MATERIAL' || !l.pl.material_id || l.accepted <= 0 || free.has(l.pl.material_id)) continue;
       const [tests] = await conn.query(
         `SELECT id, test_no, tested_qty - consumed_qty AS free FROM lab_tests
           WHERE po_detail_id = ? AND stage = 'RAW_MATERIAL' AND is_current = 1 AND result = 'PASS' AND tested_qty - consumed_qty > 0
@@ -226,7 +239,7 @@ async function create(body, userId, ip) {
     for (const l of lines) {
       let txnId = null;
 
-      if (toStock && l.pl.material_id && l.accepted > 0 && !l.lab) {
+      if (toStock && l.pl.material_id && l.accepted > 0 && !l.lab && !l.link) {
         const [[m]] = await conn.query('SELECT id, material_name, unit FROM materials WHERE id = ? FOR UPDATE', [l.pl.material_id]);
         const unit = String(m.unit || '').trim();
 
@@ -267,6 +280,16 @@ async function create(body, userId, ip) {
          VALUES (?,?,?,?,?,?,?,?,?,?)`,
         [r.insertId, l.pl.id, l.pl.material_id, l.received, l.accepted, l.rejected, l.pl.unit_cost, P.r2(l.accepted * l.pl.unit_cost), txnId, l.remarks]);
 
+      if (l.packs) {
+        // Semiya / Asafoetida: straight into Finished Goods (not into Material Stock)
+        const taxable = l.pl.ordered_qty > 0 ? (Number(l.pl.line_total) - Number(l.pl.gst_amount || 0)) / Number(l.pl.ordered_qty) : 0;
+        const unitCost = Math.round((Math.max(taxable, 0) / l.per) * 10000) / 10000;
+        const fgId = await jobWork.postFinishedGoods(conn, { rateId: l.link.packing_rate_id, qty: l.packs, date: grnDate, reference: no, userId,
+          remarks: `GRN ${no} (PO ${po.po_number})`, unitCost: unitCost || null });
+        await conn.query('UPDATE grn_details SET fg_stock_id = ?, fg_qty = ? WHERE id = ?', [fgId, l.packs, gd.insertId]);
+      }
+      if (l.boxes || l.perBox) await conn.query('UPDATE grn_details SET box_count = ?, pcs_per_box = ? WHERE id = ?', [l.boxes, l.perBox, gd.insertId]);
+
       if (l.lab) {
         // Stock is posted later, at QC approval (after the moisture test)
         await conn.query(`UPDATE grn_details SET raw_qc_status = 'PENDING' WHERE id = ?`, [gd.insertId]);
@@ -287,7 +310,8 @@ async function create(body, userId, ip) {
     await audit({ userId, action: 'CREATE', table: 'grn_master', recordId: r.insertId,
       newValues: { grn_no: no, po_id: poId, invoice_no: invoiceNo, value, lines: lines.map((l) => ({ po_detail_id: l.pl.id, received: l.received, accepted: l.accepted })) }, ip }, conn);
     const grn = await getById(r.insertId, conn);
-    return { ...grn, po_status: poStatus, stock_updated: toStock && !lines.every((l) => l.lab), qc_pending: lines.some((l) => l.lab), low_stock_alerts: alerts, po_created_by: po.created_by };
+    return { ...grn, po_status: poStatus, stock_updated: toStock && lines.some((l) => !l.lab && !l.link && l.accepted > 0),
+      fg_added: lines.reduce((s, l) => s + (l.packs || 0), 0), qc_pending: lines.some((l) => l.lab), low_stock_alerts: alerts, po_created_by: po.created_by };
   });
   purchaseAlerts.grnPosted(out, out.po_created_by, userId);
   return out;
@@ -306,6 +330,18 @@ async function cancel(idRaw, body, userId, ip) {
     for (const l of lines) {
       if (l.lab_test_id) {
         await conn.query('UPDATE lab_tests SET consumed_qty = GREATEST(consumed_qty - ?, 0) WHERE id = ?', [Number(l.accepted_qty), l.lab_test_id]);
+      }
+
+      // Direct-to-Finished-Goods line: take the packets back, only while none of them has moved
+      if (l.fg_stock_id) {
+        const [[fg]] = await conn.query('SELECT available_qty, stock_inward FROM finished_goods_stock WHERE id = ? FOR UPDATE', [l.fg_stock_id]);
+        const [[t]] = await conn.query('SELECT COUNT(*) AS n FROM finished_goods_transactions WHERE fg_stock_id = ?', [l.fg_stock_id]);
+        if (fg && (Number(t.n) > 1 || Number(fg.available_qty) !== Number(fg.stock_inward))) {
+          throw new AppError(`Cannot cancel ${g.grn_no}: some of its packets already left Finished Goods`);
+        }
+        await conn.query('DELETE FROM finished_goods_transactions WHERE fg_stock_id = ?', [l.fg_stock_id]);
+        await conn.query('UPDATE grn_details SET fg_stock_id = NULL WHERE id = ?', [l.id]);
+        await conn.query('DELETE FROM finished_goods_stock WHERE id = ?', [l.fg_stock_id]);
       }
 
       // Machine/Other PO, QC pending or QC rejected: no stock was posted, nothing to take back

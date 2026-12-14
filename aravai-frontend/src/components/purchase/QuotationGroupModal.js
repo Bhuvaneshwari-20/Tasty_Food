@@ -37,7 +37,8 @@ export default function QuotationGroupModal({ visible, indentId, groupNo, onDism
     try {
       const r = (await api.post(`/purchase/indents/${indentId}/award`, { awards }, LONG)).data.data;
       const sent = (r.emails || []).filter((e) => e.sent).length;
-      toast(`Selection approved${r.emails?.length ? ` · e-mail sent to ${sent} of ${r.emails.length} vendor(s)` : ''}`);
+      const failed = (r.emails || []).filter((e) => !e.sent).map((e) => `${e.vendor_name}: ${e.message}`).join(' · ');
+      toast(`Selection approved${r.emails?.length ? ` · e-mail sent to ${sent} of ${r.emails.length} vendor(s)` : ''}${failed ? ` · ${failed}` : ''}`);
       await load();
       onChanged && onChanged();
     } catch (x) { setErr(errMsg(x)); }

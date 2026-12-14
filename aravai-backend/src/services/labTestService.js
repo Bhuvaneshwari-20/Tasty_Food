@@ -345,7 +345,9 @@ async function createForPo(conn, poId, userId, ip) {
   if (!po || po.indent_type !== 'RAW_MATERIAL') return [];
   const [lines] = await conn.query('SELECT id, material_id, ordered_qty FROM purchase_order_details WHERE po_id = ? AND material_id IS NOT NULL ORDER BY id', [poId]);
   const made = [];
+  const free = await require('../utils/directFg').labFree(conn, lines.map((l) => l.material_id));
   for (const pd of lines) {
+    if (free.has(pd.material_id)) continue;   // Semiya / Asafoetida / covers: no lab test
     const qty = Number(pd.ordered_qty);
     if (!(qty > 0)) continue;
     try {

@@ -215,7 +215,7 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
 
       <PurchaseOrderFormModal visible={modal?.kind === 'edit'} id={id} onDismiss={close} onSaved={() => done('PO saved and sent for approval')} />
       <GrnFormModal visible={modal?.kind === 'grn'} poId={id} onDismiss={close}
-        onSaved={(g) => done(g.low_stock_alerts?.length ? g.low_stock_alerts[0] : `${g.grn_no} saved${g.stock_updated ? ', stock updated' : ''}${g.qc_pending ? ', tested material waits for final QC' : ''}`)} />
+        onSaved={(g) => done(g.low_stock_alerts?.length ? g.low_stock_alerts[0] : `${g.grn_no} saved${g.stock_updated ? ', stock updated' : ''}${g.fg_added ? `, ${g.fg_added} pcs added to Finished Goods` : ''}${g.qc_pending ? ', tested material waits for final QC' : ''}`)} />
       <RawTestRequestModal visible={modal?.kind === 'lab'} poNumber={p.po_number} line={modal?.line} onDismiss={close}
         onSaved={(t) => { done(`Lab test ${t.test_no} created`); navigation.navigate('RawLabTestList'); }} />
       <PaymentFormModal visible={modal?.kind === 'pay'} poId={id} onDismiss={close} onSaved={(x) => done(`${x.payment_no} saved · outstanding ${money(x.po_outstanding)}`)} />

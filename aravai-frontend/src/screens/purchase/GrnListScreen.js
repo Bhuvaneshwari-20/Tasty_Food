@@ -207,7 +207,7 @@ export default function GrnListScreen({ navigation }) {
         onQc={(g, l) => setModal({ kind: 'qc', grn: g, line: l })} />
       <GrnQcDialog visible={modal?.kind === 'qc'} grn={modal?.grn} line={modal?.line} onDismiss={close} onDone={(m) => done(m)} />
       <GrnFormModal visible={modal?.kind === 'form'} poId={modal?.poId} onDismiss={close}
-        onSaved={(g) => done(g.low_stock_alerts?.length ? g.low_stock_alerts[0] : `${g.grn_no} saved${g.stock_updated ? ', stock updated' : ''}${g.qc_pending ? ', tested material waits for final QC' : ''}`)} />
+        onSaved={(g) => done(g.low_stock_alerts?.length ? g.low_stock_alerts[0] : `${g.grn_no} saved${g.stock_updated ? ', stock updated' : ''}${g.fg_added ? `, ${g.fg_added} pcs added to Finished Goods` : ''}${g.qc_pending ? ', tested material waits for final QC' : ''}`)} />
       <ReasonDialog visible={modal?.kind === 'reason'} title={`Cancel ${modal?.grn?.grn_no || 'GRN'}?`}
         message="The accepted quantity is taken back out of Material Stock. Not possible when that stock was already used." required label="Reason"
         confirmText="Cancel GRN" color={COLORS.danger} icon="cancel" onDismiss={close}
