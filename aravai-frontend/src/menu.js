@@ -96,13 +96,14 @@ export const whereIs = (screen = '') => {
 };
 
 // ---- Role-based visibility (three levels) ----
-// Super Admin -> every group.   Admin -> Masters + Purchase + Sales + Stock & Reports.
+// Super Admin -> every group (its own job is the Admin group: creating Admin accounts).
+// Admin -> Masters + Purchase + Sales + Stall + Stock & Reports + the Admin group (Users & Access: staff, roles, rights, approvals).
 // Everyone else (User level) -> Production + Purchase + Sales.
 // Staff roles count as "User level"; their per-module permissions still decide which modules they actually see.
-// People with their own access (Super Admin > Users) are not limited by groups (see AuthContext.can).
+// People with their own access (Admin > Users & Access) are not limited by groups (see AuthContext.can).
 export const ROLE_GROUPS = {
   'Super Admin': null,                              // null = all groups
-  Admin: ['Masters', 'Purchase', 'Sales', 'Stall', 'Stock & Reports'],
+  Admin: ['Masters', 'Purchase', 'Sales', 'Stall', 'Stock & Reports', 'Admin'],
 };
 export const USER_GROUPS = ['Production', 'Purchase', 'Sales', 'Stall'];
 

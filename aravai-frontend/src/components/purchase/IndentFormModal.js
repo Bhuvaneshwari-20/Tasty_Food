@@ -56,7 +56,6 @@ export default function IndentFormModal({ visible, id, onDismiss, onSaved }) {
   const matById = useMemo(() => new Map((lk?.materials || []).map((m) => [m.id, m])), [lk]);
   const materialOpts = useMemo(() => (lk?.materials || []).map((m) => ({ value: m.id, label: `${m.material_name}${m.unit ? ` (${m.unit})` : ''}  ·  stock ${qtyText(m.current_stock, m.unit)}` })), [lk]);
   const unitOpts = useMemo(() => (lk?.units || []).map((u) => ({ value: u, label: u })), [lk]);
-  const vendorOpts = useMemo(() => [{ value: null, label: '- No preference -' }, ...(lk?.vendors || []).map((v) => ({ value: v.id, label: `${v.vendor_name}${v.city ? ` · ${v.city}` : ''}` }))], [lk]);
   const machineOpts = useMemo(() => [{ value: null, label: '- New machine / not in list -' }, ...(lk?.machines || []).map((m) => ({ value: m.id, label: `${m.machine_name} (${m.machine_code})` }))], [lk]);
 
   const changeType = (t) => {
@@ -157,10 +156,7 @@ export default function IndentFormModal({ visible, id, onDismiss, onSaved }) {
                 <FormField label={`Required quantity${unit ? ` (${unit})` : ''} *`} numeric value={l.required_qty} onChangeText={setLine(i, 'required_qty')} error={errors[`q${i}`]} />
                 <DateField label="Required by" value={l.required_delivery_date} onChangeText={setLine(i, 'required_delivery_date')} min={f.indent_date} />
               </FormRow>
-              <FormRow>
-                <FormField label="Description / specification" value={l.specification} onChangeText={setLine(i, 'specification')} maxLength={255} />
-                <SelectField label="Preferred vendor" value={l.preferred_vendor_id} options={vendorOpts} onChange={setLine(i, 'preferred_vendor_id')} />
-              </FormRow>
+              <FormField label="Description / specification" value={l.specification} onChangeText={setLine(i, 'specification')} maxLength={255} />
               <FormField label="Remarks" value={l.remarks} onChangeText={setLine(i, 'remarks')} maxLength={255} />
             </LineCard>
           );

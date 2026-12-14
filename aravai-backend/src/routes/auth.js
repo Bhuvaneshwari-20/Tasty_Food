@@ -10,8 +10,7 @@ router.post('/login', authController.login);
 router.get('/me', authenticate, authController.me);
 router.post('/change-password', authenticate, authController.changePassword);
 
-// User management (you probably want admin-only here, see note below)
-router.get('/users', authenticate, authController.listUsers);
-router.post('/users', authenticate, authController.createUser);
+// NOTE: creating / listing users lives only in /accounts (Super Admin -> Admins, Admin -> staff).
+// The old open GET/POST /auth/users let ANY logged-in user create an account with any role, so they were removed.
 
 module.exports = router;

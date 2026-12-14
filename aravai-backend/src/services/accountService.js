@@ -1,4 +1,6 @@
-// Account management + Users & Access hub. Super Admin manages everyone except Super Admin. Admin manages staff only.
+// Account management.
+//   Super Admin -> creates and manages ADMIN accounts only (name, password, active / deactivated). Nothing else.
+//   Admin       -> manages all staff: accounts, roles, per-person rights and approvals (Users & Access hub).
 // What a person may do is decided in utils/access.js; this file manages accounts, roles and per-person rights.
 const bcrypt = require('bcryptjs');
 const { pool, withTransaction } = require('../config/db');
@@ -19,11 +21,11 @@ const summarize = (mx) => {
 };
 
 function scope(actor) {
-  if (actor.role_name === SUPER) return { where: 'r.role_name <> ?', args: [SUPER] };
+  if (actor.role_name === SUPER) return { where: 'r.role_name = ?', args: [ADMIN] };
   if (actor.role_name === ADMIN) return { where: 'r.role_name NOT IN (?, ?)', args: [SUPER, ADMIN] };
   throw new AppError('You cannot manage accounts', 403);
 }
-const superOnly = (actor) => { if (actor.role_name !== SUPER) throw new AppError('Only Super Admin can do this', 403); };
+const adminOnly = (actor) => { if (actor.role_name !== ADMIN) throw new AppError('Only Admin can do this', 403); };
 
 async function list(actor) {
   const sc = scope(actor);
@@ -31,7 +33,7 @@ async function list(actor) {
   const out = [];
   for (const r of rows) {
     const o = { ...r, is_active: !!r.is_active, custom_access: Number(r.custom_access) === 1 ? 1 : 0 };
-    if (actor.role_name === SUPER) o.access = summarize(await userMatrix(r));
+    if (actor.role_name === ADMIN) o.access = summarize(await userMatrix(r));
     out.push(o);
   }
   return out;
@@ -48,28 +50,32 @@ async function staffRoles() {
   return rows;
 }
 
-// Super Admin: every role with user count and rights summary. Admin: only the staff roles.
+// Admin: every staff role with user count and rights summary. Super Admin: only the Admin role (all it can give an account).
 async function roles(actor) {
-  if (actor.role_name !== SUPER) return staffRoles();
+  if (actor.role_name === SUPER) {
+    const [rows] = await pool.query('SELECT id, role_name FROM roles WHERE role_name = ?', [ADMIN]);
+    return rows;
+  }
+  adminOnly(actor);
   const [rows] = await pool.query(
-    `SELECT r.id, r.role_name, r.description, (SELECT COUNT(*) FROM users u WHERE u.role_id = r.id) AS users FROM roles r ORDER BY r.id`);
+    `SELECT r.id, r.role_name, r.description, (SELECT COUNT(*) FROM users u WHERE u.role_id = r.id) AS users FROM roles r WHERE r.role_name NOT IN (?, ?) ORDER BY r.id`, [SUPER, ADMIN]);
   const out = [];
   for (const r of rows) {
-    out.push({ ...r, users: Number(r.users), fixed: [SUPER, ADMIN].includes(r.role_name), access: summarize(await roleMatrix(r)) });
+    out.push({ ...r, users: Number(r.users), fixed: false, access: summarize(await roleMatrix(r)) });
   }
   return out;
 }
 
+// Super Admin: every account it creates is an Admin (whatever role_id is sent). Admin: any staff role, never Admin / Super Admin.
 async function roleFor(actor, roleIdRaw) {
-  const id = Number(roleIdRaw);
-  if (!id && actor.role_name === SUPER) {
+  if (actor.role_name === SUPER) {
     const [[r]] = await pool.query('SELECT id FROM roles WHERE role_name = ?', [ADMIN]);
     if (!r) throw new AppError('Admin role not found', 404);
     return r.id;
   }
-  const [[r]] = await pool.query('SELECT id, role_name FROM roles WHERE id = ?', [id]);
-  if (!r || r.role_name === SUPER) throw new AppError('Select a valid role');
-  if (actor.role_name === ADMIN && r.role_name === ADMIN) throw new AppError('Select a staff role');
+  if (!Number(roleIdRaw)) throw new AppError('Select a valid staff role');
+  const [[r]] = await pool.query('SELECT id, role_name FROM roles WHERE id = ?', [Number(roleIdRaw)]);
+  if (!r || [SUPER, ADMIN].includes(r.role_name)) throw new AppError('Select a valid staff role');
   return r.id;
 }
 
@@ -84,7 +90,7 @@ async function mine(actor, id) {
 // GET /accounts/:id  ->  the account + the rights it works with now (its own rows when custom_access = 1, else its role's rights)
 async function getOne(actor, idRaw) {
   const u = await mine(actor, Number(idRaw));
-  const permissions = actor.role_name === SUPER ? await userMatrix(u) : {};
+  const permissions = actor.role_name === ADMIN ? await userMatrix(u) : {};
   return { ...u, permissions };
 }
 
@@ -109,13 +115,13 @@ async function update(actor, idRaw, body, ip) {
   if (b.full_name !== undefined) { if (!String(b.full_name).trim()) throw new AppError('Name is required'); sets.push('full_name = ?'); args.push(String(b.full_name).trim()); }
   if (b.mobile !== undefined) { sets.push('mobile = ?'); args.push(b.mobile || null); }
   if (b.email !== undefined) { sets.push('email = ?'); args.push(b.email || null); }
-  if (b.role_id !== undefined) { sets.push('role_id = ?'); args.push(await roleFor(actor, b.role_id)); }
+  if (b.role_id !== undefined && actor.role_name === ADMIN) { sets.push('role_id = ?'); args.push(await roleFor(actor, b.role_id)); }   // an Admin account stays an Admin account
   if (b.password) {
     if (String(b.password).length < 6) throw new AppError('Password must be at least 6 characters');
     sets.push('password_hash = ?'); args.push(await bcrypt.hash(String(b.password), 10));
   }
-  // only Super Admin changes what a person may do; for an Admin the screen still sends access, it is simply ignored
-  const acc = actor.role_name === SUPER && b.access && typeof b.access === 'object' ? b.access : null;
+  // only Admin changes what a person may do; for Super Admin (who only manages Admin accounts) access is simply ignored
+  const acc = actor.role_name === ADMIN && b.access && typeof b.access === 'object' ? b.access : null;
   if (!sets.length && !acc) throw new AppError('Nothing to change');
   await withTransaction(async (conn) => {
     if (sets.length) await conn.query(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, [...args, id]);
@@ -142,9 +148,8 @@ async function setActive(actor, idRaw, isActive, ip) {
 }
 
 
-// DELETE /accounts/:id  (Super Admin). A person who already has entries in the app cannot be deleted: deactivate instead.
+// DELETE /accounts/:id  (Super Admin: Admin accounts. Admin: staff accounts). A person who already has entries in the app cannot be deleted: deactivate instead.
 async function remove(actor, idRaw, ip) {
-  superOnly(actor);
   const id = Number(idRaw);
   const u = await mine(actor, id);
   if (id === actor.id) throw new AppError('You cannot delete your own account');
@@ -173,7 +178,7 @@ async function writeUserMatrix(conn, userId, mx, actorId) {
 
 // PATCH /accounts/:id/permission { module, action, value }: one switch. A person who follows a role is moved to Own access first (same rights).
 async function setPermission(actor, idRaw, body, ip) {
-  superOnly(actor);
+  adminOnly(actor);
   const id = Number(idRaw);
   const u = await mine(actor, id);
   const m = BY_MODULE[body && body.module];
@@ -192,8 +197,8 @@ async function setPermission(actor, idRaw, body, ip) {
 
 // GET /accounts/approvals: every approval point with the people who hold it (Super Admin can always approve)
 async function approvals(actor) {
-  superOnly(actor);
-  const [users] = await pool.query(`SELECT ${COLS} FROM users u JOIN roles r ON r.id = u.role_id WHERE u.is_active = 1 AND r.role_name <> ? ORDER BY u.full_name`, [SUPER]);
+  adminOnly(actor);
+  const [users] = await pool.query(`SELECT ${COLS} FROM users u JOIN roles r ON r.id = u.role_id WHERE u.is_active = 1 AND r.role_name NOT IN (?, ?) ORDER BY u.full_name`, [SUPER, ADMIN]);
   const mxs = new Map();
   for (const u of users) mxs.set(u.id, await userMatrix(u));
   return {
@@ -202,12 +207,12 @@ async function approvals(actor) {
   };
 }
 
-/* ---------- Roles (Super Admin) ---------- */
+/* ---------- Roles (Admin) ---------- */
 // GET /accounts/catalog: the screens and rights that can be given + every role with its rights matrix (RoleEditScreen / AccessEditor)
 async function catalog(actor) {
-  superOnly(actor);
+  adminOnly(actor);
   const [rows] = await pool.query(
-    `SELECT r.id, r.role_name, r.description, (SELECT COUNT(*) FROM users u WHERE u.role_id = r.id) AS users FROM roles r ORDER BY r.id`);
+    `SELECT r.id, r.role_name, r.description, (SELECT COUNT(*) FROM users u WHERE u.role_id = r.id) AS users FROM roles r WHERE r.role_name NOT IN (?, ?) ORDER BY r.id`, [SUPER, ADMIN]);
   const rolesOut = [];
   for (const r of rows) {
     rolesOut.push({ ...r, users: Number(r.users), fixed: [SUPER, ADMIN].includes(r.role_name), permissions: await roleMatrix(r) });
@@ -224,7 +229,7 @@ async function writeRoleMatrix(conn, roleId, mx) {
 }
 
 async function createRole(actor, body, ip) {
-  superOnly(actor);
+  adminOnly(actor);
   const name = String((body && body.role_name) || '').trim();
   if (!name) throw new AppError('Role name is required');
   if ([SUPER, ADMIN].includes(name)) throw new AppError('This role name is reserved');
@@ -239,7 +244,7 @@ async function createRole(actor, body, ip) {
 }
 
 async function updateRole(actor, idRaw, body, ip) {
-  superOnly(actor);
+  adminOnly(actor);
   const id = Number(idRaw);
   return withTransaction(async (conn) => {
     const [[r]] = await conn.query('SELECT id, role_name FROM roles WHERE id = ? FOR UPDATE', [id]);
@@ -258,7 +263,7 @@ async function updateRole(actor, idRaw, body, ip) {
 }
 
 async function deleteRole(actor, idRaw, ip) {
-  superOnly(actor);
+  adminOnly(actor);
   const id = Number(idRaw);
   return withTransaction(async (conn) => {
     const [[r]] = await conn.query('SELECT id, role_name FROM roles WHERE id = ? FOR UPDATE', [id]);

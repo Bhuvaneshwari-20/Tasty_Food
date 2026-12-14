@@ -14,17 +14,17 @@ import Badge from '../../components/Badge';
 import DataTable, { CellMain } from '../../components/ui/DataTable';
 import { COLORS, colorFor } from '../../theme';
 
-// Users module. Super Admin -> Users & Access hub (every account, roles, approvals). Admin -> the staff they created.
+// Users module.
+//   Super Admin -> Admin Accounts: only creates / edits / deactivates Admins (nothing else).
+//   Admin       -> Users & Access hub: staff accounts, roles, rights and approvals.
 export default function AccountListScreen(props) {
   const { user } = useAuth();
-  return user.role_name === 'Super Admin' ? <UsersHub {...props} /> : <StaffAccounts />;
+  return user.role_name === 'Super Admin' ? <AdminAccounts /> : <UsersHub {...props} />;
 }
 
-function StaffAccounts() {
-  const { user } = useAuth();
+function AdminAccounts() {
   const { toast } = useUi();
-  const isSuper = user.role_name === 'Super Admin';
-  const noun = isSuper ? 'admin' : 'user';
+  const noun = 'admin';
 
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -81,9 +81,9 @@ function StaffAccounts() {
 
   return (
     <View style={s.wrap}>
-      <PageToolbar icon="account-key-outline" title={isSuper ? 'Admin Accounts' : 'Staff Accounts'} desc="People who can log in to the app" count={rows.length} noun={noun}
+      <PageToolbar icon="account-key-outline" title="Admin Accounts" desc="Admins set up the users, roles and approvals" count={rows.length} noun={noun}
         search={search} onSearch={setSearch} placeholder="Search name / username"
-        addLabel={`Add ${isSuper ? 'Admin' : 'User'}`} onAdd={() => setForm({ open: true, account: null })} />
+        addLabel="Add Admin" onAdd={() => setForm({ open: true, account: null })} />
 
       <DataTable columns={columns} data={shown} noun={noun} total={rows.length} loading={loading} error={error} onRetry={() => load('initial')}
         refreshing={refreshing} onRefresh={() => load('refresh')} dimRow={(it) => !it.is_active}
@@ -95,7 +95,7 @@ function StaffAccounts() {
         })} />
 
       <AccountFormModal visible={form.open} account={form.account} onDismiss={() => setForm({ open: false, account: null })}
-        onSaved={(edited) => { setForm({ open: false, account: null }); load('silent'); toast(edited ? 'Account updated' : `${isSuper ? 'Admin' : 'User'} created`); }} />
+        onSaved={(edited) => { setForm({ open: false, account: null }); load('silent'); toast(edited ? 'Account updated' : 'Admin created'); }} />
 
       <ConfirmDialog visible={!!confirm} busy={busy} onCancel={() => setConfirm(null)} onConfirm={doToggle}
         title={confirm?.is_active ? 'Deactivate account?' : 'Activate account?'}
