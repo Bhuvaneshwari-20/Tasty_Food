@@ -47,7 +47,7 @@ export default function PageToolbar({ icon, title, count, noun, subtitle, desc, 
               <Text style={s.title} numberOfLines={1}>{title}</Text>
               {!!sub && <Text style={s.sub} numberOfLines={2}>{sub}</Text>}
             </View>
-            {isWide && <View style={s.right}>{actions}{searchBox}{addBtn}</View>}
+{isWide && <View style={s.right}>{searchBox}{actions}{addBtn}</View>}
           </View>
         )}
         {!isWide && (!!onSearch || (!!onAdd && !isPhone) || !!actions) && (

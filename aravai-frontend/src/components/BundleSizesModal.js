@@ -75,8 +75,7 @@ export default function BundleSizesModal({ visible, onDismiss, canEdit }) {
                 <View style={{ flex: 1, paddingRight: 8 }}>
                   <Text style={{ fontWeight: '800', color: COLORS.text }} numberOfLines={1}>{it.product_name} · {it.packing_size_label}</Text>
                   <Text style={{ fontSize: 12, fontWeight: '600', color: COLORS.grey }}>
-{it.sku_code}{it.bundle_kg ? `  •  packets ${fmt(it.bundle_kg)} kg${it.total_kg ? ` + bag = ${fmt(it.total_kg)} kg` : ''}` : ''}
-                  </Text>
+{it.sku_code}                  </Text>
                 </View>
                 {FIELDS.map(([field, hint]) => {
                   const k = `${it.id}:${field}`;

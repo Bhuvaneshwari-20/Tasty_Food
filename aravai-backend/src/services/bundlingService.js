@@ -164,11 +164,14 @@ async function create(body, userId, ip) {
     }
     // bundled bag weight = fixed bag weight + the packets in it (pieces per bundle x pack size)
     const packetsKg = h.r3((lot.pcs_per_bundle * lot.weight_grams) / 1000);
-    const expectedKg = h.r3(lot.bag_kg + packetsKg);
-        d.bags.forEach((b, i) => {
+    const expectedKg = h.r3(Number(lot.bag_kg) + packetsKg);
+
+    d.bags.forEach((b, i) => {
       if (b.weight_kg < expectedKg * 0.5 || b.weight_kg > expectedKg * 1.5) {
-        throw new AppError(`Check bag ${i + 1}: ${b.weight_kg} kg entered, should be about ${expectedKg} kg (bag ${lot.bag_kg} + packets ${packetsKg})`);
-            }
+        throw new AppError(
+          `Check bag ${i + 1}: ${b.weight_kg} kg entered, should be about ${expectedKg} kg (bag ${lot.bag_kg} + packets ${packetsKg})`
+        );
+      }
     });
     const diffs = d.bags.map((b) => h.r3(b.weight_kg - expectedKg));
     const fill = diffs.some((x) => x < -0.0005) ? 'UNDER' : diffs.some((x) => x > 0.0005) ? 'OVER' : 'EXACT';
@@ -213,10 +216,11 @@ const COLS = `
   bd.difference_kg, bd.fill_status, bd.status, bd.remarks, u.full_name AS operator_name, bd.created_at,
   (SELECT GROUP_CONCAT(w.weight_kg ORDER BY w.bag_no SEPARATOR ', ')
      FROM bundling_bag_weights w WHERE w.bundling_id = bd.id) AS bag_weights,
+  (SELECT GROUP_CONCAT(COALESCE(w.photo_read, '') ORDER BY w.bag_no SEPARATOR ', ')
+     FROM bundling_bag_weights w WHERE w.bundling_id = bd.id) AS photo_reads,
   (SELECT COALESCE(SUM(w.photo_match = 0), 0) FROM bundling_bag_weights w WHERE w.bundling_id = bd.id) AS photo_mismatch,
   (SELECT COALESCE(SUM(w.photo_match = 1), 0) FROM bundling_bag_weights w WHERE w.bundling_id = bd.id) AS photo_matched
 `;
-
 async function list(q) {
   const { page, limit, offset } = v.paging(q);
   const conds = [];
