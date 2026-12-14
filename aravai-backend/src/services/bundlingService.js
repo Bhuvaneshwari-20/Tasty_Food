@@ -67,7 +67,8 @@ async function bundleSizes() {
       weight_grams: Number(r.weight_grams),
       pcs_per_bundle: numOrNull(r.pcs_per_bundle),
       bag_kg: numOrNull(r.bag_kg),
-      bundle_kg: r.pcs_per_bundle ? h.r3((Number(r.pcs_per_bundle) * Number(r.weight_grams)) / 1000) : null
+      bundle_kg: r.pcs_per_bundle ? h.r3((Number(r.pcs_per_bundle) * Number(r.weight_grams)) / 1000) : null,
+            total_kg: r.pcs_per_bundle && r.bag_kg != null ? h.r3((Number(r.pcs_per_bundle) * Number(r.weight_grams)) / 1000 + Number(r.bag_kg)) : null,
     }))
   };
 }
@@ -124,9 +125,9 @@ function cleanInput(body) {
     const weight_kg = v.num(b.weight_kg, `Bag ${i + 1} weight`, { max: 1000, decimals: 3 });
     const photo = String(b.photo || '');
     if (weight_kg <= 0) throw new AppError(`Enter the weight of bag ${i + 1}`);
-    if (!photo.startsWith('data:image/')) throw new AppError(`Take the photo of bag ${i + 1}`);
+    if (photo && !photo.startsWith('data:image/')) throw new AppError(`Photo of bag ${i + 1} is not a valid image`);
     if (photo.length > 900000) throw new AppError(`Photo of bag ${i + 1} is too large`);
-    // result of the browser-side photo check: 1 = photo matched the typed weight, 0 = it did not, null = not checked (informational only)
+    // 1 = photo matched the typed weight, 0 = it did not, null = not checked (no photo, or it could not be read)
     const photo_match = b.photo_match === 1 || b.photo_match === true ? 1 : (b.photo_match === 0 || b.photo_match === false ? 0 : null);
     const photo_read = String(b.photo_read || '').trim().slice(0, 40) || null;
     return { weight_kg, photo, photo_match, photo_read };
@@ -139,6 +140,7 @@ async function create(body, userId, ip) {
   const d = cleanInput(body);
   // the server reads each scale photo itself and compares it with the typed weight (before the DB transaction starts)
   for (const b of d.bags) {
+    if (!b.photo) { b.photo_match = null; b.photo_read = null; continue; }   // no photo: nothing to check
     const c = await checkPhoto(b.photo, b.weight_kg);
     b.photo_match = c.match;
     b.photo_read = c.read || null;
@@ -155,19 +157,18 @@ async function create(body, userId, ip) {
     const lot = lotShape(lots[0]);
 
     if (!lot.pcs_per_bundle) throw new AppError(`Pieces per bundle is not set for ${lot.sku_code}. Set it in "Bundle sizes" first`);
-    if (!lot.bag_kg) throw new AppError(`Bag in kg is not set for ${lot.sku_code}. Set it in "Bundle sizes" first`);
-
+    if (!lot.bag_kg) throw new AppError(`Bag weight (kg) is not set for ${lot.sku_code}. Set it in "Bundle sizes" first`);
     const totalPcs = d.bundle_count * lot.pcs_per_bundle;
     if (totalPcs > lot.available_pcs) {
       throw new AppError(`Only ${lot.available_pcs} packets of ${lot.sku_code} are left to bundle in batch ${bl[0].batch_no} (${lot.max_bundles} full bundle${lot.max_bundles === 1 ? '' : 's'} of ${lot.pcs_per_bundle}), but this entry needs ${totalPcs}`);
     }
-
-    // each bag is weighed separately against the set bag in kg
-    const expectedKg = lot.bag_kg;
-    d.bags.forEach((b, i) => {
+    // bundled bag weight = fixed bag weight + the packets in it (pieces per bundle x pack size)
+    const packetsKg = h.r3((lot.pcs_per_bundle * lot.weight_grams) / 1000);
+    const expectedKg = h.r3(lot.bag_kg + packetsKg);
+        d.bags.forEach((b, i) => {
       if (b.weight_kg < expectedKg * 0.5 || b.weight_kg > expectedKg * 1.5) {
-        throw new AppError(`Check bag ${i + 1}: ${b.weight_kg} kg entered, should be about ${expectedKg} kg`);
-      }
+        throw new AppError(`Check bag ${i + 1}: ${b.weight_kg} kg entered, should be about ${expectedKg} kg (bag ${lot.bag_kg} + packets ${packetsKg})`);
+            }
     });
     const diffs = d.bags.map((b) => h.r3(b.weight_kg - expectedKg));
     const fill = diffs.some((x) => x < -0.0005) ? 'UNDER' : diffs.some((x) => x > 0.0005) ? 'OVER' : 'EXACT';

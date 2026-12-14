@@ -160,7 +160,7 @@ function EntriesTable({ batchId, search, onOpen, emptyMessage }) {
         subtitle: batchId ? dmy(it.bundle_date) : `${it.product_name} · ${it.packing_size_label}`,
         right: `${fmt(it.total_pcs)} packets`, rightSub: `${fmt(it.bundle_count)} bundle${Number(it.bundle_count) === 1 ? '' : 's'}`,
         meta: [
-          { icon: 'scale', text: `Set bag ${fmt(it.expected_weight_kg)} kg${it.bag_weights ? `  ·  each bag: ${it.bag_weights}` : ''}` },
+          { icon: 'scale', text: `Expected ${fmt(it.expected_weight_kg)} kg${it.bag_weights ? `  ·  each bag: ${it.bag_weights}` : ''}` },
           ...(batchId ? [] : [{ icon: 'calendar-blank-outline', text: dmy(it.bundle_date) }]),
           { icon: photoOf(it).icon, text: photoOf(it).label, color: photoOf(it).color },
           { icon: 'account-outline', text: [it.operator_name, it.remarks].filter(Boolean).join('  ·  ') },
