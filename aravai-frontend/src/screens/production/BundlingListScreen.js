@@ -167,7 +167,7 @@ function EntriesTable({ batchId, search, onOpen, emptyMessage }) {
     { key: 'bundle_date', title: 'Date', flex: 1, render: (it) => <CellSub text={dmy(it.bundle_date)} sub={it.operator_name} /> },
     { key: 'bundle_count', title: 'Bundles', flex: 0.8, align: 'right', sort: (it) => Number(it.bundle_count) || 0, render: (it) => <Text style={s.num}>{fmt(it.bundle_count)}</Text> },
     { key: 'total_pcs', title: 'Packets', flex: 0.9, align: 'right', sort: (it) => Number(it.total_pcs) || 0, render: (it) => <Text style={[s.num, { color: COLORS.ok }]}>{fmt(it.total_pcs)}</Text> },
-    { key: 'bag_weights', title: 'Each bag (kg)', flex: 1.5, mono: true, optional: true, render: (it) => it.bag_weights || '-' },
+    
 { key: 'photo_reads', title: 'Typed vs photo', flex: 1.7, render: (it) => <WeightCompare it={it} /> },
     { key: 'photo_matched', title: 'Photo check', flex: 1.3, optional: true, render: (it) => <PhotoBadge it={it} /> },
   ];
