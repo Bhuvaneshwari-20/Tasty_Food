@@ -1,6 +1,15 @@
 // Landscape register PDF (print dialog -> "Save as PDF"). Web only.
-import { printHtml } from './printDoc';
+import { printHtml, docHead, generated, reportNo, sign } from './printDoc';
 import { downloadXlsx } from './xlsx';
+
+const SIGNS = [['Prepared By', ''], ['Verified By', ''], ['Approved By', '']];
+// "Total X : 10 | In Stock : 6 | ..." from the status column, if the table has one
+const counts = (noun, rows, statuses) => {
+  const by = {};
+  statuses.forEach((v) => { if (v) by[v] = (by[v] || 0) + 1; });
+  return [[`Total ${noun}`, rows], ...Object.entries(by).slice(0, 5)];
+};
+const strip = (list) => `<div class="strip">${list.map(([k, v]) => `<span>${esc(k)} : ${v}</span>`).join('')}</div>`;
 
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const col = (key, label, extra) => ({ key, label, ...extra });
@@ -41,18 +50,29 @@ export function printRegister(type, data, from, to) {
   const live = rows.filter((r) => r.status !== 'CANCELLED');
   const total = cols.map((c) => `<td>${c.sum ? live.reduce((a, r) => a + Number(r[c.key] || 0), 0).toLocaleString('en-IN', { maximumFractionDigits: 3 }) : ''}</td>`).join('');
   return printHtml(`${title} ${from} to ${to}`, `
-    <style>@page{size:A4 landscape;margin:8mm} .reg td,.reg th{padding:3px 4px;font-size:9.5px;text-align:center;border:1px solid #333}</style>
-    <div class="head"><div class="co">ARAVAI MASALA</div><div class="doc"><b>${title}</b><div>${esc(from)} to ${esc(to)}</div></div></div>
+    <style>@page{size:A4 landscape;margin:8mm} .sheet{min-height:192mm} .reg td,.reg th{padding:3px 4px;font-size:9.5px;text-align:center;border:1px solid #333}</style>
+    ${docHead(title, [['Report No', reportNo(title)], ...generated()], [['From', from], ['To', to], ...counts('Records', rows.length, rows.map((r) => r.status))])}
     <table class="reg"><thead><tr>${top.map(th).join('')}</tr><tr>${cols.filter((c) => c.group).map((c) => `<th>${c.label}</th>`).join('')}</tr></thead>
-    <tbody>${body}<tr class="tot"><td>Total</td>${total}</tr></tbody></table>`);
+    <tbody>${body}<tr class="tot"><td>Total</td>${total}</tr></tbody></table>
+    ${strip(counts('Records', rows.length, rows.map((r) => r.status)))}${sign(SIGNS)}`);
 }
 
-// any tables -> landscape PDF
-export const printSheets = (file, title, sheets) => printHtml(file, `
-  <style>@page{size:A4 landscape;margin:8mm} .reg td,.reg th{padding:2px 3px;font-size:8.5px;border:1px solid #333;overflow-wrap:anywhere}</style>
-  <div class="head"><div class="co">ARAVAI MASALA</div><div class="doc"><b>${esc(title)}</b><div>${new Date().toLocaleDateString('en-IN')}</div></div></div>
-  ${sheets.map((s) => `<h3>${esc(s.name)}</h3><table class="reg"><thead><tr><th>S.NO</th>${s.head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead>
-  <tbody>${s.rows.map((r, i) => `<tr><td>${i + 1}</td>${r.map((v) => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>`).join('')}`);
+// any tables -> PDF (portrait for up to 7 columns, landscape for wider tables)
+export const printSheets = (file, title, sheets) => {
+  const wide = sheets.some((s) => s.head.length > 6);
+  const all = sheets.flatMap((s) => {
+    const i = s.head.findIndex((h) => /status/i.test(h));
+    return i < 0 ? [] : s.rows.map((r) => r[i]);
+  });
+  const noun = sheets.length === 1 ? (title.split(' - ').pop() || 'Records') : 'Records';
+  const summary = counts(noun, sheets.reduce((a, s) => a + s.rows.length, 0), all);
+  return printHtml(file, `
+  <style>${wide ? '@page{size:A4 landscape;margin:8mm} .sheet{min-height:192mm}' : ''} .reg td,.reg th{padding:4px;font-size:${wide ? 9 : 11}px;overflow-wrap:anywhere} .reg th,.reg td:first-child{text-align:center}</style>
+  ${docHead(title, [['Report No', reportNo(title)], ...generated()], summary)}
+  ${sheets.map((s) => `${sheets.length > 1 ? `<h3>${esc(s.name)}</h3>` : ''}<table class="reg"><thead><tr><th>S.No</th>${s.head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead>
+  <tbody>${s.rows.map((r, i) => `<tr><td>${i + 1}</td>${r.map((v) => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>`).join('')}
+  ${strip(summary)}${sign(SIGNS)}`);
+};
 
 // the date-range registers as Excel
 export function excelRegister(type, data, from, to) {

@@ -13,6 +13,7 @@ exports.createMesh = wrap((req) => svc.createMesh(req.body, req.user.id, req.ip)
 exports.queue = wrap((req) => ps.queue(T, req.query));
 exports.history = wrap((req) => ps.history(T, req.query));
 exports.detail = wrap((req) => ps.detail(T, req.params.id));   // "View full details"
-exports.start = wrap((req) => ps.start(T, req.body, req.user, req.ip), 201);
+exports.start = wrap((req) => ps.startGroup({ ...req.body, process_type: T }, req.user, req.ip), 201);   // always the whole batch
+exports.stopGroup = wrap((req) => ps.stopGroup({ ...req.body, process_type: T }, req.user, req.ip));
 exports.stop = wrap((req) => ps.stop(T, req.body, req.user, req.ip));
 exports.alert = wrap((req) => ps.alertDue(T, req.body));

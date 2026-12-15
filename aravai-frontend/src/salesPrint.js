@@ -1,7 +1,6 @@
 // Sales printouts (web): Tax Invoice, Credit Note (sales return) and Delivery Challan.
 // The company block comes from GET /meta/company (aravai-backend/.env COMPANY_*). Printed through printDoc.printHtml (same A4 page style).
-import api from './api';
-import { printHtml } from './printDoc';
+import { printHtml, getCompany, docHead, sign, generated } from './printDoc';
 
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const n = (v) => Number(v || 0).toLocaleString('en-IN', { maximumFractionDigits: 3 });
@@ -32,30 +31,13 @@ export function amountInWords(v) {
   return `${neg ? 'Minus ' : ''}Rupees ${intWords(r)}${p ? ` and ${two(p)} Paise` : ''} Only`;
 }
 
-/* ---------- company block (cached for the session) ---------- */
-let companyCache = null;
-async function getCompany() {
-  if (companyCache) return companyCache;
-  try { companyCache = (await api.get('/meta/company')).data.data; } catch (e) { companyCache = { name: 'Aravai Masala' }; }
-  return companyCache;
-}
-
 const STYLE = `<style>
-  .co2 { font-size: 19px; font-weight: 900; color: #7a1212; letter-spacing: .5px; }
-  .co2 small { display: block; font-size: 10.5px; font-weight: 600; color: #6b5d55; letter-spacing: 0; margin-top: 2px; line-height: 1.4; }
-  .words { margin-top: 8px; padding: 6px 8px; border: 1px solid #cfc3b8; background: #faf5ef; font-weight: 700; }
-  .bank { margin-top: 8px; font-size: 11px; color: #4a433d; }
-  .muted { color: #6b5d55; }
-  .stamp { display: inline-block; border: 2px solid #b45309; color: #b45309; padding: 2px 8px; font-weight: 800; margin-top: 3px; }
+  .words { margin-top: 8px; padding: 6px 8px; border: 1px solid #222; font-weight: 700; }
+  .bank { margin-top: 8px; font-size: 11px; }
+  .muted { color: #555; }
 </style>`;
 
-const head = (c, title, sub, extra = '') => `${STYLE}
-  <div class="head">
-    <div class="co2">${esc(c.name || 'Aravai Masala')}
-      <small>${[c.address && esc(c.address), c.gstin ? `GSTIN ${esc(c.gstin)}` : '', c.state ? `State ${esc(c.state)}${c.state_code ? ` (${esc(c.state_code)})` : ''}` : '',
-    [c.phone, c.email].filter(Boolean).map(esc).join(' · ')].filter(Boolean).join('<br>')}</small></div>
-    <div class="doc"><b>${esc(title)}</b>${sub}${extra}</div>
-  </div>`;
+const head = (title, left, cancelled) => `${STYLE}${docHead(title, left, [...(cancelled ? [['Status', 'CANCELLED']] : []), ...generated()])}`;
 
 // label/value cells, two pairs per row
 const grid = (pairs) => {
@@ -66,8 +48,6 @@ const grid = (pairs) => {
   }
   return `<table>${rows}</table>`;
 };
-const sign = (names) => `<div class="sign">${names.map(([role, who]) => `<div><b>${esc(who || '')}</b>${esc(role)}</div>`).join('')}</div>`;
-
 const placeOfSupply = (d) => {
   const st = d.customer_state || '';
   const code = d.customer_state_code || '';
@@ -104,7 +84,7 @@ const ITEM_HEAD = '<tr><th>#</th><th>Product</th><th>HSN</th><th class="r">Packe
 /* ---------- Tax invoice. d = GET /sales/invoices/:id ---------- */
 export function invoiceHtml(d, c = {}) {
   const intra = d.tax_type !== 'INTER';
-  return `${head(c, 'TAX INVOICE', `<div>${esc(d.invoice_no)} · ${esc(d.invoice_date)}</div>`, d.status === 'CANCELLED' ? '<div class="stamp">CANCELLED</div>' : '')}
+  return `${head('TAX INVOICE', [['Invoice No', d.invoice_no], ['Invoice Date', d.invoice_date]], d.status === 'CANCELLED')}
     ${grid([
       ['Bill to', billTo(d)], ['Customer GSTIN', esc(d.customer_gstin || '—')],
       ['Place of supply', placeOfSupply(d)], ['Order', `${esc(d.order_no)}${d.customer_ref ? ` · Ref ${esc(d.customer_ref)}` : ''}`],
@@ -124,8 +104,7 @@ export function invoiceHtml(d, c = {}) {
 const RES = { REFUND: 'Refund', REPLACEMENT: 'Replacement', CREDIT: 'Credit to account' };
 export function creditNoteHtml(d, c = {}) {
   const intra = d.tax_type !== 'INTER';
-  return `${head(c, 'CREDIT NOTE', `<div>${esc(d.credit_note_no)} · ${esc(d.cn_date)}</div><div>Against invoice ${esc(d.invoice_no)} · ${esc(d.invoice_date)}</div>`,
-    d.status === 'CANCELLED' ? '<div class="stamp">CANCELLED</div>' : '')}
+  return `${head('CREDIT NOTE', [['Credit Note No', d.credit_note_no], ['Date', d.cn_date], ['Against Invoice', `${d.invoice_no} · ${d.invoice_date}`]], d.status === 'CANCELLED')}
     ${grid([
       ['Customer', billTo(d)], ['Customer GSTIN', esc(d.customer_gstin || '—')],
       ['Place of supply', placeOfSupply(d)], ['Settlement', `${esc(RES[d.resolution] || d.resolution)} · ${d.settlement_status === 'COMPLETED' ? 'settled' : 'to settle'}`],
@@ -146,8 +125,7 @@ const MODE = { OWN_VEHICLE: 'Own vehicle', TRANSPORT: 'Transport', COURIER: 'Cou
 export function challanHtml(d, c = {}) {
   const rows = d.lines.map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.product_name)} ${esc(l.packing_size_label)}</td><td>${esc(l.sku_code)}</td><td>${esc(l.hsn_code || '')}</td>
     <td class="r">${n(l.quantity)}</td><td class="r">${n(l.kg)} kg</td></tr>`).join('');
-  return `${head(c, 'DELIVERY CHALLAN', `<div>${esc(d.dispatch_no)} · ${esc(d.dispatch_date)}</div><div>Invoice ${esc(d.invoice_no)} · ${esc(d.invoice_date)}</div>`,
-    d.status === 'CANCELLED' ? '<div class="stamp">CANCELLED</div>' : '')}
+  return `${head('DELIVERY CHALLAN', [['Challan No', d.dispatch_no], ['Date', d.dispatch_date], ['Invoice', `${d.invoice_no} · ${d.invoice_date}`]], d.status === 'CANCELLED')}
     ${grid([
       ['Deliver to', `${esc(d.customer_name)}<br><span class="muted">${esc(d.delivery_address || '')}</span>`], ['Customer GSTIN', esc(d.customer_gstin || '—')],
       ['Transport', esc(MODE[d.transport_mode] || d.transport_mode)], ['Vehicle no', esc(d.vehicle_no || '—')],

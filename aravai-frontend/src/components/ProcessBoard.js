@@ -274,7 +274,7 @@ function MaterialCard({ card, label, machines, canAct, fetchedAt, draft, setDraf
         <View>
           <StatGrid>{qtyStat}</StatGrid>
           <View style={s.formBox}>
-            <SectionLabel>{card.is_group ? `START ${label.toUpperCase()} (BOTH MATERIALS)` : `START ${label.toUpperCase()}`}</SectionLabel>
+            <SectionLabel>{card.is_group ? `START ${label.toUpperCase()} (${card.whole_batch ? 'WHOLE BATCH' : 'BOTH MATERIALS'})` : `START ${label.toUpperCase()}`}</SectionLabel>
             <SelectField label={`${label} machine *`} value={d.machine_id || null} options={machines} onChange={(v) => setDraft({ machine_id: v })} error={err && err.machine} />
             {!machines.length && <Text style={s.noMachine}>No {label.toLowerCase()} machine is available right now.</Text>}
             <DurationFields configuredSec={card.planned_seconds} manual={d.manual} reason={d.reason} onChange={setDraft} err={err} />
@@ -288,7 +288,7 @@ function MaterialCard({ card, label, machines, canAct, fetchedAt, draft, setDraf
           {!!(err && err.server) && <Text style={s.err}>{err.server}</Text>}
           {canAct && (
             <Button mode="contained" icon="play" buttonColor={COLORS.green} style={s.btn} contentStyle={s.btnContent} labelStyle={s.btnLabel}
-              loading={busy} disabled={busy || !machines.length} onPress={onStart}>{card.is_group ? 'Start Pair' : 'Start'}</Button>
+              loading={busy} disabled={busy || !machines.length} onPress={onStart}>{card.whole_batch ? 'Start Grinding' : card.is_group ? 'Start Pair' : 'Start'}</Button>
           )}
         </View>
       )}
@@ -321,9 +321,11 @@ function MaterialCard({ card, label, machines, canAct, fetchedAt, draft, setDraf
       {/* ----- completed ----- */}
       {card.status === 'COMPLETED' && ses && (
         <View>
-          {card.is_group
-            ? card.members.map((m) => <Result key={m.material_id} name={m.material_name} ip={m.quantity} op={m.session && m.session.output_weight} />)
-            : <Result ip={card.quantity} op={ses.output_weight} />}
+          {card.whole_batch
+            ? <Result name={card.members.map((m) => m.material_name).join(' + ')} ip={card.quantity} op={Math.round(card.members.reduce((a, m) => a + (Number(m.session && m.session.output_weight) || 0), 0) * 1000) / 1000} />
+            : card.is_group
+              ? card.members.map((m) => <Result key={m.material_id} name={m.material_name} ip={m.quantity} op={m.session && m.session.output_weight} />)
+              : <Result ip={card.quantity} op={ses.output_weight} />}
           <TimeLine start={ses.start_time} end={ses.actual_end} took={ses.actual_seconds} manual={ses.manual_seconds} />
           <Pressable onPress={onView} accessibilityRole="button" style={({ hovered }) => [s.viewLink, hovered && { backgroundColor: COLORS.primarySoft }]}>
             <MCI name="file-document-outline" size={16} color={COLORS.primary} />
@@ -506,10 +508,16 @@ function GroupStopModal({ type = 'ROASTING', card, members, canAddMesh, toast, o
   if (!card) return null;
   const set = (k) => (v) => setF((p) => ({ ...p, [k]: v }));
   const grind = type === 'GRINDING';
+  const whole = !!card.whole_batch;
+  const totalIn = Math.round(members.reduce((a, m) => a + (Number(m.quantity) || 0), 0) * 1000) / 1000;
 
   const save = async () => {
     const e = {};
-    members.forEach((m) => {
+    if (whole) {
+      const op = Number(outs.total);
+      if (!(op > 0)) e.total = 'Enter O/P weight';
+      else if (op > totalIn) e.total = `Cannot be more than I/P (${fmt(totalIn)} kg)`;
+    } else members.forEach((m) => {
       const ip = Number(m.quantity); const op = Number(outs[m.session.id]);
       if (!(op > 0)) e[m.session.id] = 'Enter O/P weight';
       else if (op > ip) e[m.session.id] = `Cannot be more than I/P (${fmt(ip)} kg)`;
@@ -520,7 +528,8 @@ function GroupStopModal({ type = 'ROASTING', card, members, canAddMesh, toast, o
     setSaving(true); setErr('');
     try {
       const r = await api.post(`/${type.toLowerCase()}/stop-group`, {
-        group_id: card.session.group_id, outputs: members.map((m) => ({ session_id: m.session.id, output_weight: outs[m.session.id] })),
+        group_id: card.session.group_id,
+        ...(whole ? { total_output: outs.total } : { outputs: members.map((m) => ({ session_id: m.session.id, output_weight: outs[m.session.id] })) }),
         remarks: f.remarks || undefined,
         ...(grind ? { mesh_id: f.mesh_id, sieved: f.sieved } : { temp_before: f.temp_before, std_temp: f.std_temp, temp_after: f.temp_after }),
       });
@@ -531,7 +540,7 @@ function GroupStopModal({ type = 'ROASTING', card, members, canAddMesh, toast, o
 
   return (
     <ModalShell visible={!!card} onDismiss={onDismiss} busy={saving} icon="stop-circle-outline" maxWidth={560}
-      title={`Stop Combined ${grind ? 'Grinding' : 'Roasting'}`} subtitle={members.map((m) => m.material_name).join(' + ')}
+      title={whole ? 'Stop Grinding (Whole Batch)' : `Stop Combined ${grind ? 'Grinding' : 'Roasting'}`} subtitle={members.map((m) => m.material_name).join(' + ')}
       footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} label="Stop & Save" />}>
       <View>
         <View style={s.stopInfo}>
@@ -544,7 +553,11 @@ function GroupStopModal({ type = 'ROASTING', card, members, canAddMesh, toast, o
             <SelectField label="Sieved" value={f.sieved} options={YESNO} onChange={set('sieved')} />
           </FormRow>
         )}
-        {members.map((m) => {
+        {whole && (
+          <FormField label={`O/P weight of whole batch (kg) * · I/P ${fmt(totalIn)} kg`} numeric value={outs.total || ''}
+            onChangeText={(x) => setOuts({ total: x })} error={errors.total} />
+        )}
+        {!whole && members.map((m) => {
           const ip = Number(m.quantity); const op = Number(outs[m.session.id]);
           const loss = ip > 0 && op > 0 && op <= ip ? Math.round(((ip - op) / ip) * 10000) / 100 : null;
           return (

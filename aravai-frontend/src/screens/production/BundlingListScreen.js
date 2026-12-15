@@ -79,28 +79,6 @@ const FillBadge = ({ it }) => {
   );
 };
 
-// typed weight vs the number read from the bag photo, one line per bag
-const WeightCompare = ({ it }) => {
-  const typed = String(it.bag_weights || '').split(',').map((x) => x.trim()).filter(Boolean);
-  const read = String(it.photo_reads || '').split(',').map((x) => x.trim());   // keeps empty slots, so bag order stays right
-  if (!typed.length) return <Text style={s.num}>-</Text>;
-  return (
-    <View>
-      {typed.map((t, i) => {
-        const p = read[i];
-        const has = p !== undefined && p !== '';
-        const same = has && Math.abs(Number(t) - Number(p)) < 0.0005;
-        const color = !has ? COLORS.grey : same ? COLORS.ok : COLORS.danger;
-        return (
-          <Text key={i} style={{ fontSize: 12.5, fontWeight: '700', color, marginVertical: 1 }}>
-            {typed.length > 1 ? `Bag ${i + 1}: ` : ''}{t} kg → {has ? `${p} kg` : 'no photo reading'} {has ? (same ? '✔' : '✖') : ''}
-          </Text>
-        );
-      })}
-    </View>
-  );
-};
-
 /* ------------------------------ one batch on the board ------------------------------ */
 function BatchCard({ b, onOpen }) {
   const st = STATUS[b.status] || STATUS.READY;
@@ -167,8 +145,8 @@ function EntriesTable({ batchId, search, onOpen, emptyMessage }) {
     { key: 'bundle_date', title: 'Date', flex: 1, render: (it) => <CellSub text={dmy(it.bundle_date)} sub={it.operator_name} /> },
     { key: 'bundle_count', title: 'Bundles', flex: 0.8, align: 'right', sort: (it) => Number(it.bundle_count) || 0, render: (it) => <Text style={s.num}>{fmt(it.bundle_count)}</Text> },
     { key: 'total_pcs', title: 'Packets', flex: 0.9, align: 'right', sort: (it) => Number(it.total_pcs) || 0, render: (it) => <Text style={[s.num, { color: COLORS.ok }]}>{fmt(it.total_pcs)}</Text> },
-    
-{ key: 'photo_reads', title: 'Typed vs photo', flex: 1.7, render: (it) => <WeightCompare it={it} /> },
+    { key: 'bag_weights', title: 'Each bag (kg)', flex: 1.5, mono: true, optional: true, render: (it) => it.bag_weights || '-' },
+    { key: 'fill_status', title: 'Status', flex: 0.9, render: (it) => <FillBadge it={it} /> },
     { key: 'photo_matched', title: 'Photo check', flex: 1.3, optional: true, render: (it) => <PhotoBadge it={it} /> },
   ];
   return (
@@ -181,9 +159,8 @@ function EntriesTable({ batchId, search, onOpen, emptyMessage }) {
         icon: 'package-variant', color: COLORS.accentDeep, title: batchId ? `${it.packing_size_label} · ${it.sku_code}` : it.batch_no,
         subtitle: batchId ? dmy(it.bundle_date) : `${it.product_name} · ${it.packing_size_label}`,
         right: `${fmt(it.total_pcs)} packets`, rightSub: `${fmt(it.bundle_count)} bundle${Number(it.bundle_count) === 1 ? '' : 's'}`,
-              meta: [
-          { icon: 'scale', text: `Expected ${fmt(it.expected_weight_kg)} kg${it.bag_weights ? `  ·  each bag: ${it.bag_weights}` : ''}` },
-          { icon: 'camera-outline', text: `Typed ${it.bag_weights || '-'}  ·  Photo ${it.photo_reads || '-'}` },
+        meta: [
+          { icon: 'scale', text: `Set bag ${fmt(it.expected_weight_kg)} kg${it.bag_weights ? `  ·  each bag: ${it.bag_weights}` : ''}` },
           ...(batchId ? [] : [{ icon: 'calendar-blank-outline', text: dmy(it.bundle_date) }]),
           { icon: photoOf(it).icon, text: photoOf(it).label, color: photoOf(it).color },
           { icon: 'account-outline', text: [it.operator_name, it.remarks].filter(Boolean).join('  ·  ') },
@@ -245,15 +222,8 @@ export default function BundlingListScreen() {
     <View style={s.wrap}>
       <PageToolbar icon="package-variant" title="Bundling" desc={desc}
         search={search} onSearch={setSearch} placeholder="Search batch / product / pack"
-        addLabel="New Bundling" onAdd={canAct ? () => setForm(true) : null}
-        actions={(
-          <Pressable onPress={() => setSizes(true)} accessibilityRole="button" accessibilityLabel="Bundle sizes"
-            style={({ hovered }) => [s.sizesBtn, { height: 40, marginBottom: 0, marginLeft: 10 }, hovered && { borderColor: COLORS.primary }]}>
-            <MCI name="format-list-numbered" size={18} color={COLORS.text} />
-            <Text style={s.sizesText}>Bundle sizes</Text>
-          </Pressable>
-        )}>
-                  <View style={s.tabs}>
+        addLabel="New Bundling" onAdd={canAct ? () => setForm(true) : null}>
+        <View style={s.tabs}>
           {[{ value: 'queue', label: 'Batches', icon: 'package-variant' }, { value: 'history', label: 'History', icon: 'history' }].map((x) => {
             const on = tab === x.value;
             return (
@@ -264,7 +234,12 @@ export default function BundlingListScreen() {
               </Pressable>
             );
           })}
-   
+          <View style={{ flex: 1 }} />
+          <Pressable onPress={() => setSizes(true)} accessibilityRole="button" accessibilityLabel="Bundle sizes"
+            style={({ hovered }) => [s.sizesBtn, hovered && { borderColor: COLORS.primary }]}>
+            <MCI name="format-list-numbered" size={16} color={COLORS.text} />
+            <Text style={s.sizesText}>Bundle sizes</Text>
+          </Pressable>
         </View>
         {tab === 'queue' && detail && <BatchHeader b={detail} onBack={() => { setSelBatch(null); setStatus('ALL'); }} />}
         {tab === 'queue' && !detail && <FilterChips options={chips} value={status} onChange={setStatus} />}
@@ -298,8 +273,8 @@ const s = StyleSheet.create({
   tab: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, height: 40, marginBottom: -1, borderBottomWidth: 2, borderBottomColor: 'transparent', borderTopLeftRadius: 8, borderTopRightRadius: 8 },
   tabOn: { borderBottomColor: COLORS.primary },
   tabText: { marginLeft: 7, fontSize: 14, fontWeight: '700', color: COLORS.grey },
-sizesBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', height: 48, paddingHorizontal: 16, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.surface, marginBottom: 4 },
-sizesText: { marginLeft: 6, fontSize: 14, fontWeight: '700', color: COLORS.text },
+  sizesBtn: { flexDirection: 'row', alignItems: 'center', height: 32, paddingHorizontal: 12, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.surface, marginBottom: 4 },
+  sizesText: { marginLeft: 6, fontSize: 13, fontWeight: '700', color: COLORS.text },
   head: { flexDirection: 'row', alignItems: 'center' },
   bcard: { backgroundColor: COLORS.surface, borderRadius: 16, borderWidth: 1, borderColor: COLORS.border, borderTopWidth: 3, padding: 16, marginBottom: 4, ...SHADOW.sm },
   bcardHover: { backgroundColor: COLORS.surface2 },

@@ -256,6 +256,23 @@ async function roastGroupStatus(conn, batchId, materialIds, status, f = {}) {
 
 /* ---------- queue (all material cards of a process) ---------- */
 
+function mergeBatchGrind(items) {
+  const groups = new Map();
+  items.forEach((i) => {
+    const run = i.status === 'RUNNING' ? (i.session && i.session.group_id) || i.key : '';
+    const k = `${i.batch_id}|${i.status}|${run}`;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(i);
+  });
+  return [...groups.values()].map((g) => ({
+    ...g[0], is_group: true, whole_batch: true, group_names: [],
+    members: g.map((x) => ({ key: x.key, material_id: x.material_id, material_name: x.material_name, quantity: x.quantity, status: x.status, session: x.session })),
+    material_name: `Whole batch (${g.length} material${g.length > 1 ? 's' : ''})`,
+    quantity: Math.round(g.reduce((a, x) => a + (Number(x.quantity) || 0), 0) * 1000) / 1000,
+    planned_seconds: Math.max(0, ...g.map((x) => Number(x.planned_seconds) || 0)) || null,
+  }));
+}
+
 async function queue(type, q) {
   const cfg = TYPES[type];
   const search = v.clean(q.search);
@@ -286,7 +303,8 @@ async function queue(type, q) {
   items.forEach((i) => { const g = i.session && i.session.group_id; if (g) { if (!grp.has(g)) grp.set(g, []); grp.get(g).push(i.material_name); } });
   items.forEach((i) => { const g = i.session && i.session.group_id; if (g) i.group_names = grp.get(g).filter((n) => n !== i.material_name); });
 
-  items.splice(0, items.length, ...rp.mergePairCards(items)); // a saved pair is ONE Roasting card
+  // Grinding: the whole batch is ONE card. Roasting: a saved pair is ONE card.
+  items.splice(0, items.length, ...(type === 'GRINDING' ? mergeBatchGrind(items) : rp.mergePairCards(items)));
   items.sort((a, c) => (ORDER[a.status] - ORDER[c.status]) || (c.batch_id - a.batch_id));
   const counts = { ALL: items.length, PENDING: 0, WAITING: 0, RUNNING: 0, COMPLETED: 0, DELAYED: 0 };
   items.forEach((i) => { counts[i.status] += 1; if (i.delayed) counts.DELAYED += 1; });
@@ -577,7 +595,11 @@ async function startGroup(body, user, ip) {
     if (!cfg.stages.includes(bm.current_stage)) throw new AppError(`Batch ${bm.batch_no} is at the ${bm.current_stage} stage`, 409);
     const b = (await loadContext(conn, [batchId])).get(batchId);
     if (type === 'GRINDING' && bm.current_stage !== 'GRINDING') throw new AppError(`Batch ${bm.batch_no}: Grinding starts only after all Filtering and Roasting are completed`, 409);
-    const grp = rp.resolveStartGroup(b, ids, derive);  // batch with saved pairs: exactly the saved pair, a different partner is rejected
+    // Grinding always takes every ready material of the batch together
+    const grp = type === 'GRINDING'
+      ? { managed: true, mats: b.materials.filter((m) => (evalCard(b, m, type) || {}).status === 'PENDING') }
+      : rp.resolveStartGroup(b, ids, derive);  // batch with saved pairs: exactly the saved pair, a different partner is rejected
+    if (!grp.mats.length) throw new AppError('Nothing in this batch is ready to start', 409);
     if (type === 'GRINDING' && !grp.managed) throw new AppError('Only saved partner pairs are ground together. Grind this material individually', 409);
     if (!grp.managed && ids.length < 2) throw new AppError('Select at least two materials to combine. To roast one material, choose Roast Individually');
     const picked = grp.mats.map((m) => {
@@ -585,7 +607,7 @@ async function startGroup(body, user, ip) {
       if (!m) throw new AppError('One of the materials is not part of this batch', 404);
       const ev = evalCard(b, m, type);
       if (!ev) throw new AppError(`${m.material_name} is Filtering Only and is not ${type === 'GRINDING' ? 'ground' : 'roasted'}`, 409);
-      if (m.roast_type === 'ROAST_ONLY') throw new AppError(`${m.material_name} is set to Only Roasting and cannot be roasted together with other materials`, 409);
+      if (type === 'ROASTING' && m.roast_type === 'ROAST_ONLY') throw new AppError(`${m.material_name} is set to Only Roasting and cannot be roasted together with other materials`, 409);
       if (ev.status !== 'PENDING') throw new AppError(`${m.material_name} is not ready for ${cfg.label} yet${ev.reason ? `: ${ev.reason}` : ''}`, 409);
       if (!(ev.input > 0)) throw new AppError(`There is no quantity to roast for ${m.material_name}`);
       return { m, input: ev.input };
@@ -641,14 +663,27 @@ async function startGroup(body, user, ip) {
 async function stopGroup(body, user, ip) {
   const type = body.process_type === 'GRINDING' ? 'GRINDING' : 'ROASTING';   // set by the route, never by the client
   const gid = v.toId(body.group_id, 'group');
-  if (!Array.isArray(body.outputs) || !body.outputs.length) throw new AppError('Enter the O/P weight of every material');
-  const want = new Map(body.outputs.map((o) => [Number(o.session_id), o.output_weight]));
+  const whole = type === 'GRINDING' && body.total_output !== undefined;   // one O/P weight for the whole batch
+  if (!whole && (!Array.isArray(body.outputs) || !body.outputs.length)) throw new AppError('Enter the O/P weight of every material');
+  const want = new Map((body.outputs || []).map((o) => [Number(o.session_id), o.output_weight]));
   return withTransaction(async (conn) => {
     const [rows] = await conn.query(
-      `SELECT s.id, mt.material_name FROM process_sessions s JOIN materials mt ON mt.id = s.material_id
+      `SELECT s.id, s.input_weight, mt.material_name FROM process_sessions s JOIN materials mt ON mt.id = s.material_id
         WHERE s.group_id = ? AND s.process_type = ? AND s.status = 'RUNNING' ORDER BY s.id FOR UPDATE`, [gid, type]);
     if (!rows.length) throw new AppError('This combined roasting is already completed', 409);
     const [[{ endAt }]] = await conn.query("SELECT DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s') AS endAt");   // ONE end time for the whole pair
+    if (whole) {   // share the total O/P between the materials in the ratio of their I/P
+      const r3 = (n) => Math.round(n * 1000) / 1000;
+      const totalIn = r3(rows.reduce((a, r) => a + Number(r.input_weight), 0));
+      const totalOut = Number(body.total_output);
+      if (!(totalOut > 0) || totalOut > totalIn) throw new AppError(`O/P weight must be more than 0 and not more than ${totalIn} kg`);
+      let used = 0;
+      rows.forEach((r, n) => {
+        const share = n === rows.length - 1 ? r3(totalOut - used) : r3(totalOut * Number(r.input_weight) / totalIn);
+        used = r3(used + share);
+        want.set(r.id, share);
+      });
+    }
     const miss = rows.filter((r) => !(Number(want.get(r.id)) > 0));
     if (miss.length) throw new AppError(`Enter the O/P weight for: ${miss.map((r) => r.material_name).join(', ')}`);
     const note = `Combined ${type === 'GRINDING' ? 'grind' : 'roast'}: ${rows.map((r) => r.material_name).join(' + ')}`;
@@ -717,6 +752,19 @@ async function detail(type, idRaw) {
         WHERE batch_id = ? AND machine_id = ? AND input_time = ? AND output_time = ? AND input_weight = ? AND output_weight = ? ORDER BY id DESC LIMIT 1`,
       [s.batch_id, s.machine_id, s.start_time, s.actual_end, s.input_weight, s.output_weight]);
     if (r.length) extra = { mesh_size: r[0].mesh_size, sieved: r[0].siever };
+  }
+  // Grinding of a whole batch is ONE run: show ONE I/P, ONE O/P and ONE wastage for the whole group
+  if (type === 'GRINDING' && s.group_id && s.status === 'COMPLETED') {
+    const [g] = await pool.query(
+      `SELECT mt.material_name, x.input_weight, x.output_weight FROM process_sessions x JOIN materials mt ON mt.id = x.material_id
+        WHERE x.group_id = ? AND x.process_type = 'GRINDING' AND x.status = 'COMPLETED' ORDER BY x.id`, [s.group_id]);
+    if (g.length > 1) {
+      const ip = r3(g.reduce((a, x) => a + Number(x.input_weight), 0));
+      const op = r3(g.reduce((a, x) => a + Number(x.output_weight || 0), 0));
+      const waste = r3(Math.max(ip - op, 0));
+      return { ...s, input_weight: ip, output_weight: op, wastage_weight: waste, loss_percent: ip > 0 ? r2((waste / ip) * 100) : null,
+        material_name: g.map((x) => x.material_name).join(' + '), group_names: [], ...extra };
+    }
   }
   // materials processed together with this one (same group), for the popup
   if (s.group_id) {

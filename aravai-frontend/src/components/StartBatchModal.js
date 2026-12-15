@@ -209,6 +209,7 @@ export default function StartBatchModal({ visible, onDismiss, onSaved, preset })
   const [err, setErr] = useState('');
   const [addOpen, setAddOpen] = useState(false); // "Add Material" popup
   const [pairs, setPairs] = useState([]);                         // roasting partner pairs [{ a, b }] saved with the batch
+  const needsPlan = REQUIRE_PREBATCH && !!preset; // Direct Batch: no Pre Sensory plan
   const [plans, setPlans] = useState([]);        // OPEN pre sensory plans of this product
   const [planId, setPlanId] = useState(null);
   const [plan, setPlan] = useState(null);        // selected plan with lot-wise lab status
@@ -248,7 +249,7 @@ setRemoved({}); setPairs([]);
   }, [productId, visible]);
     // open plans of this product (for the current recipe version)
   useEffect(() => {
-    if (!visible || !productId) return undefined;
+    if (!visible || !productId || !preset) return undefined;
     let live = true;
     (async () => {
       try {
@@ -348,7 +349,7 @@ setRemoved({}); setPairs([]);
   });
   // Save Batch stays clickable for the other fields so that every empty / wrong one is highlighted when it is pressed,
   // but it is locked until QR and weight verification have passed for the materials above.
-  const planOk = plan ? plan.ready : !REQUIRE_PREBATCH;
+  const planOk = plan ? plan.ready : !needsPlan;
   const canSave = !!recipe && active.length > 0 && photoPending.length === 0 && planOk;
 
   const save = async () => {
@@ -359,7 +360,7 @@ setRemoved({}); setPairs([]);
     if (!machineId) e.machine = 'Select the weighing machine';
     if (recipe) {
       if (!active.length) e.total = 'A batch needs at least one material';
-            if (REQUIRE_PREBATCH && !planId) e.plan = 'Select the pre sensory plan (approved Pre Sensory Process)';
+            if (needsPlan && !planId) e.plan = 'Select the pre sensory plan (approved Pre Sensory Process)';
       if (plan) {
         if (!plan.ready) e.plan = `${PLAN_TEXT[plan.lab_state] || 'Pre Sensory Process not approved'}. Batching cannot start`;
             plan.items.forEach((i) => {
@@ -425,7 +426,7 @@ setRemoved({}); setPairs([]);
           <SelectField label="Product *" value={productId} options={products} onChange={setProductId} error={errors.product} disabled={!!preset} />
           <SelectField label="Weighing machine *" value={machineId} options={machines} onChange={setMachineId} error={errors.machine} />
         </FormRow>
-                {!!productId && REQUIRE_PREBATCH && (
+                {!!productId && needsPlan && (
           <View style={{ marginBottom: 6 }}>
             <SelectField label="Pre Sensory plan (approved Pre Sensory Process) *" value={planId} error={errors.plan}
               options={plans.filter((p) => !recipe || p.recipe_id === recipe.id).map((p) => ({ value: p.id, label: `${p.plan_no} · ${PLAN_TEXT[p.lab_state] || p.lab_state}` }))}

@@ -5,7 +5,7 @@ import api, { errMsg } from '../api';
 import ModalShell from './ModalShell';
 import { COLORS, fmt } from '../theme';
 
-const FIELDS = [['hsn_code', 'HNS'], ['pcs_per_bundle', 'pcs'], ['bag_kg', 'bag wt']];
+const FIELDS = [['hsn_code', 'HNS'], ['pcs_per_bundle', 'pcs'], ['bag_kg', 'bag kg']];
 const asText = (v) => (v == null ? '' : String(v));
 
 // "Bundle sizes": packets per bag and bag in kg, set for every pack size (SKU).
@@ -75,7 +75,8 @@ export default function BundleSizesModal({ visible, onDismiss, canEdit }) {
                 <View style={{ flex: 1, paddingRight: 8 }}>
                   <Text style={{ fontWeight: '800', color: COLORS.text }} numberOfLines={1}>{it.product_name} · {it.packing_size_label}</Text>
                   <Text style={{ fontSize: 12, fontWeight: '600', color: COLORS.grey }}>
-{it.sku_code}                  </Text>
+                    {it.sku_code}{it.bundle_kg ? `  •  pcs × size = ${fmt(it.bundle_kg)} kg` : ''}
+                  </Text>
                 </View>
                 {FIELDS.map(([field, hint]) => {
                   const k = `${it.id}:${field}`;

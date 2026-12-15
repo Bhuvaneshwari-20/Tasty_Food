@@ -214,7 +214,8 @@ async function start(body, userId, ip) {
   // optional: the batch makes (part of) a Production Request. Without it this is a direct batch (no sales order / request needed).
   const requestId = body.production_request_id ? v.toId(body.production_request_id, 'production request') : null;
    const planId = body.prebatch_plan_id ? v.toId(body.prebatch_plan_id, 'pre sensory plan') : null; 
-  if (BATCH_NEEDS_PREBATCH && !planId) throw new AppError('Batching cannot start without an approved Pre Sensory Process. Create a pre sensory plan, collect the sample, complete the check and get it approved first', 409);
+  // Direct batch (no Production Request) does not need a Pre Sensory plan
+  if (BATCH_NEEDS_PREBATCH && requestId && !planId) throw new AppError('Batching cannot start without an approved Pre Sensory Process. Create a pre sensory plan, collect the sample, complete the check and get it approved first', 409);
   // Filtering per material comes from the recipe (recipe rows are never edited after they are saved, so reading them here is safe).
 const [recFlags] = await pool.query('SELECT material_id, needs_filtering, process_type, needs_roasting, needs_grinding, needs_blending, needs_packing FROM recipe_details WHERE recipe_id = ?', [recipeId]);  // processing of each material (Filtering Only / Filtering + Roasting / Roasting Only) is read from the recipe; needs_filtering follows it
   const recipeProc = new Map(recFlags.map((r) => [r.material_id, r.process_type || (Number(r.needs_filtering) === 1 ? 'FILTER_ROAST' : 'ROAST_ONLY')]));

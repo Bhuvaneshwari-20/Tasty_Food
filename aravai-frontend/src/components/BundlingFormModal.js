@@ -63,8 +63,6 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
   const bagKg = lot && lot.bag_kg ? Number(lot.bag_kg) : 0;   // set in "Bundle sizes"
   const count = Math.floor(num(f.bundle_count));
   const totalPcs = count * per;
-  const packetsKg = r3((per * packG) / 1000);                              // packets in one bag
-  const expectedKg = bagKg > 0 && per > 0 ? r3(bagKg + packetsKg) : 0;     // bundled bag weight = bag + packets
   const bagList = Array.from({ length: Math.min(Math.max(count || 0, 0), MAX_BAGS) }, (_, i) => bags[i] || NO_BAG);
   const setBag = (i, patch) => setBags((p) => { const n = [...p]; n[i] = { ...(n[i] || NO_BAG), ...patch }; return n; });
   const left = lot ? lot.available_pcs - totalPcs : null;
@@ -78,7 +76,7 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
     const e = {};
     if (!lot) e.lot = 'Select the packed batch and pack size';
     else if (!per) e.lot = `Pieces per bundle is not set for ${lot.sku_code}. Set it in "Bundle sizes"`;
-    else if (!bagKg) e.lot = `Bag weight is not set for ${lot.sku_code}. Set it in "Bundle sizes"`;
+    else if (!bagKg) e.lot = `Bag in kg is not set for ${lot.sku_code}. Set it in "Bundle sizes"`;
     if (!DATE_RE.test(f.bundle_date)) e.bundle_date = 'Use YYYY-MM-DD';
     if (!(count > 0)) e.bundle_count = 'Enter the number of bundles';
     else if (lot && per && totalPcs > lot.available_pcs) e.bundle_count = `Only ${lot.max_bundles} full bundle${lot.max_bundles === 1 ? '' : 's'} possible (${fmt(lot.available_pcs)} pcs left)`;
@@ -113,7 +111,7 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
   const noLots = lk && !lots.length;
 
   return (
-    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="package-variant" maxWidth={680}
+       <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="package-variant" maxWidth={680}
       title="Bundling Entry" subtitle="Each pack size goes into bags of a fixed packet count"
       footer={<ModalFooter onCancel={onDismiss} onSave={ask} saving={saving} disabled={loading || noLots} label="Submit Bundling" />}>
       {loading ? <View style={{ padding: 60 }}><ActivityIndicator color={COLORS.primary} /></View> : (
@@ -139,17 +137,10 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
             <FormField label="Total packets" numeric value={totalPcs > 0 ? String(totalPcs) : ''} disabled
               hint={totalPcs > 0 ? `${fmt(count)} × ${fmt(per)} packets` : 'Bundles × packets per bundle (auto)'} />
           </FormRow>
-          <Label style={{ marginTop: 6 }}>WEIGHT OF ONE BUNDLED BAG</Label>
+          <Label style={{ marginTop: 6 }}>WEIGHT OF ONE BAG</Label>
           <FormRow>
-            <FormField label="Bag weight (fixed)" numeric value={bagKg ? String(bagKg) : ''} disabled
+            <FormField label="Bag in kg (fixed)" numeric value={bagKg ? String(bagKg) : ''} disabled
               hint={lot ? (bagKg ? 'From Bundle sizes' : 'Not set for this pack size') : 'Select a batch & pack size'} />
-            <FormField label="Packets weight" numeric value={packetsKg > 0 ? String(packetsKg) : ''} disabled
-              hint={per ? `${fmt(per)} packets × ${fmt(packG)} g` : 'Select a batch & pack size'} />
-          </FormRow>
-          <FormRow>
-            <FormField label="Expected bundled weight (kg)" numeric value={expectedKg > 0 ? String(expectedKg) : ''} disabled
-              hint="Bag weight + packets weight (auto)" />
-            <View style={{ flex: 1 }} />
           </FormRow>
           {bagList.map((b, i) => (
             <BagWeightCard key={i} no={i + 1} bag={b} open={camFor === i}
@@ -159,8 +150,8 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
 
           <View style={{ backgroundColor: COLORS.accentSoft, borderRadius: 12, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: COLORS.line }}>
             <Text style={{ fontWeight: '700' }}>Bundles: {fmt(count || 0)}   |   Packets: {fmt(totalPcs)}</Text>
-            {bagList.map((b, i) => num(b.weight) > 0 && expectedKg > 0 && (
-              <Text key={i}>Bag {i + 1}: difference {fmt(r3(num(b.weight) - expectedKg))} kg</Text>
+            {bagList.map((b, i) => num(b.weight) > 0 && bagKg > 0 && (
+              <Text key={i}>Bag {i + 1}: difference {fmt(r3(num(b.weight) - bagKg))} kg</Text>
             ))}
             {left !== null && (
               <Text style={{ color: left < 0 ? COLORS.danger : COLORS.grey, marginTop: 3, fontSize: 12.5, fontWeight: '600' }}>
@@ -172,7 +163,7 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
           <FormField label="Remarks" value={f.remarks} onChangeText={set('remarks')} maxLength={255} />
 
           <ConfirmDialog visible={confirm} busy={saving} title="Submit bundling?" confirmText="Yes, submit"
-            message={`Batch ${lot?.batch_no || ''}: ${fmt(count)} bags. Weights: ${bagList.map((b) => b.weight || '-').join(', ')} kg (expected ${fmt(expectedKg)} kg each).${mismatches.length ? ` WARNING: the photo of bag ${mismatches.map((m) => m.no).join(', ')} does not match the typed weight.` : ''}`}
+            message={`Batch ${lot?.batch_no || ''}: ${fmt(count)} bags. Weights: ${bagList.map((b) => b.weight || '-').join(', ')} kg (set ${fmt(bagKg)} kg).${mismatches.length ? ` WARNING: the photo of bag ${mismatches.map((m) => m.no).join(', ')} does not match the typed weight.` : ''}`}
             onConfirm={save} onCancel={() => setConfirm(false)} />
 
           {!!err && (

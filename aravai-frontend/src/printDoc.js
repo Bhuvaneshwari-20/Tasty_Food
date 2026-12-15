@@ -1,5 +1,6 @@
 // Print pages for the Blending and Packing records (web). Builds a clean A4 page and prints it from a hidden frame.
 import { durationRows } from './durationInfo';
+import api from './api';
 
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const n = (v) => (v === null || v === undefined || v === '' ? '—' : Number(v).toLocaleString('en-IN', { maximumFractionDigits: 3 }));
@@ -8,43 +9,76 @@ const money = (v) => (v === null || v === undefined || v === '' ? '—' : `₹${
 const when = (t) => (t ? esc(String(t).slice(0, 16)) : '—');
 const status = (s) => esc(String(s || '').replace('_', ' '));
 
+// One template for every PDF: bordered page, letterhead, underlined title, details box, table, signature boxes.
 const CSS = `
-  @page { size: A4; margin: 14mm; }
+  @page { size: A4; margin: 8mm; }
   * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  body { font-family: Arial, Helvetica, sans-serif; color: #1c1410; font-size: 12px; margin: 0; }
-  .head { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 3px solid #7a1212; padding-bottom: 8px; margin-bottom: 14px; }
-  .co { font-size: 20px; font-weight: 900; letter-spacing: 1px; color: #7a1212; }
-  .co small { display: block; font-size: 11px; font-weight: 600; letter-spacing: 0; color: #6b5d55; }
-  .doc { text-align: right; } .doc b { font-size: 16px; letter-spacing: 1px; } .doc div { color: #6b5d55; margin-top: 2px; }
-  h3 { font-size: 11px; letter-spacing: 1.4px; color: #6b5d55; margin: 14px 0 5px; text-transform: uppercase; }
+  body { font-family: 'Segoe UI', Arial, Helvetica, sans-serif; color: #111; font-size: 12px; margin: 0; }
+  .sheet { border: 1.5px solid #111; min-height: 278mm; display: flex; flex-direction: column; padding: 0 3mm 3mm; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+  .lh { margin: 0 -3mm; padding: 8px; text-align: center; border-bottom: 1.5px solid #111; }
+  .brand { display: flex; justify-content: center; align-items: center; gap: 18px; }
+ 
+  .brand b { display: block; font-size: 32px; font-weight: 900; color: #6e0b0b; line-height: 1.1; white-space: nowrap; }
+  .brand span { display: block; font-size: 13px; font-weight: 600; letter-spacing: 3.5px; color: #555; }
+  .addr { font-size: 12px; margin-top: 4px; }
+  .title { margin: 0 -3mm; padding: 8px; text-align: center; font-size: 20px; font-weight: 800; text-decoration: underline; border-bottom: 1.5px solid #111; }
+  .meta { display: flex; margin: 0 -3mm 12px; border-bottom: 1.5px solid #111; }
+  .meta > div { flex: 1; } .meta > div + div { border-left: 1.5px solid #111; }
+  .meta p { display: flex; margin: 0; padding: 4px 12px; border-top: 1px solid #555; } .meta p:first-child { border-top: 0; }
+  .meta span { width: 45%; } .meta b:before { content: ':'; margin-right: 12px; }
+  h3 { font-size: 12px; margin: 12px 0 5px; }
   table { width: 100%; border-collapse: collapse; }
-  td, th { border: 1px solid #cfc3b8; padding: 5px 8px; text-align: left; vertical-align: top; }
-  th { background: #f5ece3; font-size: 11px; }
-  td.l { background: #faf5ef; color: #6b5d55; font-weight: 600; width: 22%; }
-  td.v { font-weight: 700; width: 28%; }
-  .r { text-align: right; } .tot td { background: #fff3e0; font-weight: 800; }
+  thead { display: table-header-group; } tr { break-inside: avoid; }
+  td, th { border: 1px solid #222; padding: 5px 8px; text-align: left; vertical-align: top; }
+  th { background: #e9e9e9; font-size: 11px; }
+  td.l { background: #f4f4f4; font-weight: 600; width: 22%; } td.v { font-weight: 700; width: 28%; }
+  .r { text-align: right; } .tot td { background: #f4f4f4; font-weight: 800; }
   .ok { color: #1b7a3a; } .warn { color: #b45309; }
-  .sign { display: flex; gap: 24px; margin-top: 46px; }
-  .sign div { flex: 1; border-top: 1px solid #1c1410; padding-top: 5px; text-align: center; font-size: 11px; color: #6b5d55; }
-  .sign b { display: block; color: #1c1410; font-size: 12px; min-height: 15px; }
-  .foot { margin-top: 18px; font-size: 10px; color: #8a7d74; text-align: center; }
+  .strip { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; margin: 18px -3mm 0; padding: 8px 12px; border-top: 1.5px solid #111; border-bottom: 1.5px solid #111; font-weight: 800; }
+  .sign { display: flex; margin-top: auto; padding-top: 30px; break-inside: avoid; }
+  .sign div { flex: 1; border: 1px solid #222; border-left-width: 0; padding: 8px; text-align: center; font-size: 11px; }
+  .sign div:first-child { border-left-width: 1px; }
+  .sign b { display: block; font-size: 12px; } .sign i { display: block; font-style: normal; font-weight: 700; margin: 26px 10px 4px; min-height: 17px; border-bottom: 1.5px dotted #222; }
+  .foot { margin-top: 6px; font-size: 9px; color: #666; text-align: center; }
 `;
 
-const header = (title, ref) => `
-  <div class="head">
-    <div class="co">ARAVAI MASALA<small>Manufacturing</small></div>
-    <div class="doc"><b>${esc(title)}</b><div>Batch ${esc(ref)}</div><div>Printed ${esc(new Date().toLocaleString('en-IN'))}</div></div>
-  </div>`;
-// label/value cells, two pairs per row
-const grid = (pairs) => {
-  let rows = '';
-  for (let i = 0; i < pairs.length; i += 2) {
-    const a = pairs[i]; const b = pairs[i + 1];
-    rows += `<tr><td class="l">${esc(a[0])}</td><td class="v">${a[1]}</td>${b ? `<td class="l">${esc(b[0])}</td><td class="v">${b[1]}</td>` : '<td class="l"></td><td class="v"></td>'}</tr>`;
-  }
-  return `<table>${rows}</table>`;
+// company block (GET /meta/company, i.e. COMPANY_* in the backend .env), cached for the session
+let companyCache = null;
+export async function getCompany() {
+  if (companyCache) return companyCache;
+  try { companyCache = (await api.get('/meta/company')).data.data; } catch (e) { return { name: 'Aravai Masala' }; }
+  return companyCache;
+}
+
+const LETTERHEAD = '<!--letterhead-->';
+const letterhead = (c) => `<div class="lh">
+  <div class="brand"><div class="name"><b>${esc((c.name || 'Aravai Masala').toUpperCase())}</b><span>SPICES &amp; FOOD PRODUCTS</span></div></div>
+  <div class="addr">${[esc(c.address || 'Karur, Tamil Nadu – India.'), c.phone && `Phone : ${esc(c.phone)}`].filter(Boolean).join(' &nbsp;|&nbsp; ')}</div>
+  ${[c.gstin && `GSTIN ${c.gstin}`, c.state && `State ${c.state}${c.state_code ? ` (${c.state_code})` : ''}`, c.email].filter(Boolean).length
+    ? `<div class="addr">${[c.gstin && `GSTIN ${c.gstin}`, c.state && `State ${c.state}${c.state_code ? ` (${c.state_code})` : ''}`, c.email].filter(Boolean).map(esc).join(' &nbsp;|&nbsp; ')}</div>` : ''}
+</div>`;
+
+const metaCol = (rows) => `<div>${rows.map(([k, v]) => `<p><span>${esc(k)}</span><b>${esc(v)}</b></p>`).join('')}</div>`;
+// letterhead + title + details box. left / right are [label, value] rows.
+export const docHead = (title, left = [], right = []) => `${LETTERHEAD}<div class="title">${esc(title)}</div>
+  <div class="meta">${metaCol(left)}${right.length ? metaCol(right) : ''}</div>`;
+
+export const generated = () => {
+  const d = new Date(); const p = (x) => String(x).padStart(2, '0');
+  return [['Generated Date', `${p(d.getDate())}-${p(d.getMonth() + 1)}-${d.getFullYear()}`], ['Generated Time', d.toLocaleTimeString('en-US')]];
 };
-const sign = (names) => `<div class="sign">${names.map(([role, who]) => `<div><b>${esc(who || '')}</b>${esc(role)}</div>`).join('')}</div>`;
+// MAT/2026/0001 ... (running number kept in this browser)
+export const reportNo = (title) => {
+  const code = String(title).replace(/[^a-z]/gi, '').slice(0, 3).toUpperCase() || 'REP';
+  const year = new Date().getFullYear(); const key = `report.no.${code}.${year}`;
+  let next = 1;
+  try { next = Number(window.localStorage.getItem(key) || 0) + 1; window.localStorage.setItem(key, String(next)); } catch (e) { /* storage blocked */ }
+  return `${code}/${year}/${String(next).padStart(4, '0')}`;
+};
+
+export const sign = (names) => `<div class="sign">${names.map(([role, who]) => `<div><b>${esc(role)}</b><i>${esc(who || '')}</i>(Name &amp; Designation)</div>`).join('')}</div>`;
+
+const header = (title, ref) => docHead(title, [['Batch No', ref]], generated());
 const remarks = (r) => (r ? `<h3>Remarks</h3><table><tr><td>${esc(r)}</td></tr></table>` : '');
 
 export function blendingHtml(d) {
@@ -115,14 +149,17 @@ export function packingHtml(d) {
 // Prints from a hidden frame (no popup window, so browsers do not block it). Web only: returns false elsewhere.
 export function printHtml(title, bodyHtml) {
   if (typeof document === 'undefined') return false;
-  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${CSS}</style></head><body>${bodyHtml}</body></html>`;
   const frame = document.createElement('iframe');
   frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
   document.body.appendChild(frame);
-  const w = frame.contentWindow;
-  w.document.open(); w.document.write(html); w.document.close();
-  const go = () => { try { w.focus(); w.print(); } finally { setTimeout(() => frame.remove(), 1500); } };
-  if (w.document.readyState === 'complete') setTimeout(go, 150); else frame.onload = () => setTimeout(go, 150);
+  getCompany().then((co) => {
+    const body = bodyHtml.startsWith('<!--sheets-->') ? bodyHtml : `<div class="sheet">${bodyHtml}</div>`;
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${CSS}</style></head><body>${body.split(LETTERHEAD).join(letterhead(co))}</body></html>`;
+    const w = frame.contentWindow;
+    w.document.open(); w.document.write(html); w.document.close();
+    const go = () => { try { w.focus(); w.print(); } finally { setTimeout(() => frame.remove(), 1500); } };
+    if (w.document.readyState === 'complete') setTimeout(go, 300); else frame.onload = () => setTimeout(go, 300);
+  });
   return true;
 }
 
@@ -177,10 +214,7 @@ export function poHtml(d, co = {}) {
   }).join('');
   const draft = !PO_OK.includes(d.status);
   return `
-    <div class="head">
-      <div class="co">${esc(coName.toUpperCase())}<small>${esc([co.address, co.phone && `Ph ${co.phone}`, co.email].filter(Boolean).join(' · '))}</small>${co.gstin ? `<small>GSTIN: ${esc(co.gstin)}</small>` : ''}</div>
-      <div class="doc"><b>PURCHASE ORDER</b><div>${esc(d.po_number)} · ${esc(d.po_date)}</div><div>Status: ${status(d.status).toLowerCase()}</div></div>
-    </div>
+    ${docHead('PURCHASE ORDER', [['PO No', d.po_number], ['PO Date', d.po_date]], [['Status', String(d.status || '').replace('_', ' ')], ...generated()])}
     ${draft ? `<div style="border:2px solid #b45309;color:#b45309;font-weight:900;text-align:center;padding:6px;margin-bottom:10px;letter-spacing:1px">DRAFT – NOT APPROVED${['CANCELLED', 'REJECTED'].includes(d.status) ? ` (${status(d.status)})` : ''}</div>` : ''}
     ${grid([
       ['Vendor', `${esc(d.vendor_name)}${d.vendor_code ? ` (${esc(d.vendor_code)})` : ''}<br>${esc([d.vendor_address, d.vendor_city, d.vendor_state, d.vendor_pin].filter(Boolean).join(', '))}`],
@@ -208,4 +242,4 @@ export function poHtml(d, co = {}) {
 export const printPurchaseOrder = (d, co) => printHtml(`PO-${d.po_number}`, poHtml(d, co));
 // several POs in one print job, one per page
 export const printPurchaseOrders = (list, co, title = 'Purchase-Orders') => printHtml(title,
-  list.map((d, i) => `<div style="${i < list.length - 1 ? 'page-break-after:always' : ''}">${poHtml(d, co)}</div>`).join(''));
+  `<!--sheets-->${list.map((d, i) => `<div class="sheet" style="${i < list.length - 1 ? 'page-break-after:always' : ''}">${poHtml(d, co)}</div>`).join('')}`);
