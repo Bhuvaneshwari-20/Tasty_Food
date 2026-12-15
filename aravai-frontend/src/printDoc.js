@@ -243,3 +243,41 @@ export const printPurchaseOrder = (d, co) => printHtml(`PO-${d.po_number}`, poHt
 // several POs in one print job, one per page
 export const printPurchaseOrders = (list, co, title = 'Purchase-Orders') => printHtml(title,
   `<!--sheets-->${list.map((d, i) => `<div class="sheet" style="${i < list.length - 1 ? 'page-break-after:always' : ''}">${poHtml(d, co)}</div>`).join('')}`);
+
+  	 export function indentHtml(d, co = {}) {
+  const rows = (d.lines || []).map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.material_description)}${l.specification ? `<br><small>${esc(l.specification)}</small>` : ''}</td>
+    <td class="r">${n(l.required_qty)} ${esc(l.material_units || '')}</td><td>${esc(l.required_delivery_date || '—')}</td></tr>`).join('');
+  return `<div class="head"><div class="co">${esc((co.name || 'Aravai Masala').toUpperCase())}</div>
+    <div class="doc"><b>INDENT</b><div>${esc(d.indent_no)} · ${esc(d.indent_date)}</div><div>Status: ${status(d.status).toLowerCase()}</div></div></div>
+    ${grid([['Requested by', esc(d.requested_by_name || d.requester_name || '—')], ['Purpose', esc(d.purpose || '—')]])}
+    <h3>Items</h3><table><tr><th>#</th><th>Item</th><th class="r">Qty</th><th>Required date</th></tr>${rows}</table>
+    ${sign([['Requested by', d.requested_by_name], ['Approved by', d.approved_by_name]])}`;
+}
+export const printIndent = (d, co) => printHtml(`Indent-${d.indent_no}`, indentHtml(d, co));
+
+export function quotationHtml(q, co = {}) {
+  const rows = (q.lines || []).map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.material_description)}</td><td class="r">${n(l.quantity)} ${esc(l.unit || '')}</td>
+    <td class="r">${rs(l.rate)}</td><td class="r">${n(l.disc_percent)}%</td><td class="r">${n(l.gst_percent)}%</td><td class="r">${rs(l.line_total)}</td></tr>`).join('');
+  return `<div class="head"><div class="co">${esc((co.name || 'Aravai Masala').toUpperCase())}</div>
+    <div class="doc"><b>QUOTATION</b><div>${esc(q.quotation_no)} · ${esc(q.quotation_date)}</div><div>Indent ${esc(q.indent_no)}</div></div></div>
+    ${grid([['Vendor', esc(q.vendor_name)], ['Valid till', esc(q.valid_until || '—')]])}
+    <h3>Items</h3><table><tr><th>#</th><th>Item</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">Disc</th><th class="r">GST</th><th class="r">Total</th></tr>${rows}</table>
+    <table style="width:45%;margin-left:55%;margin-top:10px"><tr><td class="l">Taxable value</td><td class="r">${rs(q.sub_total)}</td></tr>
+    <tr><td class="l">GST</td><td class="r">${rs(q.gst_total)}</td></tr><tr class="tot"><td>Total</td><td class="r">${rs(q.total_amount)}</td></tr></table>`;
+}
+// all vendors of one quotation, one per page
+export const printQuotations = (list, co, title = 'Quotation') => printHtml(title,
+  list.map((q, i) => `<div style="${i < list.length - 1 ? 'page-break-after:always' : ''}">${quotationHtml(q, co)}</div>`).join(''));
+
+  export function grnHtml(g, co = {}) {
+  const rows = (g.lines || []).map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.material_description)}</td><td class="r">${n(l.ordered_qty)} ${esc(l.unit || '')}</td>
+    <td class="r">${n(l.received_qty)}</td><td class="r">${n(l.accepted_qty)}</td><td class="r">${n(l.rejected_qty)}</td>
+    <td class="r">${rs(l.unit_cost)}</td><td class="r">${rs(l.line_value)}</td></tr>`).join('');
+  return `<div class="head"><div class="co">${esc((co.name || 'Aravai Masala').toUpperCase())}</div>
+    <div class="doc"><b>GOODS RECEIPT NOTE</b><div>${esc(g.grn_no)} · ${esc(g.grn_date)}</div><div>PO ${esc(g.po_number)}</div></div></div>
+    ${grid([['Vendor', esc(g.vendor_name)], ['Invoice', esc(`${g.invoice_no || '—'}${g.invoice_date ? ` (${g.invoice_date})` : ''}`)], ['Challan', esc(g.challan_no || '—')], ['Vehicle', esc(g.vehicle_no || '—')]])}
+    <h3>Items</h3><table><tr><th>#</th><th>Item</th><th class="r">Ordered</th><th class="r">Received</th><th class="r">Accepted</th><th class="r">Rejected</th><th class="r">Unit cost</th><th class="r">Value</th></tr>${rows}
+    <tr class="tot"><td colspan="7">GRN value (accepted goods)</td><td class="r">${rs(g.grn_value)}</td></tr></table>
+    ${remarks(g.remarks)}${sign([['Received by', g.received_by_name || g.created_by_name], ['Store in-charge', '']])}`;
+}
+export const printGrn = (g, co) => printHtml(`GRN-${g.grn_no}`, grnHtml(g, co));

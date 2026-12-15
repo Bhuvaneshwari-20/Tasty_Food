@@ -17,6 +17,8 @@ export const MENU = [
   M('stock', 'Material Stock', 'StockList'),
   M('product', 'Product & MRP', 'ProductList'),
   M('mesh', 'Mesh Size', 'MeshList'),
+    M('terms', 'Terms & Conditions', 'TermsList'),
+
   M('recipe', 'Recipe Management', 'RecipeList'),
   M('filtering', 'Filtering', 'FilteringList'),
   M('prebatch', 'Pre Sensory Process', 'PreBatchList'),          // before Batching (screens/production/PreBatchScreen.js)

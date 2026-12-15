@@ -5,6 +5,9 @@ export const MENU = [
   { module: 'product', label: 'Products & Recipes', icon: '🏷️', color: '#EF4444', screen: 'ProductList' },
   { module: 'gram', label: 'Grams', icon: '📏', color: '#0EA5E9', screen: 'GramList' },
   { module: 'mesh', label: 'Mesh Size', icon: '🔳', color: '#0891B2', screen: 'MeshList' },
+  { module: 'terms', label: 'Terms & Conditions', icon: '📄', color: '#0891B2', screen: 'TermsList' },
+
+
 { module: 'ingredient', label: 'Ingredients', icon: '🧂', color: '#8B5CF6', screen: 'RecipeList' },
   { module: 'filtering', label: 'Filtering', icon: '🧺', color: '#0891B2', screen: 'FilteringList' },
   { module: 'batching', label: 'Batching', icon: '⚖️', color: '#14B8A6', screen: 'BatchList' },

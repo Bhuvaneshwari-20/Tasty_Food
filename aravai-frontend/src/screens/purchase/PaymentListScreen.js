@@ -56,8 +56,7 @@ export default function PaymentListScreen({ navigation }) {
   const canCancel = (it) => it.status === 'POSTED' && can('vendor_payment', 'edit');
   const cancelBtn = (it) => (canCancel(it) ? <CancelBtn key="c" label={`Cancel ${it.payment_no}`} onPress={() => setModal({ kind: 'reason', pay: it })} /> : null);
   const statusBadge = (it) => { const st = statusOf('posted', it.status); return <Badge key="s" tone={st.tone} text={st.label} />; };
-  const how = (it) => [modeLabel(it.payment_mode), it.reference_no, it.paid_from].filter(Boolean).join(' · ');
-
+const how = (it) => [modeLabel(it.payment_mode), it.reference_no, it.paid_from].filter(Boolean).join(' · ');
   const columns = [
     { key: 'vendor_name', title: 'Vendor', flex: 1.6, render: (it) => <CellMain letter={initial(it.vendor_name)} color={colorFor(it.vendor_name)} title={it.vendor_name} sub={`${it.payment_no} · ${it.payment_date}`} /> },
     { key: 'po_number', title: 'PO', flex: 1.1, render: (it) => <CellSub text={it.po_number} sub={money(it.po_amount)} /> },

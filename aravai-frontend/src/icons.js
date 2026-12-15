@@ -32,6 +32,7 @@ export const ICON = {
   "product": "tag-multiple",
   "gram": "scale",
     "mesh": "grid",
+        "terms": "file-document-edit-outline",
   "recipe": "book-open-variant",
   "ingredient": "shaker-outline",
   "batching": "scale-balance",

@@ -149,6 +149,7 @@ async function list(q) {
   }
   if (q.indent_type) { where.push('i.indent_type = ?'); args.push(P.enumOf(q.indent_type, P.INDENT_TYPES, 'Indent type')); }
   if (q.open === 'true') { where.push('i.status IN (?)'); args.push(P.INDENT_OPEN); }
+  if (q.quotable === 'true') where.push("i.status = 'APPROVED'"); // approved, no live quotation yet
   const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const [[{ total }]] = await pool.query(`SELECT COUNT(*) AS total FROM indent_master i ${w}`, args);
   const [rows] = await pool.query(`${HEAD_SELECT} ${w} ORDER BY i.id DESC LIMIT ? OFFSET ?`, [...args, limit, offset]);

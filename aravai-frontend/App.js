@@ -31,6 +31,7 @@ import StockListScreen from './src/screens/stock/StockListScreen';
 import ProductListScreen from './src/screens/product/ProductListScreen';
 import GramListScreen from './src/screens/gram/GramListScreen';
 import MeshListScreen from './src/screens/mesh/MeshListScreen';
+import TermsListScreen from './src/screens/terms/TermsListScreen';
 import RecipeListScreen from './src/screens/recipe/RecipeListScreen';
 import BatchListScreen from './src/screens/batch/BatchListScreen';
 import BatchDetailScreen from './src/screens/batch/BatchDetailScreen';
@@ -159,6 +160,7 @@ function Root() {
               <Stack.Screen name="ProductList" component={ProductListScreen} options={{ title: 'Products & MRP' }} />
               <Stack.Screen name="GramList" component={GramListScreen} options={{ title: 'Grams' }} />
               <Stack.Screen name="MeshList" component={MeshListScreen} options={{ title: 'Mesh Size' }} />
+              <Stack.Screen name="TermsList" component={TermsListScreen} options={{ title: 'Terms & Conditions' }} />
               <Stack.Screen name="RecipeList" component={RecipeListScreen} options={{ title: 'Recipes' }} />
 
               {/* Production */}

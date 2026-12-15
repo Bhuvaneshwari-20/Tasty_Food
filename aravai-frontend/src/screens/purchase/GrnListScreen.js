@@ -19,7 +19,8 @@ import { TotalsBox, Segmented, SmallBtn } from '../../components/purchase/FormPa
 import GrnFormModal from '../../components/purchase/GrnFormModal';
 import ReasonDialog from '../../components/purchase/ReasonDialog';
 import GrnQcDialog, { RAW_QC } from '../../components/lab/GrnQcDialog';
-import { statusOf, qtyText, typeLabel, QC } from '../../purchase';
+import { statusOf, qtyText, typeLabel, QC, loadCompany, downloadXlsx, grnSheet } from '../../purchase';
+import { printGrn } from '../../printDoc';
 import { COLORS, colorFor, money } from '../../theme';
 
 const GROUPS = [{ value: '', label: 'All' }, { value: 'POSTED', label: 'Posted' }, { value: 'CANCELLED', label: 'Cancelled' }];
@@ -27,6 +28,7 @@ const initial = (t = '') => t.trim().charAt(0).toUpperCase();
 
 function GrnViewModal({ visible, id, onDismiss, onCancel, onOpenPo, onQc }) {
   const { can, user } = useAuth();
+  const { toast } = useUi();
   const [g, setG] = useState(null);
   const [err, setErr] = useState('');
   useEffect(() => {
@@ -40,6 +42,9 @@ function GrnViewModal({ visible, id, onDismiss, onCancel, onOpenPo, onQc }) {
       title={g ? `${g.grn_no} · ${g.vendor_name}` : 'GRN'} subtitle={g ? `PO ${g.po_number} · ${typeLabel(g.indent_type)}` : ''}
       footer={g ? (
         <View style={{ flexDirection: 'row' }}>
+
+          <Button mode="outlined" onPress={() => downloadXlsx(`${g.grn_no}.xlsx`, 'GRN', grnSheet(g), [5, 36, 8, 12, 12, 12, 12, 14, 16])} textColor={COLORS.textSoft} style={{ borderRadius: 10, borderColor: COLORS.border, marginRight: 8 }}>Excel</Button>
+<Button mode="outlined" onPress={async () => { if (!printGrn(g, await loadCompany())) toast('Printing works in the web app'); }} textColor={COLORS.textSoft} style={{ borderRadius: 10, borderColor: COLORS.border, marginRight: 8 }}>PDF</Button>
           <Button mode="outlined" onPress={() => onOpenPo(g)} textColor={COLORS.textSoft} style={{ borderRadius: 10, borderColor: COLORS.border, marginRight: 8 }}>Open PO</Button>
           {g.status === 'POSTED' && can('grn', 'edit') && <Button mode="outlined" onPress={() => onCancel(g)} textColor={COLORS.danger} style={{ borderRadius: 10, borderColor: COLORS.danger }}>Cancel GRN</Button>}
         </View>
@@ -207,7 +212,7 @@ export default function GrnListScreen({ navigation }) {
         onQc={(g, l) => setModal({ kind: 'qc', grn: g, line: l })} />
       <GrnQcDialog visible={modal?.kind === 'qc'} grn={modal?.grn} line={modal?.line} onDismiss={close} onDone={(m) => done(m)} />
       <GrnFormModal visible={modal?.kind === 'form'} poId={modal?.poId} onDismiss={close}
-        onSaved={(g) => done(g.low_stock_alerts?.length ? g.low_stock_alerts[0] : `${g.grn_no} saved${g.stock_updated ? ', stock updated' : ''}${g.fg_added ? `, ${g.fg_added} pcs added to Finished Goods` : ''}${g.qc_pending ? ', tested material waits for final QC' : ''}`)} />
+        onSaved={(g) => done(g.low_stock_alerts?.length ? g.low_stock_alerts[0] : `${g.grn_no} saved${g.stock_updated ? ', stock updated' : ''}${g.qc_pending ? ', tested material waits for final QC' : ''}`)} />
       <ReasonDialog visible={modal?.kind === 'reason'} title={`Cancel ${modal?.grn?.grn_no || 'GRN'}?`}
         message="The accepted quantity is taken back out of Material Stock. Not possible when that stock was already used." required label="Reason"
         confirmText="Cancel GRN" color={COLORS.danger} icon="cancel" onDismiss={close}

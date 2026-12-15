@@ -3,6 +3,7 @@
 const { pool } = require('../config/db');
 const P = require('../utils/purchaseCommon');
 const AppError = require('../utils/AppError');
+const { fyStart, fyLabel } = require('../utils/numbering');
 
 async function lookups() {
   const [materials] = await pool.query(
@@ -56,7 +57,7 @@ async function nextNo(seriesRaw) {
   if (!code) throw new AppError(`Unknown number series ${key}. Use one of ${[...new Set(Object.keys(SERIES))].join(', ')}`);
   const [[s]] = await pool.query('SELECT prefix, year_scope, last_number, pad_length FROM document_sequences WHERE series_code = ?', [code]);
   if (!s) throw new AppError(`Number series ${code} is not set up`, 404);
-  const year = new Date().getFullYear();
+   const year = fyStart();
   const next = s.year_scope !== null && s.year_scope !== year ? 1 : s.last_number + 1;
   const n = String(next).padStart(s.pad_length, '0');
   return { series: code, next_no: s.year_scope !== null ? `${s.prefix}${year}-${n}` : `${s.prefix}${n}`, approx: true };

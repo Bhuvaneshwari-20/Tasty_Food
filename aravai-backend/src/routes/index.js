@@ -26,6 +26,8 @@ router.use('/packing-items', require('./packItemRoutes'));
 router.use('/job-work', require('./jobWorkRoutes'));
 router.use('/grinding', require('./grinding'));
 router.use('/mesh', require('./mesh'));
+router.use('/terms', require('./terms'));
+
 router.use('/notifications', require('./notifications'));
 router.use('/purchase', require('./purchase'));
 router.use('/lab-tests', require('./labTests'));

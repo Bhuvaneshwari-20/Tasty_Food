@@ -172,6 +172,7 @@ async function create(body, userId, ip) {
       const received = v.num(l.received_qty, `${name}: received quantity`);
       const accepted = v.num(l.accepted_qty === undefined || l.accepted_qty === '' ? received : l.accepted_qty, `${name}: accepted quantity`);
       if (accepted > received + P.EPS) throw new AppError(`${name}: accepted quantity cannot be more than the received quantity`);
+      if (received > pl.pending_qty + P.EPS) throw new AppError(`${name}: only ${pl.pending_qty} ${pl.unit || ''} is pending on this PO, you cannot receive ${received}`);
       const rejected = P.r3(received - accepted);
       if (l.rejected_qty !== undefined && l.rejected_qty !== '' && Math.abs(v.num(l.rejected_qty, `${name}: rejected quantity`) - rejected) > P.EPS) {
         throw new AppError(`${name}: received (${received}) must be accepted + rejected`);

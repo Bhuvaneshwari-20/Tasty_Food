@@ -44,7 +44,7 @@ async function loadQuotation(id) {
   return { q, lines: chosen.length ? chosen : lines, partial: chosen.length > 0 && chosen.length < lines.length };
 }
 
-function quotationHtml({ q, lines, partial }) {
+function quotationHtml({ q, lines, partial }, kind = 'award') {
   const sub = lines.reduce((s, l) => s + Number(l.line_amount) - Number(l.disc_amount), 0);
   const gst = lines.reduce((s, l) => s + Number(l.gst_amount), 0);
   const charges = Number(q.additional_charges) || 0;
@@ -57,8 +57,9 @@ function quotationHtml({ q, lines, partial }) {
   const html = `
   <div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#222;max-width:680px">
     <p>Dear ${esc(q.vendor_name)},</p>
-    <p>We are pleased to inform you that your quotation against our indent <b>${esc(q.indent_no)}</b> has been <b>approved</b>${q.approved_on ? ` on ${esc(q.approved_on)}` : ''}${partial ? ' for the items listed below' : ''}.</p>
-    <p style="margin:0 0 12px">Our quotation ref: <b>${esc(q.quotation_no)}</b>${q.vendor_ref_no ? `<br>Your ref: <b>${esc(q.vendor_ref_no)}</b>` : ''}</p>
+    <p>${kind === 'verify'
+      ? `Thank you for your quotation against our indent <b>${esc(q.indent_no)}</b>. We have recorded it as shown below. Please check the details and reply to this e-mail only if anything is incorrect.`
+      : `We are pleased to inform you that your quotation against our indent <b>${esc(q.indent_no)}</b> has been <b>approved</b>${q.approved_on ? ` on ${esc(q.approved_on)}` : ''}${partial ? ' for the items listed below' : ''}.`}</p>    <p style="margin:0 0 12px">Our quotation ref: <b>${esc(q.quotation_no)}</b>${q.vendor_ref_no ? `<br>Your ref: <b>${esc(q.vendor_ref_no)}</b>` : ''}</p>
     <table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;border:1px solid #e5ddd3">
       <tr><th ${TH}>Item</th><th ${THR}>Qty</th><th ${THR}>Rate</th><th ${THR}>Disc</th><th ${THR}>GST</th><th ${THR}>Amount</th></tr>
       ${rows}
@@ -68,10 +69,12 @@ function quotationHtml({ q, lines, partial }) {
       <tr><td ${TD} colspan="5" align="right"><b>Total</b></td><td ${TDR}><b>${money(total)}</b></td></tr>
     </table>
     <p style="margin-top:14px">${delivery ? `Delivery: <b>${esc(delivery)}</b><br>` : ''}${q.payment_terms ? `Payment terms: <b>${esc(q.payment_terms)}</b>` : ''}</p>
-    <p><b>A formal purchase order will be sent shortly.</b> Please do not dispatch the material until you receive the purchase order.</p>
+      ${kind === 'verify'
+      ? '<p>This is an acknowledgement only, not an order. Please do not dispatch any material. We will inform you after the quotations are reviewed.</p>'
+      : '<p><b>A formal purchase order will be sent shortly.</b> Please do not dispatch the material until you receive the purchase order.</p>'}
     ${companyBlock()}
   </div>`;
-  return { subject: `Quotation ${q.quotation_no} approved - ${c.name}`, html };
+  return { subject: kind === 'verify' ? `Quotation ${q.quotation_no} received, please verify - ${c.name}` : `Quotation ${q.quotation_no} approved - ${c.name}`, html };
 }
 
 async function saveQuotationStatus(id, sent, status) {
@@ -172,4 +175,21 @@ async function sendPurchaseOrder(idRaw) {
   return { po_id: id, vendor_name: d.p.vendor_name, sent, message: status.slice(0, 255) };
 }
 
-module.exports = { sendQuotationAward, sendPurchaseOrder, quotationHtml, poHtml };
+// Mails the vendor a copy of the quotation we entered, so he can check it. Never throws, saves nothing.
+async function sendQuotationReceived(idRaw) {
+  let status; let sent = false; let id = null; let vendor = '';
+  try {
+    id = v.toId(idRaw, 'quotation id');
+    const d = await loadQuotation(id);
+    vendor = d.q.vendor_name;
+    const to = recipient(d.q.vendor_name, d.q.vendor_email);
+    const { subject, html } = quotationHtml(d, 'verify');
+    await sendMail({ to, subject, html });
+    sent = true; status = `Verification sent to ${to}`;
+  } catch (e) {
+    status = `Not sent: ${e.message}`;
+    console.error('Quotation verification email:', e.message);
+  }
+  return { quotation_id: id, vendor_name: vendor, sent, message: status.slice(0, 255) };
+}
+module.exports = { sendQuotationAward, sendQuotationReceived, sendPurchaseOrder, quotationHtml, poHtml };

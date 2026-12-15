@@ -71,6 +71,7 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
       const r = num(l.received_qty);
       const a = acc(l);
       if (r > 0) any = true;
+      if (r > l.pending + 0.0005) e[`r${i}`] = `Only ${l.pending} pending on the PO`;
       if (a > r + 0.0005) e[`a${i}`] = 'More than received';
       else if (a > l.pending + 0.0005) e[`a${i}`] = `Only ${l.pending} pending`;
     });
@@ -127,6 +128,7 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
                         <FormField label="Pcs in one box" digits value={l.pcs_per_box} onChangeText={setLine(i, 'pcs_per_box')} hint="Received = number of boxes" />
                       )}
                       <FormRow>
+                        <FormField label={`Received (${l.unit || ''})`} numeric value={l.received_qty} onChangeText={setLine(i, 'received_qty')} error={errors[`r${i}`]} />
                         <FormField label={`Received (${l.unit || ''})`} numeric value={l.received_qty} onChangeText={setLine(i, 'received_qty')} />
                         <FormField label="Accepted" numeric value={l.accepted_qty} onChangeText={setLine(i, 'accepted_qty')} error={errors[`a${i}`]} hint="Same as received if empty" />
                         <FormField label="Rejected / damaged" value={rej ? String(Math.round(rej * 1000) / 1000) : ''} editable={false} onChangeText={() => {}} hint="Received - accepted" />

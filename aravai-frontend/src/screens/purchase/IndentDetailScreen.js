@@ -20,8 +20,9 @@ import IndentFormModal from '../../components/purchase/IndentFormModal';
 import QuotationFormModal from '../../components/purchase/QuotationFormModal';
 import QuotationViewModal from '../../components/purchase/QuotationViewModal';
 import PurchaseOrderFormModal from '../../components/purchase/PurchaseOrderFormModal';
-import { INDENT_TYPES, typeLabel, statusOf, qtyText, emailToast, loadCompany, LONG } from '../../purchase';
-import { printPurchaseOrders } from '../../printDoc';
+import { INDENT_TYPES, typeLabel, statusOf, qtyText, emailToast, loadCompany, LONG, downloadXlsx, indentSheet } from '../../purchase';
+import { printPurchaseOrders, printIndent } from '../../printDoc';
+
 import { COLORS, money } from '../../theme';
 
 const OPEN = ['APPROVED', 'QUOTATION_RECEIVED', 'PARTIALLY_ORDERED'];
@@ -122,6 +123,15 @@ export default function IndentDetailScreen({ route, navigation }) {
     } catch (x) { toast(errMsg(x)); }
   };
 
+
+  const exportExcel = () => {
+  try { downloadXlsx(`${d.indent_no}.xlsx`, 'Indent', indentSheet(d), [5, 36, 24, 8, 14, 14, 24]); }
+  catch (x) { toast(`Excel failed: ${x.message}`); }
+};
+const exportPdf = async () => {
+  try { if (!printIndent(d, await loadCompany())) toast('Printing works in the web app'); }
+  catch (x) { toast(`PDF failed: ${x.message}`); }
+};
   const actions = (
     <>
       {['PENDING', 'REJECTED'].includes(d.status) && can('indent', 'edit') && mine && <ActionBtn outline icon="pencil" label={d.status === 'REJECTED' ? 'Edit & resubmit' : 'Edit'} onPress={() => setModal({ kind: 'edit' })} />}
@@ -137,6 +147,9 @@ export default function IndentDetailScreen({ route, navigation }) {
       {d.re_edit_status === 1 && can('indent', 'approve') && <ActionBtn icon="lock-open-check-outline" color={COLORS.ok} label="Allow re-edit" onPress={() => reEditDecide(true)} />}
       {d.status === 'PENDING' && can('indent', 'approve') && <ActionBtn icon="close-octagon" color={COLORS.danger} outline label="Reject" onPress={() => decideIndent(false)} />}
       {d.status === 'PENDING' && can('indent', 'approve') && <ActionBtn icon="check-decagram" color={COLORS.ok} label="Approve" onPress={() => decideIndent(true)} />}
+
+       <ActionBtn outline icon="file-excel-outline" label="Excel" onPress={exportExcel} />
+<ActionBtn outline icon="file-pdf-box" label="PDF" onPress={exportPdf} />
       {open && !d.re_edit_status && can('quotation', 'create') && <ActionBtn outline icon="file-document-multiple-outline" label="Add Quotation" onPress={() => setModal({ kind: 'quote' })} />}
       {open && !d.re_edit_status && can('purchase_order', 'create') && <ActionBtn icon="cart-outline" color={COLORS.green} label="Create PO" onPress={() => setModal({ kind: 'po' })} />}
       {[...OPEN, 'PO_CREATED'].includes(d.status) && can('indent', 'edit') && (
@@ -211,6 +224,7 @@ export default function IndentDetailScreen({ route, navigation }) {
 
         <Block title={`PURCHASE ORDERS (${d.orders.length})`}
           right={d.orders.length > 0 && Platform.OS === 'web' ? <SmallBtn icon="printer-outline" label="Print all POs" color={COLORS.textSoft} onPress={printAll} /> : null}>
+            
           {!d.orders.length && <Text style={s.hint}>{open ? 'No PO yet. Create one from a selected quotation or directly from this indent.' : 'No purchase order.'}</Text>}
           {d.orders.map((o) => {
             const ps = statusOf('po', o.status);

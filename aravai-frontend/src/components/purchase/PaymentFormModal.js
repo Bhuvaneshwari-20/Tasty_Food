@@ -9,8 +9,9 @@ import DateField from '../DateField';
 import Badge from '../Badge';
 import { ErrorBox, ModalFooter, Label, InfoBox, todayStr } from '../FormBits';
 import { Segmented, Figure } from './FormParts';
-import { usePurchaseLookups, PAYMENT_TYPES, PAYMENT_MODES, statusOf, num } from '../../purchase';
+import { usePurchaseLookups, PAYMENT_TYPES, VENDOR_PAY_MODES, statusOf, num } from '../../purchase';
 import { COLORS, money } from '../../theme';
+
 
 // Order payment to a vendor against a PO: advance / partial / final. Never more than the outstanding amount.
 export default function PaymentFormModal({ visible, poId, onDismiss, onSaved }) {
@@ -104,7 +105,7 @@ export default function PaymentFormModal({ visible, poId, onDismiss, onSaved }) 
           <DateField label="Payment date *" value={f.payment_date} onChangeText={set('payment_date')} min={po?.po_date} />
         </FormRow>
         <FormRow>
-          <SelectField label="Payment mode *" value={f.payment_mode} options={PAYMENT_MODES} onChange={set('payment_mode')} />
+         <SelectField label="Payment mode *" value={f.payment_mode} options={VENDOR_PAY_MODES} onChange={set('payment_mode')} />
           <FormField label="Paid from (account)" value={f.paid_from || ''} onChangeText={set('paid_from')} hint="e.g. IOB current a/c" maxLength={100} />
         </FormRow>
         <FormField label={`Reference / UTR / cheque no${f.payment_mode !== 'CASH' ? ' *' : ''}`} value={f.reference_no || ''} onChangeText={set('reference_no')} error={errors.reference_no} maxLength={60} />

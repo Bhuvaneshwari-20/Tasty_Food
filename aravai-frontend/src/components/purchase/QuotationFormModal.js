@@ -13,12 +13,13 @@ import { ErrorBox, ModalFooter, Label, InfoBox, todayStr } from '../FormBits';
 import { LineCard, TotalsBox } from './FormParts';
 import { usePurchaseLookups, priceLine, totals, num, qtyText } from '../../purchase';
 import { COLORS, money } from '../../theme';
+import TermsPicker from './TermsPicker';
 
 // Vendor quotation for an approved indent.
 // NEW quotation = vendor-first: choose a vendor, enter his rate for every indent item; "Add vendor" adds the next vendor
-//   with the same items. Saving makes one quotation per vendor (the backend is unchanged).
+//   with the same items. Saving makes one quotation per vendor.
 // id = edit an existing quotation:  SUBMITTED -> plain edit;  REJECTED -> "Edit & resend" (next revision).
-const blankTerms = () => ({ vendor_ref_no: '', valid_until: '', delivery_days: '', delivery_period: '', payment_terms: '', additional_charges: '', charges_note: '', remarks: '' });
+const blankTerms = () => ({ vendor_ref_no: '', valid_until: '', delivery_days: '', freight_amount: '', additional_charges: '', charges_note: '', standard_terms: '', additional_terms: '', remarks: '' });
 const newItem = (l) => ({ on: true, quantity: String(l.required_qty), rate: '', disc_percent: '', gst_percent: '', remark: '' });
 const newBlock = (ind) => ({
   key: `${Date.now()}-${Math.random()}`, vendor_id: null, terms: blankTerms(),
@@ -27,7 +28,7 @@ const newBlock = (ind) => ({
 
 export default function QuotationFormModal({ visible, indentId, id, onDismiss, onSaved }) {
   const { data: lk } = usePurchaseLookups(visible);
-  const indents = useOptions('/purchase/indents', { open: 'true' }, (i) => ({ value: i.id, label: `${i.indent_no} · ${i.department} · ${i.items_text || ''}`.slice(0, 90) }), visible && !indentId && !id);
+  const indents = useOptions('/purchase/indents', { quotable: 'true' }, (i) => ({ value: i.id, label: `${i.indent_no} · ${i.department} · ${i.items_text || ''}`.slice(0, 90) }), visible && !indentId && !id);
   const [f, setF] = useState({});
   const [indent, setIndent] = useState(null);
   const [lines, setLines] = useState([]);
@@ -66,14 +67,15 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
           const q = (await api.get(`/purchase/quotations/${id}`)).data.data;
           setOrig(q);
           setF({ indent_id: q.indent_id, vendor_id: q.vendor_id, quotation_date: q.status === 'REJECTED' ? todayStr() : q.quotation_date, vendor_ref_no: q.vendor_ref_no || '', valid_until: q.valid_until || '',
-            delivery_period: q.delivery_period || '', delivery_days: q.delivery_days != null ? String(q.delivery_days) : '', payment_terms: q.payment_terms || '',
-            additional_charges: q.additional_charges ? String(q.additional_charges) : '', charges_note: q.charges_note || '', remarks: q.remarks || '' });
+            delivery_days: q.delivery_days != null ? String(q.delivery_days) : '', freight_amount: q.freight_amount ? String(q.freight_amount) : '',
+            additional_charges: q.additional_charges ? String(q.additional_charges) : '', charges_note: q.charges_note || '',
+            standard_terms: q.standard_terms || '', additional_terms: q.additional_terms || '', remarks: q.remarks || '' });
           await loadIndent(q.indent_id, q);
         } catch (x) { setErr(errMsg(x)); }
       })();
       return;
     }
-    setF({ indent_id: indentId || null, vendor_id: null, quotation_date: todayStr(), vendor_ref_no: '', valid_until: '', delivery_period: '', delivery_days: '', payment_terms: '', additional_charges: '', charges_note: '', remarks: '' });
+    setF({ indent_id: indentId || null, vendor_id: null, quotation_date: todayStr(), ...blankTerms() });
     if (indentId) loadIndent(indentId);
   }, [visible, id, indentId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -82,10 +84,11 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
   // which indent materials each vendor supplies (Vendor Master > materials)
   const indentMats = useMemo(() => (indent?.lines || []).map((l) => l.material_id).filter(Boolean), [indent]);
   const supplies = (v) => (v && indentMats.length ? indentMats.filter((m) => (v.material_ids || []).includes(m)).length : 0);
+  const vendorLabel = (v, n) => `${v.vendor_name}${v.city ? ` · ${v.city}` : ''}${n ? `  ·  supplies ${n} of ${indentMats.length} items` : ''}`;
   const vendorOpts = useMemo(() => {
     const vs = (lk?.vendors || []).map((v) => ({ v, n: supplies(v) }));
     if (indentMats.length) vs.sort((a, b) => b.n - a.n || a.v.vendor_name.localeCompare(b.v.vendor_name));
-    return vs.map(({ v, n }) => ({ value: v.id, label: `${v.vendor_name}${v.city ? ` · ${v.city}` : ''}${n ? `  ·  supplies ${n} of ${indentMats.length} items` : ''}` }));
+    return vs.map(({ v, n }) => ({ value: v.id, label: vendorLabel(v, n) }));
   }, [lk, indentMats]); // eslint-disable-line react-hooks/exhaustive-deps
   const vendor = (lk?.vendors || []).find((v) => v.id === f.vendor_id);
   const mapped = !!vendor && (vendor.material_ids || []).length > 0;
@@ -94,14 +97,13 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
   const pickVendor = (vid) => {
     set('vendor_id')(vid);
     const v = (lk?.vendors || []).find((x) => x.id === vid);
-    if (v && !f.payment_terms && v.payment_terms) set('payment_terms')(v.payment_terms);
     if (!id && v && (v.material_ids || []).length) {
       setLines((ls) => ls.map((l) => ({ ...l, on: !l.material_id || v.material_ids.includes(l.material_id) })));
     }
   };
 
   const priced = lines.map((l) => (l.on ? priceLine(num(l.quantity), num(l.rate), num(l.disc_percent), num(l.gst_percent)) : null));
-  const t = totals(priced.filter(Boolean), num(f.additional_charges));
+  const t = totals(priced.filter(Boolean), num(f.freight_amount), num(f.additional_charges));
   const resend = orig?.status === 'REJECTED';
 
   /* ------------------------------------------------ new quotation (vendor-first) */
@@ -118,7 +120,6 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
     const mats = v?.material_ids || [];
     setBlock(key, (b) => ({
       ...b, vendor_id: vid,
-      terms: { ...b.terms, payment_terms: b.terms.payment_terms || v?.payment_terms || '' },
       // tick only what the vendor supplies (when Vendor Master has his material list)
       items: mats.length
         ? Object.fromEntries(indent.lines.map((l) => [l.id, { ...b.items[l.id], on: !l.material_id || mats.includes(l.material_id) }]))
@@ -128,9 +129,9 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
   const vendorOptsForBlock = (b) => {
     const used = blocks.filter((x) => x.key !== b.key).map((x) => x.vendor_id);
     return vendorList.filter((v) => !used.includes(v.id))
-      .map((v) => ({ v, n: supplies(v) }))
+      .map((v) => ({ v, n: supplies(v) })).filter(({ n }) => !indentMats.length || n > 0)
       .sort((a, c) => c.n - a.n || a.v.vendor_name.localeCompare(c.v.vendor_name))
-      .map(({ v, n }) => ({ value: v.id, label: `${v.vendor_name}${v.city ? ` · ${v.city}` : ''}${n ? `  ·  supplies ${n} of ${indentMats.length} items` : ''}` }));
+      .map(({ v, n }) => ({ value: v.id, label: vendorLabel(v, n) }));
   };
   const itemPrice = (it) => priceLine(num(it.quantity), num(it.rate), num(it.disc_percent), num(it.gst_percent));
 
@@ -243,7 +244,7 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
               const v = vById(b.vendor_id) || {};
               const vm = !!b.vendor_id && (v.material_ids || []).length > 0;
               const pr = indent.lines.map((l) => (b.items[l.id]?.on ? itemPrice(b.items[l.id]) : null)).filter(Boolean);
-              const tt = totals(pr, num(b.terms.additional_charges));
+              const tt = totals(pr, num(b.terms.freight_amount), num(b.terms.additional_charges));
               return (
                 <View key={b.key} style={{ borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 14, padding: 12, marginBottom: 10, backgroundColor: '#fff' }}>
                   <View style={{ flexDirection: 'row', alignItems: 'flex-start' }}>
@@ -297,16 +298,18 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
                       </FormRow>
                       <FormRow>
                         <FormField label="Delivery days" digits value={b.terms.delivery_days} onChangeText={setBTerm(b.key, 'delivery_days')} hint="Days from the PO date" maxLength={3} error={errors[`${b.key}dd`]} />
-                        <FormField label="Delivery period (text)" value={b.terms.delivery_period} onChangeText={setBTerm(b.key, 'delivery_period')} hint="e.g. 7 days from PO" maxLength={100} />
-                        <FormField label="Payment terms" value={b.terms.payment_terms} onChangeText={setBTerm(b.key, 'payment_terms')} hint="e.g. 30 days credit" maxLength={100} />
+                        <FormField label="Freight charges (₹)" numeric value={b.terms.freight_amount} onChangeText={setBTerm(b.key, 'freight_amount')} />
                       </FormRow>
                       <FormRow>
-                        <FormField label="Other charges (₹)" numeric value={b.terms.additional_charges} onChangeText={setBTerm(b.key, 'additional_charges')} hint="Loading, packing, transport ..." />
+                        <FormField label="Other charges (₹)" numeric value={b.terms.additional_charges} onChangeText={setBTerm(b.key, 'additional_charges')} hint="Loading, packing ..." />
                         <FormField label="Charges note" value={b.terms.charges_note} onChangeText={setBTerm(b.key, 'charges_note')} maxLength={150} />
                       </FormRow>
+                      <TermsPicker value={b.terms.standard_terms} onChange={setBTerm(b.key, 'standard_terms')}
+                        other={b.terms.additional_terms} onOtherChange={setBTerm(b.key, 'additional_terms')} />
                       <FormField label="Remarks" value={b.terms.remarks} onChangeText={setBTerm(b.key, 'remarks')} maxLength={255} />
                       <TotalsBox rows={[
                         { label: 'Taxable value', value: tt.sub }, { label: 'GST', value: tt.gst },
+                        num(b.terms.freight_amount) > 0 && { label: 'Freight', value: num(b.terms.freight_amount) },
                         num(b.terms.additional_charges) > 0 && { label: 'Other charges', value: num(b.terms.additional_charges) },
                         { label: `${v.vendor_name} total`, value: tt.total, grand: true },
                       ]} />
@@ -346,8 +349,7 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
             </FormRow>
             <FormRow>
               <FormField label="Delivery days" digits value={f.delivery_days || ''} onChangeText={set('delivery_days')} hint="Days from the PO date" maxLength={3} error={errors.delivery_days} />
-              <FormField label="Delivery period (text)" value={f.delivery_period || ''} onChangeText={set('delivery_period')} hint="e.g. 7 days from PO" maxLength={100} />
-              <FormField label="Payment terms" value={f.payment_terms || ''} onChangeText={set('payment_terms')} hint="e.g. 30 days credit" maxLength={100} />
+              <FormField label="Freight charges (₹)" numeric value={f.freight_amount || ''} onChangeText={set('freight_amount')} />
             </FormRow>
 
             {!!indent && (
@@ -380,18 +382,21 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
                 })}
                 <ErrorBox text={errors.lines} />
                 <FormRow>
-                  <FormField label="Other charges (₹)" numeric value={f.additional_charges || ''} onChangeText={set('additional_charges')} hint="Loading, packing, transport ..." />
+                  <FormField label="Other charges (₹)" numeric value={f.additional_charges || ''} onChangeText={set('additional_charges')} hint="Loading, packing ..." />
                   <FormField label="Charges note" value={f.charges_note || ''} onChangeText={set('charges_note')} maxLength={150} />
                 </FormRow>
                 <TotalsBox rows={[
                   { label: 'Taxable value', value: t.sub },
                   { label: 'GST', value: t.gst },
+                  num(f.freight_amount) > 0 && { label: 'Freight', value: num(f.freight_amount) },
                   num(f.additional_charges) > 0 && { label: 'Other charges', value: num(f.additional_charges) },
                   resend && { label: `Rejected total (rev ${orig.revision})`, value: orig.total_amount, color: COLORS.grey },
                   { label: 'Quotation total', value: t.total, grand: true },
                 ]} />
               </>
             )}
+            <TermsPicker value={f.standard_terms} onChange={set('standard_terms')}
+              other={f.additional_terms} onOtherChange={set('additional_terms')} />
             <FormField label="Remarks" value={f.remarks || ''} onChangeText={set('remarks')} maxLength={255} />
           </>
         )}

@@ -7,7 +7,8 @@ import { useUi } from '../../ui';
 import ModalShell from '../ModalShell';
 import { ErrorBox, InfoBox } from '../FormBits';
 import AwardComparison from './AwardComparison';
-import { LONG } from '../../purchase';
+import { LONG, loadCompany, downloadXlsx, quotationsSheet } from '../../purchase';
+import { printQuotations } from '../../printDoc';
 import { COLORS } from '../../theme';
 
 // One quotation = every vendor that quoted for the indent. Shows them side by side; the approver picks the best vendor
@@ -37,14 +38,17 @@ export default function QuotationGroupModal({ visible, indentId, groupNo, onDism
     try {
       const r = (await api.post(`/purchase/indents/${indentId}/award`, { awards }, LONG)).data.data;
       const sent = (r.emails || []).filter((e) => e.sent).length;
-      const failed = (r.emails || []).filter((e) => !e.sent).map((e) => `${e.vendor_name}: ${e.message}`).join(' · ');
-      toast(`Selection approved${r.emails?.length ? ` · e-mail sent to ${sent} of ${r.emails.length} vendor(s)` : ''}${failed ? ` · ${failed}` : ''}`);
+      toast(`Selection approved${r.emails?.length ? ` · e-mail sent to ${sent} of ${r.emails.length} vendor(s)` : ''}`);
       await load();
       onChanged && onChanged();
     } catch (x) { setErr(errMsg(x)); }
     setBusy(false);
   };
 
+
+  const loadAll = () => Promise.all(cmp.quotations.map(async (q) => (await api.get(`/purchase/quotations/${q.id}`)).data.data));
+const exportXlsx = async () => { try { downloadXlsx(`${groupNo || 'Quotation'}.xlsx`, 'Quotation', quotationsSheet(await loadAll()), [5, 36, 12, 8, 12, 8, 8, 14]); } catch (x) { setErr(errMsg(x)); } };
+const exportPdf = async () => { try { if (!printQuotations(await loadAll(), await loadCompany(), groupNo || 'Quotation')) toast('Printing works in the web app'); } catch (x) { setErr(errMsg(x)); } };
   const btn = (label, color, onPress, mode = 'outlined') => (
     <Button key={label} mode={mode} onPress={onPress} textColor={mode === 'outlined' ? color : undefined} buttonColor={mode === 'contained' ? color : undefined}
       style={{ borderRadius: 10, marginLeft: 8, marginTop: 4, borderColor: color }}>{label}</Button>
@@ -54,8 +58,13 @@ export default function QuotationGroupModal({ visible, indentId, groupNo, onDism
     <ModalShell visible={visible} onDismiss={onDismiss} busy={busy} icon="file-document-multiple-outline" maxWidth={980}
       title={groupNo ? `Quotation ${groupNo}` : 'Quotation'}
       subtitle={cmp ? `Indent ${cmp.indent.indent_no} · ${cmp.quotations.length} vendor${cmp.quotations.length === 1 ? '' : 's'}` : ''}
+
+
       footer={cmp ? (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', flex: 1 }}>
+
+          {btn('Excel', COLORS.textSoft, exportXlsx)}
+{btn('PDF', COLORS.textSoft, exportPdf)}
           {btn('Open indent', COLORS.textSoft, () => act('indent', {}))}
           {approved.length > 0 && open && can('purchase_order', 'create') && btn('Create PO', COLORS.green, () => onAction('po', { indent_id: indentId }), 'contained')}
         </View>

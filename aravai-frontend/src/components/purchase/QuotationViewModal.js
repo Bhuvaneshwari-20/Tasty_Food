@@ -71,10 +71,12 @@ export default function QuotationViewModal({ visible, id, onDismiss, onAction, r
             ]} />
             <TotalsBox rows={[
               { label: 'Taxable value', value: q.sub_total }, { label: 'GST', value: q.gst_total },
+              q.freight_amount > 0 && { label: 'Freight', value: q.freight_amount },
               q.additional_charges > 0 && { label: `Other charges${q.charges_note ? ` (${q.charges_note})` : ''}`, value: q.additional_charges },
               { label: 'Quotation total', value: q.total_amount, grand: true },
             ]} />
             {[['Delivery', [q.delivery_days != null && `${q.delivery_days} days from PO`, q.delivery_period].filter(Boolean).join(' · ')], ['Payment terms', q.payment_terms],
+            ['Terms', q.standard_terms], ['Other terms', q.additional_terms],
               ['Remarks', q.remarks], [q.status === 'REJECTED' ? 'Rejection reason' : 'Approval remarks', q.approval_remarks],
               ['Vendor', [q.vendor_mobile, q.vendor_email, q.vendor_gst && `GST ${q.vendor_gst}`].filter(Boolean).join(' · ')],
               ['Entered by', q.created_by_name], [q.status === 'REJECTED' ? 'Rejected by' : 'Approved by', q.approved_by_name]]

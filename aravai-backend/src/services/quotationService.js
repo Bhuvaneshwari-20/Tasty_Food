@@ -30,7 +30,7 @@ const HEAD_SELECT = `
     JOIN users u ON u.id = q.created_by
     LEFT JOIN users a ON a.id = q.approved_by`;
 
-const MONEY = ['additional_charges', 'sub_total', 'gst_total', 'total_amount'];
+const MONEY = ['freight_amount', 'additional_charges', 'sub_total', 'gst_total', 'total_amount'];
 const shapeHead = (r) => {
   const o = { ...r, quotation_date: String(r.quotation_date).slice(0, 10), valid_until: r.valid_until ? String(r.valid_until).slice(0, 10) : null,
     is_best_vendor: !!r.is_best_vendor, item_count: Number(r.item_count), chosen_count: Number(r.chosen_count || 0), po_count: Number(r.po_count),
@@ -153,6 +153,10 @@ async function cleanInput(conn, body, selfId = 0) {
     additional_charges: v.num(body.additional_charges, 'Additional charges', { max: 999999999, decimals: 2 }),
     charges_note: v.optStr(body.charges_note, 'Charges note', 150),
     remarks: v.optStr(body.remarks, 'Remarks', 255),
+
+        freight_amount: v.num(body.freight_amount, 'Freight', { max: 999999999, decimals: 2 }),
+    standard_terms: v.optStr(body.standard_terms, 'Terms', 5000),
+    additional_terms: v.optStr(body.additional_terms, 'Other terms', 5000),
   };
   if (d.valid_until && d.valid_until < d.quotation_date) throw new AppError('Valid until cannot be before the quotation date');
   const [ilines] = await conn.query('SELECT id, material_id, material_description, material_units, required_qty FROM indent_details WHERE indent_id = ?', [indentId]);
@@ -173,7 +177,7 @@ async function cleanInput(conn, body, selfId = 0) {
     const p = P.priceLine(qty, rate, disc, gst);
     return { il, qty, rate, disc, gst, p, remark: v.optStr(l.remark ?? l.remarks, `${il.material_description}: remark`, 255) };
   });
-  d.totals = P.totals(d.lines.map((l) => l.p), d.additional_charges);
+   d.totals = P.totals(d.lines.map((l) => l.p), Number(d.freight_amount || 0) + Number(d.additional_charges || 0));
   return { d, ind, vn };
 }
 
@@ -221,6 +225,10 @@ async function snapshot(conn, q, action, remarks, userId) {
     [q.id, Number(q.revision || 1), action, remarks ? String(remarks).slice(0, 255) : null, JSON.stringify(snap), userId || null]);
 }
 
+const saveExtra = (conn, id, d) => conn.query(
+  'UPDATE quotation_master SET freight_amount = ?, standard_terms = ?, additional_terms = ? WHERE id = ?',
+  [d.freight_amount || 0, d.standard_terms, d.additional_terms, id]);
+
 async function create(body, userId, ip) {
   const out = await withTransaction(async (conn) => {
     const { d } = await cleanInput(conn, body);
@@ -236,11 +244,14 @@ async function create(body, userId, ip) {
       [no, groupNo, d.indent_id, d.vendor_id, d.quotation_date, d.vendor_ref_no, d.valid_until, d.delivery_period, d.delivery_days, d.payment_terms,
         d.additional_charges, d.charges_note, d.totals.sub_total, d.totals.gst_total, d.totals.total_amount, d.remarks, userId]);
     await insertLines(conn, r.insertId, d.lines);
+     await insertLines(conn, r.insertId, d.lines);
+await saveExtra(conn, r.insertId, d);  // ✅ correct  
     await indents.refreshStatus(conn, d.indent_id);
     await audit({ userId, action: 'CREATE', table: 'quotation_master', recordId: r.insertId, newValues: { quotation_no: no, group_no: groupNo, indent_id: d.indent_id, vendor_id: d.vendor_id, total: d.totals.total_amount }, ip }, conn);
     return getById(r.insertId, conn);
   });
   alerts.quotationPending(out, userId);
+    mail.sendQuotationReceived(out.id).catch(() => {}); // verification mail to the vendor; a mail problem never stops the save
   return out;
 }
 
@@ -271,6 +282,7 @@ async function update(idRaw, body, userId, ip) {
            approval_remarks = NULL, emailed_at = NULL, email_status = NULL WHERE id = ?`, [id]);
     }
     await saveLines(conn, id, d.lines);
+        await saveExtra(conn, id, d);
     await indents.refreshStatus(conn, cur.indent_id);
     await audit({ userId, action: 'UPDATE', table: 'quotation_master', recordId: id, oldValues: { status: cur.status, total: Number(cur.total_amount), revision: Number(cur.revision || 1) },
       newValues: { status: 'SUBMITTED', total: d.totals.total_amount, revision: Number(cur.revision || 1) + (resent ? 1 : 0) }, ip }, conn);

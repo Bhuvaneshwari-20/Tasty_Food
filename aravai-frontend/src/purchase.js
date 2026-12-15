@@ -1,7 +1,7 @@
 // Shared bits of the Purchase screens: Indent -> Quotation (optional) -> Purchase Order -> GRN -> Vendor Payment
 import { useCallback, useEffect, useState } from 'react';
 import api from './api';
-
+import * as XLSX from 'xlsx-js-style';
 export const INDENT_TYPES = [
   { value: 'RAW_MATERIAL', label: 'Raw Material', icon: 'package-variant' },
   { value: 'MACHINE', label: 'Company Machine', icon: 'cog' },
@@ -39,6 +39,13 @@ export const PAYMENT_MODES = [
   { value: 'CHEQUE', label: 'Cheque' }, { value: 'CASH', label: 'Cash' }, { value: 'OTHER', label: 'Other' },
 ];
 export const modeLabel = (m) => (PAYMENT_MODES.find((x) => x.value === m) || {}).label || m;
+
+export const VENDOR_PAY_MODES = [
+  { value: 'BANK_TRANSFER', label: 'Online payment' },
+  { value: 'CHEQUE', label: 'Cheque' },
+  { value: 'CASH', label: 'Cash' },
+];
+export const vendorModeLabel = (m) => (m === 'BANK_TRANSFER' ? 'Online payment' : modeLabel(m));
 
 // Same maths as the server (utils/purchaseCommon.js) - only used to preview totals while typing
 const r2 = (n) => Math.round(Number(n || 0) * 100) / 100;
@@ -162,3 +169,76 @@ export const txnValue = (x) => {
   const r = txnRate(x); const q = pickNum(x, ['inward_qty', 'quantity']);
   return r !== null && q !== null ? Math.round(r * q * 100) / 100 : null; // one line: qty x its own rate (not a costing calculation)
 };
+const THIN = { style: 'thin', color: { rgb: 'BBBBBB' } };
+const BOX = { top: THIN, bottom: THIN, left: THIN, right: THIN };
+const MONEY = /rate|total|value|cost|amount|gst|taxable|freight|charges/i;
+
+export function downloadXlsx(filename, sheetName, aoa, widths) {
+  if (typeof document === 'undefined') return false;
+  // 1. classify every row: title / info (label+value) / head / body / sum / blank
+  const rows = [];
+  let mode = 'info', start = true, heads = [];
+  aoa.forEach((r) => {
+    if (!r.some((c) => c !== '' && c != null)) { rows.push({ c: [], kind: 'blank' }); mode = 'info'; start = true; return; }
+    if (r[0] === '#') { mode = 'body'; heads = r; rows.push({ c: r, kind: 'head' }); return; }
+    if (mode === 'info') { rows.push({ c: ['', ...r], kind: start ? 'title' : 'info' }); start = false; return; }
+    rows.push({ c: r, kind: r[0] === '' ? 'sum' : 'body', h: heads });
+  });
+  const ws = XLSX.utils.aoa_to_sheet(rows.map((x) => x.c));
+  // 2. style the cells
+  rows.forEach((x, ri) => x.c.forEach((v, ci) => {
+    const ref = XLSX.utils.encode_cell({ r: ri, c: ci });
+    if (!ws[ref]) ws[ref] = { t: 's', v: '' };
+    const cell = ws[ref];
+    const isNum = typeof v === 'number';
+    if (x.kind === 'title') cell.s = { font: { bold: true, sz: 14, color: { rgb: '8B1A1A' } } };
+    else if (x.kind === 'info') cell.s = ci === 1 ? { font: { bold: true } } : { alignment: { horizontal: 'left' } };
+    else if (x.kind === 'head') cell.s = { font: { bold: true, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '8B1A1A' } }, border: BOX, alignment: { horizontal: 'center', vertical: 'center', wrapText: true } };
+    else if (x.kind === 'body') {
+      cell.s = { border: BOX, alignment: { horizontal: isNum ? 'right' : 'left', vertical: 'top', wrapText: true } };
+      if (isNum) cell.z = MONEY.test(x.h[ci] || '') ? '#,##0.00' : (Number.isInteger(v) ? '#,##0' : '#,##0.000');
+    } else if (x.kind === 'sum' && v !== '') {
+      cell.s = isNum ? { font: { bold: true }, border: BOX, alignment: { horizontal: 'right' } } : { font: { bold: true }, alignment: { horizontal: 'right' } };
+      if (isNum) cell.z = '#,##0.00';
+    }
+  }));
+  if (widths) ws['!cols'] = widths.map((w) => ({ wch: w }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
+  XLSX.writeFile(wb, filename);
+  return true;
+}
+export const indentSheet = (d) => [
+  ['INDENT', d.indent_no], ['Date', d.indent_date], ['Requested by', d.requested_by_name || d.requester_name || ''],
+  ['Status', d.status], ['Purpose', d.purpose || ''], [],
+  ['#', 'Item', 'Specification', 'Unit', 'Required qty', 'Required date', 'Remarks'],
+  ...(d.lines || []).map((l, i) => [i + 1, l.material_description, l.specification || '', l.material_units || '', Number(l.required_qty), l.required_delivery_date || '', l.remarks || '']),
+];
+
+// list = array of quotations (GET /purchase/quotations/:id), one block per vendor
+export const quotationsSheet = (list) => list.flatMap((q) => [
+  ['QUOTATION', q.quotation_no], ['Vendor', q.vendor_name], ['Indent', q.indent_no], ['Date', q.quotation_date], ['Valid till', q.valid_until || ''], [],
+  ['#', 'Item', 'Qty', 'Unit', 'Rate', 'Disc %', 'GST %', 'Total'],
+  ...(q.lines || []).map((l, i) => [i + 1, l.material_description, l.quantity, l.unit || '', l.rate, l.disc_percent, l.gst_percent, l.line_total]),
+  ['', '', '', '', '', '', 'Taxable value', q.sub_total], ['', '', '', '', '', '', 'GST', q.gst_total], ['', '', '', '', '', '', 'Total', q.total_amount],
+  [], [],
+]);
+
+export const poSheet = (d) => [
+  ['PURCHASE ORDER', d.po_number], ['Date', d.po_date], ['Vendor', d.vendor_name], ['Indent', d.indent_no],
+  ['Quotation', d.quotation_no || 'Direct PO'], ['Expected delivery', d.delivery_date || ''], ['Status', d.status], [],
+  ['#', 'Item', 'Qty', 'Unit', 'Rate', 'Disc %', 'GST %', 'GST amount', 'Total'],
+  ...(d.lines || []).map((l, i) => [i + 1, l.material_description, Number(l.ordered_qty), l.unit || '', Number(l.rate), Number(l.discount_percent || 0), Number(l.gst_percent || 0), Number(l.gst_amount || 0), Number(l.line_total)]),
+  [], ['', '', '', '', '', '', '', 'Taxable value', Number(d.sub_total)], ['', '', '', '', '', '', '', 'GST', Number(d.gst_total)],
+  ['', '', '', '', '', '', '', 'Freight', Number(d.freight_amount || 0)], ['', '', '', '', '', '', '', 'Other charges', Number(d.additional_charges || 0)],
+  ['', '', '', '', '', '', '', 'PO total', Number(d.total_amount)],
+];
+
+export const grnSheet = (g) => [
+  ['GOODS RECEIPT NOTE', g.grn_no], ['Date', g.grn_date], ['Vendor', g.vendor_name], ['PO', g.po_number],
+  ['Invoice', `${g.invoice_no || ''} ${g.invoice_date ? `(${g.invoice_date})` : ''}`.trim()], ['Challan', g.challan_no || ''], ['Vehicle', g.vehicle_no || ''],
+  ['Status', g.status], [],
+  ['#', 'Item', 'Unit', 'Ordered', 'Received', 'Accepted', 'Rejected', 'Unit cost', 'Value'],
+  ...(g.lines || []).map((l, i) => [i + 1, l.material_description, l.unit || '', l.ordered_qty, l.received_qty, l.accepted_qty, l.rejected_qty, l.unit_cost, l.line_value]),
+  [], ['', '', '', '', '', '', '', 'GRN value (accepted goods)', Number(g.grn_value)],
+];

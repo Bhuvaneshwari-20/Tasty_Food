@@ -289,7 +289,10 @@ async function decide(idRaw, body, userId, ip) {
     await audit({ userId, action: approve ? 'APPROVE' : 'REJECT', table: 'purchase_order_master', recordId: id, oldValues: { status: cur.status }, newValues: { status, remarks }, ip }, conn);
     return getById(id, conn);
   });
-  alerts.poDecided(out, approve, remarks, userId);
+    alerts.poDecided(out, approve, remarks, userId);
+  if (approve) { // the approved PO goes to the vendor by e-mail (a mail problem never fails the approval)
+    try { out.email = await mail.sendPurchaseOrder(id); } catch (e) { console.error('PO vendor email:', e.message); }
+  }
   return out;
 }
 
