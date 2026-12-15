@@ -45,6 +45,8 @@ export const MENU = [
   M('sales_dashboard', 'Sales Dashboard', 'SalesDashboard'),          // follows the Invoices view right
   M('customer', 'Customers', 'CustomerList'),
   M('sales_order', 'Sales Orders', 'SalesOrderList'),
+  M('order_tracking', 'Order Tracking', 'OrderTrackingList'),        // where every order is now: production stage, invoice, dispatch, payment (follows the Sales Orders right)
+
   M('production_request', 'Product Preparation', 'ProductionRequestList'),
   M('sales_invoice', 'Invoices', 'InvoiceList'),
   M('sales_dispatch', 'Dispatch', 'DispatchList'),
@@ -75,7 +77,8 @@ export const GROUPS = [
     { title: 'Production', icon: 'factory', color: '#B8261A', modules: [ 'prebatch', 'qc', 'batching', 'filtering', 'roasting', 'grinding', 'blending', 'post_grinding_lab_test', 'lab_test', 'packing', 'bundling', 'finished_goods'] },
  { title: 'Semiya & Asafoetida', icon: 'package-variant-closed', color: '#0E7490', modules: ['job_work', 'asafoetida_process'] },
 
-  { title: 'Sales', icon: 'storefront-outline', color: '#0F7B63', modules: ['sales_dashboard', 'customer', 'sales_order', 'production_request', 'sales_invoice', 'sales_dispatch', 'sales_return', 'customer_receipt'] },
+ { title: 'Sales', icon: 'storefront-outline', color: '#0F7B63', modules: ['sales_dashboard', 'customer', 'sales_order', 'order_tracking', 'production_request', 'sales_invoice', 'sales_dispatch', 'sales_return', 'customer_receipt'] },
+
     { title: 'Stall', icon: 'store-outline', color: '#C2410C', modules: ['stall_dashboard', 'stall', 'stall_returns', 'stall_reports'] },
 
  { title: 'Stock & Reports', icon: 'chart-box-outline', color: '#6D4FA3', modules: ['factory_dashboard', 'stock', 'tracking', 'process_loss', 'profit_report', 'stock_flow', 'wastage', 'reports'] },

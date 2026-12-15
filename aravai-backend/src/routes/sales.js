@@ -33,6 +33,10 @@ router.patch('/orders/:id/decision', authorize('sales_order', 'approve'), c.orde
 router.patch('/orders/:id/cancel', authorize('sales_order', 'edit'), c.order.cancel);
 router.patch('/orders/:id/close', authorize('sales_order', 'edit'), c.order.close);
 
+// Order tracking (read-only: follows the Sales Order view right)
+router.get('/order-tracking', authorize('sales_order', 'view'), c.orderTracking.list);
+router.get('/order-tracking/:id', authorize('sales_order', 'view'), c.orderTracking.get);
+
 // Production request (product preparation)
 router.get('/production', authorize('production_request', 'view'), c.production.list);
 router.get('/production/open', authorizeAny(['production_request', 'batching'], 'view'), c.production.openForProduct);
@@ -112,4 +116,4 @@ router.post('/dispatches', authorize('sales_dispatch', 'create'), c.dispatch.cre
 router.get('/dispatches/:id', authorize('sales_dispatch', 'view'), c.dispatch.get);
 router.patch('/dispatches/:id/status', authorize('sales_dispatch', 'edit'), c.dispatch.status);
 
-module.exports = router;
+module.exports = router;

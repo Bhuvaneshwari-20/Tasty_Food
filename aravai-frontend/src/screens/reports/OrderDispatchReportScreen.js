@@ -12,7 +12,8 @@ import EmptyView from '../../components/EmptyView';
 import ModalShell from '../../components/ModalShell';
 
 /* Orders & Dispatch Details: choose dates + customer, press "View Report".
- * One row per customer and order date, with the products ordered / dispatched. The eye icon opens the orders of that row,
+ * Two views: Customer-wise (one row per customer: orders, dispatch status, deliveries) and Date-wise
+ * (one row per customer and order date, with the products ordered / dispatched). The eye icon opens the orders of that row,
  * the cards on top open all received / dispatched / pending orders. Print and Export to Excel (CSV). */
 // look and colors match the Sales Dashboard (white cards on a warm page, red accents)
 const NAVY = '#B91C1C';
@@ -40,6 +41,37 @@ function products(orders, field) {
 }
 const ordersOf = (d, row) => d.orders.filter((o) => row.order_ids.includes(o.id));
 
+// Customer-wise summary: one row per customer, worked out from the orders of the period (no extra API call)
+function byCustomer(d) {
+  const m = new Map();
+  d.orders.forEach((o) => {
+    if (!m.has(o.customer_id)) m.set(o.customer_id, { customer_id: o.customer_id, customer_name: o.customer_name, orders: 0, full: 0, partial: 0, none: 0, deliveries: 0, delivered: 0, pkOrdered: 0, pkSent: 0 });
+    const r = m.get(o.customer_id);
+    const ordered = o.items.reduce((t, i) => t + i.ordered, 0);
+    const sent = o.items.reduce((t, i) => t + i.dispatched, 0);
+    r.orders += 1;
+    if (o.fully) r.full += 1; else if (sent > 0) r.partial += 1; else r.none += 1;
+    r.deliveries += o.dispatches.length;                                          // dispatch notes (cancelled ones are not counted by the server)
+    r.delivered += o.dispatches.filter((n) => n.status === 'DELIVERED').length;
+    r.pkOrdered += ordered; r.pkSent += sent;
+  });
+  return [...m.values()].sort((a, b) => a.customer_name.localeCompare(b.customer_name));
+}
+const CCOLS = [
+  { key: 'sno', label: 'S.No', w: 60, center: true },
+  { key: 'customer_name', label: 'Customer Name', w: 220 },
+  { key: 'orders', label: 'Total Orders', w: 100, center: true },
+  { key: 'full', label: 'Fully Dispatched', w: 120, center: true },
+  { key: 'partial', label: 'Partly Dispatched', w: 120, center: true },
+  { key: 'none', label: 'Not Dispatched', w: 120, center: true },
+  { key: 'deliveries', label: 'Deliveries (Dispatch Notes)', w: 150, center: true },
+  { key: 'delivered', label: 'Delivered', w: 100, center: true },
+  { key: 'pkOrdered', label: 'Packets Ordered', w: 120, center: true },
+  { key: 'pkSent', label: 'Packets Dispatched', w: 130, center: true },
+  { key: 'view', label: 'View', w: 80, center: true },
+];
+const CW = CCOLS.reduce((t, c) => t + c.w, 0);
+
 const COLS = [
   { key: 'sno', label: 'S.No', w: 60, center: true },
   { key: 'customer_name', label: 'Customer Name', w: 200 },
@@ -63,18 +95,33 @@ function cellText(d, r, k, i, sep) {
   return String(r[k]);
 }
 
-function htmlTable(d, who) {
-  const esc = (x) => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+// head / rows / total of the chosen view as plain text (used by Print and Excel); sep joins the products of one cell
+function buildTable(d, mode, sep) {
+  if (mode === 'customer') {
+    const rows = byCustomer(d);
+    const cols = CCOLS.filter((c) => c.key !== 'view');
+    const t = (k) => rows.reduce((a, r) => a + r[k], 0);
+    return { cols, rows: rows.map((r, i) => cols.map((c) => (c.key === 'sno' ? String(i + 1) : String(r[c.key])))),
+      total: cols.map((c, n) => (n === 0 ? '' : n === 1 ? 'Total' : String(t(c.key)))) };
+  }
   const cols = COLS.filter((c) => c.key !== 'view');
+  return { cols, rows: d.rows.map((r, i) => cols.map((c) => cellText(d, r, c.key, i, sep))),
+    total: ['', 'Total', '', `${d.totals.received} orders`, `${d.totals.dispatched} orders`, String(d.totals.pending), '-'] };
+}
+
+function htmlTable(d, who, mode) {
+  const esc = (x) => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  const { cols, rows, total } = buildTable(d, mode, '\n');
   const head = cols.map((c) => `<th>${c.label}</th>`).join('');
-  const body = d.rows.map((r, i) => `<tr>${cols.map((c) => `<td class="${c.center ? 'c' : ''}">${esc(cellText(d, r, c.key, i, '\n')).replace(/\n/g, '<br>')}</td>`).join('')}</tr>`).join('');
+  const cell = (c, v) => `<td class="${c.center ? 'c' : ''}">${esc(v).replace(/\n/g, '<br>')}</td>`;
+  const body = rows.map((r) => `<tr>${cols.map((c, n) => cell(c, r[n])).join('')}</tr>`).join('');
   return `<!doctype html><html><head><meta charset="utf-8"><title>Orders & Dispatch Details</title><style>
     body{font-family:Arial,sans-serif;margin:24px;color:#1f2937} h1{margin:0;color:${NAVY};font-size:22px} p{margin:4px 0 14px;color:#555;font-size:13px}
     table{border-collapse:collapse;width:100%;font-size:13px} th{background:${NAVY};color:#fff;padding:8px;border:1px solid ${NAVY}}
     td{padding:7px 8px;border:1px solid ${LINE};vertical-align:top} td.c{text-align:center} tr.t td{background:${LIGHT};font-weight:bold}
-  </style></head><body><h1>Orders & Dispatch Details</h1>
+  </style></head><body><h1>Orders & Dispatch Details${mode === 'customer' ? ' - Customer-wise' : ' - Date-wise'}</h1>
   <p>${dmy(d.from)} to ${dmy(d.to)} · ${esc(who || 'All Customers')} · Generated on ${stamp(d.generated_at)}</p>
-  <table><tr>${head}</tr>${body}<tr class="t"><td colspan="3" class="c">Total</td><td>${d.totals.received} orders</td><td>${d.totals.dispatched} orders</td><td class="c">${d.totals.pending}</td><td class="c">-</td></tr></table>
+  <table><tr>${head}</tr>${body}<tr class="t">${cols.map((c, n) => cell(c, total[n])).join('')}</tr></table>
   <p>Note: Pending orders are not yet fully dispatched (as of today).</p></body></html>`;
 }
 
@@ -141,10 +188,11 @@ export default function OrderDispatchReportScreen({ navigation }) {
   const [to, setTo] = useState(today());
   const [customerId, setCustomerId] = useState('');
   const [customerList, setCustomerList] = useState([]);
+  const [mode, setMode] = useState('customer');   // 'customer' = one row per customer, 'date' = one row per customer and date
   const [d, setD] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [modal, setModal] = useState(null); // { kind: 'row' | 'received' | 'dispatched' | 'pending', row }
+  const [modal, setModal] = useState(null); // { kind: 'row' | 'customer' | 'received' | 'dispatched' | 'pending', row }
 
   const view = async () => {
     if (!isDate(from) || !isDate(to)) { toast('Choose both dates'); return; }
@@ -159,6 +207,9 @@ export default function OrderDispatchReportScreen({ navigation }) {
   useEffect(() => { view(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const customers = useMemo(() => [{ value: '', label: 'All Customers' }, ...customerList.map((c) => ({ value: c.id, label: c.customer_name }))], [customerList]);
+  const custRows = useMemo(() => (d ? byCustomer(d) : []), [d]);
+  const custTot = (k) => custRows.reduce((a, r) => a + r[k], 0);
+  const totalDeliveries = d ? d.orders.reduce((t, o) => t + o.dispatches.length, 0) : 0;
   const web = Platform.OS === 'web' && typeof document !== 'undefined';
 
   const print = () => {
@@ -166,20 +217,19 @@ export default function OrderDispatchReportScreen({ navigation }) {
     if (!web) { toast('Print works in the web app'); return; }
     const w = window.open('', '_blank');
     if (!w) { toast('Allow pop-ups to print'); return; }
-    w.document.write(htmlTable(d, d.who)); w.document.close(); w.focus();
+    w.document.write(htmlTable(d, d.who, mode)); w.document.close(); w.focus();
     setTimeout(() => w.print(), 300);
   };
   const exportExcel = () => {
     if (!d) return;
     if (!web) { toast('Export works in the web app'); return; }
     const esc = (x) => { const t = String(x ?? ''); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
-    const cols = COLS.filter((c) => c.key !== 'view');
-    const lines = [[`Orders & Dispatch Details ${dmy(d.from)} to ${dmy(d.to)}`, d.who || 'All Customers'], [], cols.map((c) => c.label),
-      ...d.rows.map((r, i) => cols.map((c) => cellText(d, r, c.key, i, '; '))), ['', 'Total', '', `${d.totals.received} orders`, `${d.totals.dispatched} orders`, d.totals.pending, '-']];
+    const { cols, rows, total } = buildTable(d, mode, '; ');
+    const lines = [[`Orders & Dispatch Details (${mode === 'customer' ? 'Customer-wise' : 'Date-wise'}) ${dmy(d.from)} to ${dmy(d.to)}`, d.who || 'All Customers'], [], cols.map((c) => c.label), ...rows, total];
     const blob = new Blob([`\uFEFF${lines.map((l) => l.map(esc).join(',')).join('\r\n')}`], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = url; a.download = `orders-dispatch-${d.from}-to-${d.to}.csv`;
+    a.href = url; a.download = `orders-dispatch-${mode}-${d.from}-to-${d.to}.csv`;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
@@ -190,6 +240,7 @@ export default function OrderDispatchReportScreen({ navigation }) {
   let mOrders = []; let mTitle = ''; let mSub = ''; let mIcon = 'file-document-outline';
   if (d && modal) {
     if (modal.kind === 'row') { mOrders = ordersOf(d, modal.row); mTitle = modal.row.customer_name; mSub = `Orders of ${dmy(modal.row.date)}`; }
+    if (modal.kind === 'customer') { mOrders = d.orders.filter((o) => o.customer_id === modal.row.customer_id); mTitle = modal.row.customer_name; mSub = `All orders · ${dmy(d.from)} to ${dmy(d.to)}`; }
     if (modal.kind === 'received') { mOrders = d.orders; mTitle = 'Orders Received'; mSub = `${dmy(d.from)} to ${dmy(d.to)}`; }
     if (modal.kind === 'dispatched') { mOrders = d.orders.filter((o) => o.fully); mTitle = 'Orders Dispatched'; mSub = `${dmy(d.from)} to ${dmy(d.to)} · fully dispatched`; mIcon = 'truck-outline'; }
     if (modal.kind === 'pending') { mOrders = d.orders.filter((o) => !o.fully); mTitle = 'Pending Dispatch'; mSub = `${dmy(d.from)} to ${dmy(d.to)} · still to dispatch`; mIcon = 'clock-outline'; }
@@ -231,9 +282,56 @@ export default function OrderDispatchReportScreen({ navigation }) {
               <Stat icon="file-document-outline" color="#B91C1C" tint="#FDECEA" label="Total Orders Received" value={d.totals.received} hint="Tap to view" onPress={() => setModal({ kind: 'received' })} />
               <Stat icon="truck-outline" color="#15803D" tint="#E6F6EE" label="Total Orders Dispatched" value={d.totals.dispatched} hint="Tap to view" onPress={() => setModal({ kind: 'dispatched' })} />
               <Stat icon="clock-outline" color="#B45309" tint="#FDF0E1" label="Pending Dispatch" value={d.totals.pending} hint="Tap to view" onPress={() => setModal({ kind: 'pending' })} />
+              <Stat icon="package-variant-closed" color="#7C3AED" tint="#F3EDFF" label="Total Deliveries" value={totalDeliveries} hint="Dispatch notes" />
               <Stat icon="calendar-month-outline" color="#2563EB" tint="#EAF1FF" label="Report Period" value={`${dmy(d.from)} to ${dmy(d.to)}`} small />
             </View>
 
+            <View style={s.modes}>
+              {[['customer', 'Customer-wise', 'account-group-outline'], ['date', 'Date-wise', 'calendar-month-outline']].map(([k, label, icon]) => (
+                <Pressable key={k} onPress={() => setMode(k)} accessibilityRole="button" style={[s.modeBtn, mode === k && { backgroundColor: NAVY, borderColor: NAVY }]}>
+                  <MCI name={icon} size={18} color={mode === k ? '#fff' : NAVY} /><Text style={[s.modeText, { color: mode === k ? '#fff' : NAVY }]}>{label}</Text>
+                </Pressable>
+              ))}
+            </View>
+
+            {mode === 'customer' && (
+              <ScrollView horizontal contentContainerStyle={{ flexGrow: 1 }}>
+                <View style={[s.table, { minWidth: CW }]}>
+                  <View style={[s.tr, { backgroundColor: '#FBF4F2' }]}>
+                    {CCOLS.map((c) => <Text key={c.key} style={[s.th, { flexBasis: c.w, flexGrow: c.w }]}>{c.label}</Text>)}
+                  </View>
+                  {!custRows.length && <Text style={s.empty}>No orders in this period</Text>}
+                  {custRows.map((r, i) => (
+                    <View key={r.customer_id} style={s.tr}>
+                      {CCOLS.map((c) => {
+                        const st = [s.td, c.center && s.center, { flexBasis: c.w, flexGrow: c.w }];
+                        if (c.key === 'sno') return <Text key={c.key} style={st}>{i + 1}</Text>;
+                        if (c.key === 'view') {
+                          return (
+                            <View key={c.key} style={[s.td, { flexBasis: c.w, flexGrow: c.w, alignItems: 'center' }]}>
+                              <Pressable onPress={() => setModal({ kind: 'customer', row: r })} hitSlop={8} accessibilityRole="button" accessibilityLabel="View orders" style={({ hovered }) => [s.eye, hovered && { backgroundColor: LIGHT }]}>
+                                <MCI name="eye-outline" size={22} color={NAVY} />
+                              </Pressable>
+                            </View>
+                          );
+                        }
+                        const color = c.key === 'full' || c.key === 'delivered' || c.key === 'pkSent' ? '#166534' : (c.key === 'partial' || c.key === 'none') && r[c.key] > 0 ? '#B45309' : undefined;
+                        return <Text key={c.key} style={[...st, c.key === 'orders' && { fontWeight: '700' }, !!color && { color, fontWeight: '700' }]}>{r[c.key]}</Text>;
+                      })}
+                    </View>
+                  ))}
+                  <View style={[s.tr, { backgroundColor: LIGHT }]}>
+                    {CCOLS.map((c, n) => (
+                      <Text key={c.key} style={[s.td, s.tot, s.center, { flexBasis: c.w, flexGrow: c.w }]}>
+                        {n === 0 ? '' : n === 1 ? 'Total' : c.key === 'view' ? '-' : custTot(c.key)}
+                      </Text>
+                    ))}
+                  </View>
+                </View>
+              </ScrollView>
+            )}
+
+            {mode === 'date' && (
             <ScrollView horizontal contentContainerStyle={{ flexGrow: 1 }}>
               <View style={[s.table, { minWidth: W }]}>
                 <View style={[s.tr, { backgroundColor: '#FBF4F2' }]}>
@@ -273,6 +371,7 @@ export default function OrderDispatchReportScreen({ navigation }) {
                 </View>
               </View>
             </ScrollView>
+            )}
 
             <View style={s.foot}>
               <View style={s.note}>
@@ -309,6 +408,9 @@ const s = StyleSheet.create({
   filters: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', backgroundColor: '#fff', borderRadius: 12, borderWidth: 1, borderColor: LINE, padding: 12 },
   field: { flexGrow: 1, flexBasis: 200, paddingHorizontal: 8 },
   fLabel: { fontSize: 14, fontWeight: '700', color: '#111827', marginBottom: 4 },
+  modes: { flexDirection: 'row', marginTop: 14 },
+  modeBtn: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: NAVY, borderRadius: 999, paddingVertical: 8, paddingHorizontal: 16, marginRight: 10, backgroundColor: '#fff' },
+  modeText: { marginLeft: 6, fontWeight: '700', fontSize: 14 },
   stats: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -6, marginTop: 8 },
   statWrap: { flexGrow: 1, flexBasis: 230, padding: 6 },
   stat: { borderWidth: 1, borderColor: LINE, borderRadius: 12, padding: 18, backgroundColor: '#fff' },

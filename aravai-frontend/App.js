@@ -71,6 +71,8 @@ import CustomerListScreen from './src/screens/sales/CustomerListScreen';
 import CustomerDetailScreen from './src/screens/sales/CustomerDetailScreen';
 import SalesOrderListScreen from './src/screens/sales/SalesOrderListScreen';
 import SalesOrderDetailScreen from './src/screens/sales/SalesOrderDetailScreen';
+import OrderTrackingScreen from './src/screens/sales/OrderTrackingScreen';
+
 import ProductionRequestListScreen from './src/screens/sales/ProductionRequestListScreen';
 import ProductionRequestDetailScreen from './src/screens/sales/ProductionRequestDetailScreen';
 import InvoiceListScreen from './src/screens/sales/InvoiceListScreen';
@@ -208,6 +210,8 @@ function Root() {
               <Stack.Screen name="CustomerDetail" component={CustomerDetailScreen} options={{ title: 'Customer' }} />
               <Stack.Screen name="SalesOrderList" component={SalesOrderListScreen} options={{ title: 'Sales Orders' }} />
               <Stack.Screen name="SalesOrderDetail" component={SalesOrderDetailScreen} options={{ title: 'Sales Order' }} />
+              <Stack.Screen name="OrderTrackingList" component={OrderTrackingScreen} options={{ title: 'Order Tracking' }} />
+
               <Stack.Screen name="ProductionRequestList" component={ProductionRequestListScreen} options={{ title: 'Product Preparation' }} />
               <Stack.Screen name="ProductionRequestDetail" component={ProductionRequestDetailScreen} options={{ title: 'Production Request' }} />
               <Stack.Screen name="InvoiceList" component={InvoiceListScreen} options={{ title: 'Invoices' }} />
