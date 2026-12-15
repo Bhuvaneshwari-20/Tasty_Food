@@ -32,8 +32,13 @@ import { COLORS, FONT, SHADOW, money, fmt } from '../../theme';
 const TYPE_LABEL = { MANUFACTURED: 'Manufactured', JOB_WORK: 'Job Work', BOUGHT_OUT: 'Bought-out' };
 const TYPE_TONE = { MANUFACTURED: 'grey', JOB_WORK: 'info', BOUGHT_OUT: 'accent' };
 const NEW_TYPE_OPTIONS = [
-  { value: 'JOB_WORK', label: 'Job Work (our cover to vendor, filled packets back)' },
-  { value: 'BOUGHT_OUT', label: 'Bought-out (finished box bought from vendor)' },
+  { value: 'JOB_WORK', label: 'Job Work (Vermichilli)' },
+  { value: 'BOUGHT_OUT', label: 'Bought-out (Asafoetida)' },
+];
+// the products that can be created from Add Size & MRP > New product (the type is set automatically)
+const NEW_PRODUCTS = [
+  { value: 'vermichilli', label: 'vermichilli', type: 'JOB_WORK' },
+  { value: 'Asafoetida', label: 'Asafoetida', type: 'BOUGHT_OUT' },
 ];
 
 const nice = (d) => {
@@ -131,6 +136,9 @@ export default function ProductsRecipesView({ mode = 'product' }) {
   const [pModal, setPModal] = useState(false);
   const [pErr, setPErr] = useState({});
   const [pBusy, setPBusy] = useState(false);
+  const [newMode, setNewMode] = useState(false); // false = add a size to an existing product, true = create a new Job Work / Bought-out product
+  const [newName, setNewName] = useState('');
+  const [newType, setNewType] = useState('JOB_WORK');
   const [delPack, setDelPack] = useState(null); // { product, pack }
   const [delBusy, setDelBusy] = useState(false);
 
@@ -139,7 +147,13 @@ export default function ProductsRecipesView({ mode = 'product' }) {
     return n ? products.find((p) => p.product_name.trim().toLowerCase() === n) || null : null;
   }, [name, products]);
 
-  const resetProductForm = () => { setName(''); setSize(''); setUnitSel('g'); setMrp(''); setMrpFrom(todayStr()); setEditing(null); setPErr({}); };
+  // the chosen "New product" when it already exists in the list: the size is added to it instead of creating it again
+  const existingNew = useMemo(() => {
+    const n = newName.trim().toLowerCase();
+    return n ? products.find((p) => p.product_name.trim().toLowerCase() === n) || null : null;
+  }, [newName, products]);
+
+  const resetProductForm = () => { setName(''); setSize(''); setUnitSel('g'); setMrp(''); setMrpFrom(todayStr()); setEditing(null); setPErr({}); setNewMode(false); setNewName(''); setNewType('JOB_WORK'); };
 
   const startEdit = (product, pack) => {
     setEditing({ product, pack }); setName(product.product_name); const w = Number(pack.weight_grams); if (w >= 1000) { setSize(String(Number((w / 1000).toFixed(3)))); setUnitSel('kg'); } else { setSize(String(w)); setUnitSel('g'); }
@@ -151,11 +165,14 @@ export default function ProductsRecipesView({ mode = 'product' }) {
   const saveProduct = async () => {
     const e = {};
     const w = weightGrams();
-    if (!name.trim() || (!editing && !sameName)) e.name = 'Select the product (products are added in Ingredients)';
+    if (newMode && !editing) {
+      if (!newName) e.name = 'Select the product';
+    } else if (!name.trim() || (!editing && !sameName)) e.name = 'Select the product';
     if (!editing && (!size || !(w > 0))) e.size = 'Enter the size';
     if (!mrp || Number(mrp) <= 0) e.mrp = 'Enter the MRP';
     if (!/^\d{4}-\d{2}-\d{2}$/.test(mrpFrom)) e.from = 'Select the date';
-    if (!editing && sameName && (sameName.packs || []).some((p) => Number(p.weight_grams) === w)) e.size = 'This product already has this size. Tap it to change the MRP.';
+    const target = newMode ? existingNew : sameName;
+    if (!editing && target && (target.packs || []).some((p) => Number(p.weight_grams) === w)) e.size = 'This product already has this size. Tap it to change the MRP.';
     setPErr(e);
     if (Object.keys(e).length) return;
     setPBusy(true);
@@ -171,8 +188,17 @@ export default function ProductsRecipesView({ mode = 'product' }) {
             if (st !== 409 && st !== 403) throw x; // 409 = size already exists, 403 = no permission on sizes: the product call below reports it if the size is really missing
           }
         }
-        await api.post(`/products/${sameName.id}/packs`, { weight_grams: w, mrp, effective_from: mrpFrom });
-        toast(`${size}${unitSel} added to ${sameName.product_name}`);
+        if (newMode && existingNew) {
+          await api.post(`/products/${existingNew.id}/packs`, { weight_grams: w, mrp, effective_from: mrpFrom });
+          toast(`${size}${unitSel} added to ${existingNew.product_name}`);
+        } else if (newMode) {
+          const nt = (NEW_PRODUCTS.find((x) => x.value === newName) || {}).type || 'JOB_WORK';
+          await api.post('/products', { product_name: newName.trim(), product_type: nt, packs: [{ weight_grams: w, mrp, effective_from: mrpFrom }] });
+          toast(`${newName.trim()} added`);
+        } else {
+          await api.post(`/products/${sameName.id}/packs`, { weight_grams: w, mrp, effective_from: mrpFrom });
+          toast(`${size}${unitSel} added to ${sameName.product_name}`);
+        }
       }
       resetProductForm(); setPModal(false); await load();
     } catch (x) { toast(x.response ? errMsg(x) : x.message); }
@@ -334,8 +360,7 @@ export default function ProductsRecipesView({ mode = 'product' }) {
         <PageToolbar icon="tag-multiple-outline" title="Product & MRP"
           desc={`${products.length} products · ${sizeCount} sizes${canEditProduct ? ' · click a size to change its MRP' : ''}`}
           search={q} onSearch={setQ} placeholder="Search products"
-          addLabel="Add Size & MRP" onAdd={canCreateProduct ? openAddProduct : null}
-          actions={canCreateProduct ? <Btn kind="soft" icon="package-variant-closed" label="Job Work / Bought-out Product" onPress={openJw} /> : null} />
+          addLabel="Add Size & MRP" onAdd={canCreateProduct ? openAddProduct : null} />
         <DataTable columns={productColumns} data={shown} noun="product" loading={loading} error={loadErr} onRetry={load}
           emptyIcon="tag-multiple-outline" emptyTitle={q ? 'No match' : 'No products yet'}
           emptyMessage={q ? 'Try another name.' : 'Add a product in Ingredients first, then add its size and MRP here.'}
@@ -414,7 +439,7 @@ export default function ProductsRecipesView({ mode = 'product' }) {
       {/* ---------- Add / Edit product popup ---------- */}
       <ModalShell visible={pModal && mode === 'product'} onDismiss={closeProduct} busy={pBusy} icon={editing ? 'pencil' : 'tag-plus-outline'} maxWidth={480}
         title={editing ? 'Edit MRP' : 'Add Size & MRP'}
-        subtitle={editing ? `${editing.product.product_name} · ${editing.pack.packing_size_label}` : 'Select the product, then its size and MRP'}
+        subtitle={editing ? `${editing.product.product_name} · ${editing.pack.packing_size_label}` : newMode ? 'New Job Work / Bought-out product with its first size and MRP' : 'Select the product, then its size and MRP'}
         footer={(
           <View style={{ flexDirection: 'row', alignItems: 'center' }}>
             {!!editing && canDeleteProduct && <Pressable onPress={() => setDelPack(editing)} style={s.delLink}><MCI name="trash-can-outline" size={16} color={COLORS.danger} /><Text style={s.delText}>Delete</Text></Pressable>}
@@ -426,9 +451,22 @@ export default function ProductsRecipesView({ mode = 'product' }) {
         <View>
           {!!editing && <Text style={s.editNote}>Enter the new MRP and the date it starts. The old price stays in the history.</Text>}
           <Text style={s.secLabel}>PRODUCT</Text>
+          {!editing && (
+            <View style={{ flexDirection: 'row', marginBottom: 12 }}>
+              {[[false, 'Existing product'], [true, 'New product']].map(([v, l]) => (
+                <Pressable key={l} onPress={() => { setNewMode(v); setPErr({}); }} accessibilityRole="button"
+                  style={{ flex: 1, paddingVertical: 10, alignItems: 'center', borderWidth: 1, borderColor: newMode === v ? COLORS.primary : COLORS.border, backgroundColor: newMode === v ? COLORS.primary : '#fff',
+                    borderTopLeftRadius: v ? 0 : 10, borderBottomLeftRadius: v ? 0 : 10, borderTopRightRadius: v ? 10 : 0, borderBottomRightRadius: v ? 10 : 0 }}>
+                  <Text style={{ fontWeight: '700', fontSize: 13, color: newMode === v ? '#fff' : COLORS.textSoft }}>{l}</Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
           {editing
             ? <Input label="Product *" value={name} onChangeText={setName} editable={false} />
-            : <SelectField label="Product *" value={sameName ? sameName.id : null} options={productOptions}
+            : newMode ? (
+              <SelectField label="Product *" value={newName || null} options={NEW_PRODUCTS} onChange={setNewName} error={pErr.name} />
+            ) : <SelectField label="Product *" value={sameName ? sameName.id : null} options={productOptions}
                 onChange={(id) => { const p = products.find((x) => x.id === id); setName(p ? p.product_name : ''); setPErr((x) => ({ ...x, name: '' })); }} error={pErr.name} />}
 
           <Text style={[s.secLabel, { marginTop: 8 }]}>PACK SIZE</Text>
@@ -454,7 +492,7 @@ export default function ProductsRecipesView({ mode = 'product' }) {
           {!editing && !!(size && mrp) && (
             <View style={s.preview}>
               <MCI name="tag-outline" size={16} color={COLORS.primary} />
-              <Text style={s.previewText} numberOfLines={1}>{`${name || 'Product'} · ${size} ${unitSel} · ₹ ${mrp}`}</Text>
+              <Text style={s.previewText} numberOfLines={1}>{`${(newMode ? newName : name) || 'Product'} · ${size} ${unitSel} · ₹ ${mrp}`}</Text>
             </View>
           )}
           {!!editing && !!(editing.pack.mrp_history || []).length && (

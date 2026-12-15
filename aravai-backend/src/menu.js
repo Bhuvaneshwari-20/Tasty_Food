@@ -27,7 +27,20 @@ export const MENU = [
 
 // Home screen sections (order matters)
 export const GROUPS = [
-  { title: 'Masters', icon: 'database', color: '#C62828', modules: ['material', 'gram', 'mesh', 'vendor', 'product', 'machine'] },
+{
+  title: 'Masters',
+  icon: 'database-outline',
+  color: '#A8670A',
+  modules: [
+    'material',
+    'recipe',
+    'product',
+    'vendor',
+    'machine',
+    'lab_config',
+    'terms'
+  ]
+},
    { title: 'Production', icon: 'factory', color: '#D97706', modules: ['prebatch', 'batching', 'filtering', 'roasting', 'grinding', 'blending', 'lab_test', 'packing'] },
   { title: 'Stock & Reports', icon: 'chart-box', color: '#6D28D9', modules: ['stock', 'tracking', 'material_overview', 'finished_goods', 'reports'] },
   { title: 'Admin', icon: 'shield-account', color: '#BE185D', modules: ['users'] },
