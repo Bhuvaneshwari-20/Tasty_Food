@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
-import { Text, Button, ActivityIndicator } from 'react-native-paper';
+import { Text, Button, ActivityIndicator, Switch } from 'react-native-paper';
+import { useAuth } from '../AuthContext';
+import LabRequirements, { LABELS } from './LabRequirements';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import api, { errMsg } from '../api';
 import ModalShell from './ModalShell';
@@ -10,6 +12,8 @@ import { COLORS } from '../theme';
 
 const NEW_UNIT = ''; // a new material has NO unit. The unit is chosen when its first stock is received (Material Stock > Material Receipt)
 const EMPTY = { material_name: '', short_code: '', unit: NEW_UNIT, low: '', roast: '', filt: '', grind: '', blend: '' };
+const RAW_FLAGS = ['PURCHASE_MOISTURE', 'POST_BATCH_MOISTURE', 'PRE_SENSORY'];
+const NO_FLAGS = { PURCHASE_MOISTURE: false, POST_BATCH_MOISTURE: false, PRE_SENSORY: false };
 const Label = ({ children, style }) => <Text style={[{ fontSize: 11, fontWeight: '900', letterSpacing: 1.4, color: COLORS.grey, marginBottom: 8 }, style]}>{children}</Text>;
 
 // A process time typed in ONE field:  "01:30:00" = 1h 30m 0s,  "1:30" = 1h 30m,  "45" = 45 minutes.  -> { total (seconds), error }
@@ -48,11 +52,15 @@ export default function MaterialFormModal({ visible, id, onDismiss, onSaved }) {
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
   const set = (k) => (v) => setF((p) => ({ ...p, [k]: v }));
+    const { can } = useAuth();
+  const canLab = can('lab_config', 'edit');
+  const [req, setReq] = useState(NO_FLAGS);
+  const createdId = useRef(null);   // set once the material is created, so a retry never creates it twice
   const parsed = Object.fromEntries(TIMES.map((t) => [t.k, parseClock(f[t.k])]));
 
   useEffect(() => {
     if (!visible) return;
-    setF(EMPTY); setStock(null); setErrors({}); setErr(''); setSaving(false); setLoading(true);
+    setF(EMPTY); setStock(null); setErrors({}); setErr(''); setSaving(false); setLoading(true);setReq(NO_FLAGS); createdId.current = null;
     (async () => {
       try {
         if (isEdit) {
@@ -77,18 +85,25 @@ export default function MaterialFormModal({ visible, id, onDismiss, onSaved }) {
     return Object.keys(e).length === 0;
   };
 
-  const save = async () => {
+    const save = async () => {
     if (!validate()) return;
     setSaving(true); setErr('');
     try {
-      // specifications are no longer sent, so any specs already saved on a material stay as they are
       const body = { material_name: f.material_name.trim(), sku: f.short_code.trim().toUpperCase(), unit: f.unit, minimum_stock: f.low === '' ? 0 : f.low };
-      TIMES.forEach((t) => { body[t.col] = parsed[t.k].total || ''; });     // '' = cleared (not configured)
-      if (isEdit) await api.put(`/materials/${id}`, body);
-      else await api.post('/materials', body);
+      TIMES.forEach((t) => { body[t.col] = parsed[t.k].total || ''; });
+      if (isEdit) {
+        await api.put(`/materials/${id}`, body);   // edit-mode lab toggles save by themselves (LabRequirements)
+      } else {
+        if (!createdId.current) createdId.current = (await api.post('/materials', body)).data.data.id;
+        const on = Object.fromEntries(RAW_FLAGS.filter((k) => req[k]).map((k) => [k, true]));
+        if (canLab && Object.keys(on).length) await api.put(`/lab-tests/requirements/RAW_MATERIAL/${createdId.current}`, { requirements: on });
+      }
       setSaving(false);
       onSaved && onSaved(isEdit);
-    } catch (e) { setErr(errMsg(e)); setSaving(false); }
+    } catch (e) {
+      setErr(createdId.current ? `Material was saved, but the lab test settings were not: ${errMsg(e)}. Press Save again to retry.` : errMsg(e));
+      setSaving(false);
+    }
   };
 
   const unit = f.unit || stock?.unit || '';
@@ -126,7 +141,23 @@ export default function MaterialFormModal({ visible, id, onDismiss, onSaved }) {
               </View>
             ))}
           </View>
-
+                      {canLab && (isEdit ? (
+            <View style={{ marginTop: 14 }}><LabRequirements stage="RAW_MATERIAL" refId={id} /></View>
+          ) : (
+            <View>
+              <Label style={{ marginTop: 10 }}>LAB TEST REQUIREMENTS</Label>
+              {RAW_FLAGS.map((k) => (
+                <View key={k} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 6 }}>
+                  <View style={{ flex: 1, paddingRight: 10 }}>
+                    <Text style={{ fontSize: 14.5, fontWeight: '600', color: COLORS.text }}>{LABELS[k][0]}</Text>
+                    <Text style={{ fontSize: 12, color: COLORS.grey }}>{LABELS[k][1]}</Text>
+                  </View>
+                  <Switch value={req[k]} onValueChange={(on) => setReq((p) => ({ ...p, [k]: on }))} color={COLORS.primary} />
+                </View>
+              ))}
+              <Text style={{ fontSize: 12, color: COLORS.grey }}>All off = this material never blocks Purchase, Batching or Filtering (e.g. Salt).</Text>
+            </View>
+          ))}
           {!!err && (
             <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.dangerBg, borderRadius: 10, padding: 10, marginTop: 12 }}>
               <MCI name="alert-circle" size={16} color={COLORS.danger} />

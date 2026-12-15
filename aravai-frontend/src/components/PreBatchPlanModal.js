@@ -26,6 +26,7 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
   const [productId, setProductId] = useState(null);
   const [recipe, setRecipe] = useState(null);
   const [rows, setRows] = useState({});   // material_id -> { on, kg }
+  const [reqIds, setReqIds] = useState(null);
   const [notes, setNotes] = useState('');
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState({});
@@ -38,7 +39,7 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
   }, [visible]); // eslint-disable-line
 
   useEffect(() => {
-    setRecipe(null); setRows({}); setErrors({}); setLoading(false);
+    setRecipe(null); setRows({}); setReqIds(null); setErrors({}); setLoading(false);
     if (!visible || !productId) return undefined;
     let live = true;
     (async () => {
@@ -48,17 +49,25 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
         if (!live) return;
         if (!r) { setErr('This product has no active recipe. Create the recipe first.'); } else {
           setRecipe(r);
-         setRows(Object.fromEntries(r.ingredients.map((i) => [
-  i.material_id,
-  {
-    on: true,
-    kg: required && required[i.material_id] != null
-      ? String(r3(Number(required[i.material_id])))
-      : '',
-    sample: '',
-    unit: 'GRAM'
-  }
-])));
+
+          const rq = (await api.get('/prebatch/required-materials', {
+            params: { recipe_id: r.id }
+          })).data.data.material_ids;
+
+          if (!live) return;
+          setReqIds(rq);
+
+          setRows(Object.fromEntries(r.ingredients.map((i) => [
+            i.material_id,
+            {
+              on: rq.includes(i.material_id),
+              kg: required && required[i.material_id] != null
+                ? String(r3(Number(required[i.material_id])))
+                : '',
+              sample: '',
+              unit: 'GRAM'
+            }
+          ])));
         }
       } catch (e) { if (live) setErr(errMsg(e)); }
       if (live) setLoading(false);
@@ -84,11 +93,13 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
     if (Object.keys(e).length || !recipe) return;
     savingRef.current = true; setSaving(true); setErr('');
     try {
-      const r = await api.post('/prebatch', { product_id: productId, recipe_id: recipe.id, notes: notes.trim() || undefined,
-    items: chosen.map((i) => {
-        const x = rows[i.material_id];
-        return { material_id: i.material_id, sample_qty: Number(x.sample), sample_unit: x.unit };
-      }) });
+      const r = await api.post('/prebatch', {
+        product_id: productId, recipe_id: recipe.id, notes: notes.trim() || undefined,
+        items: chosen.map((i) => {
+          const x = rows[i.material_id];
+          return { material_id: i.material_id, sample_qty: Number(x.sample), sample_unit: x.unit };
+        })
+      });
       setSaving(false); savingRef.current = false;
       onSaved && onSaved(r.data.data);
     } catch (x) { setErr(errMsg(x)); setSaving(false); savingRef.current = false; }
@@ -105,17 +116,19 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
           <View>
             <InfoBox text="Enter only the sample quantity. The sample is taken from the oldest stock lot (first-in-first-out) and a pre sensory process is requested for that lot. After the check is approved, enter the batch quantity in Batching." />
             {recipe.ingredients.map((i) => {
-              const r = rows[i.material_id] || {};
-              const key = `m${i.material_id}`;
+             const r = rows[i.material_id] || {};
+const key = `m${i.material_id}`;
+const notReq = !!reqIds && !reqIds.includes(i.material_id);
               return (
                 <View key={i.material_id} style={[s.card, !r.on && { opacity: 0.55 }, !!errors[key] && { borderColor: COLORS.danger }]}>
                   <View style={s.head}>
-                    <Pressable onPress={() => setRow(i.material_id, { on: !r.on })} hitSlop={8} accessibilityRole="checkbox" accessibilityState={{ checked: !!r.on }}>
+                    <Pressable disabled={notReq} onPress={() => setRow(i.material_id, { on: !r.on })} hitSlop={8} accessibilityRole="checkbox" accessibilityState={{ checked: !!r.on }}>
                       <MCI name={r.on ? 'checkbox-marked' : 'checkbox-blank-outline'} size={26} color={r.on ? COLORS.primary : COLORS.grey} />
                     </Pressable>
                     <View style={{ flex: 1, marginLeft: 10 }}>
                       <Text style={s.name} numberOfLines={1}>{i.material_name}</Text>
-                      <Text style={s.sub}>{`${i.material_code} · Stock ${fmt(stockKg(i))} kg`}</Text>
+<Text style={s.sub}>{`${i.material_code} · Stock ${fmt(stockKg(i))} kg`}</Text>
+{notReq && <Text style={s.sub}>Pre sensory not required (Material Master setting)</Text>}
                     </View>
                   </View>
                   {!!r.on && (

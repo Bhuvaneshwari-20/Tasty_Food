@@ -4,6 +4,7 @@ const { audit } = require('../utils/audit');
 const v = require('../utils/validate');
 const { r2, r3, reqDate, reqTime, dateTimeStr, lockBatch, checkUsers } = require('../utils/productionHelpers');
 const batchService = require('./batchService');
+const labSample = require('./labSampleService');
 
 const STAGES_MAX = 5;
 
@@ -169,6 +170,7 @@ async function create(body, user, ip) {
     // ---------- old single-O/P way (batch without a ticked material list) ----------
     if (!perMaterial) {
       if (flagged.length) throw new AppError('Enter the O/P weight of each material');
+            await labSample.assertPostBatchForBatch(conn, batchId);
       if (outputOld > input) throw new AppError(`O/P weight cannot be more than I/P weight (${input} kg)`);
       const wastage = r3(input - outputOld);
       const loss = r2((wastage / input) * 100);
@@ -196,6 +198,7 @@ async function create(body, user, ip) {
       const m = byId.get(id);
       if (!m) throw new AppError('A selected material is not marked for filtering in this batch');
       if (doneSet.has(id)) throw new AppError(`${m.material_name} is already filtered. Saved entries cannot be changed`);
+      await labSample.assertPostBatchApproved(conn, batchId, id, m.material_name);
       const raw = x.output_weight;
       if (raw === undefined || raw === null || raw === '') throw new AppError(`Enter O/P weight for ${m.material_name}`);
       const out = v.positive(raw, `O/P weight of ${m.material_name}`, { max: 1000000 });

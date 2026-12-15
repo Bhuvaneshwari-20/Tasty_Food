@@ -23,8 +23,17 @@ import LabTestModal from '../../components/LabTestModal';
 const STAGES = [{ value: 'PURCHASE', label: 'Purchase' }, { value: 'POST_BATCH', label: 'After batching' }, { value: 'POST_BLEND', label: 'After blending' }];
 const RESULTS = ['PASS', 'FAIL', 'HOLD'];
 const CHIP = { PASS: [COLORS.ok, COLORS.okBg], FAIL: [COLORS.danger, COLORS.dangerBg], HOLD: [COLORS.warn, COLORS.warnBg] };
-const NAMES = { COOKING: 'Cooking', MOISTURE: 'Moisture', SIEVE: 'Sieve', COLOUR: 'ASTA colour', HEAT: 'Heat', CURCUMIN: 'Curcumin', PIPERINE: 'Piperine' };
-const ONLY = { HEAT: /chilli|chili|milagai/i, CURCUMIN: /turmeric|manjal/i, PIPERINE: /pepper|milagu/i };
+const NAMES = {
+  COOKING: 'Cooking',
+  MOISTURE: 'Moisture',
+  SIEVE: 'Sieve',
+  BULK_DENSITY: 'Bulk Density',
+  COLOUR: 'ASTA colour',
+  HEAT: 'Heat',
+  CURCUMIN: 'Curcumin',
+  PIPERINE: 'Piperine'
+};
+
 const FIELDS = {
     COOKING: [['sample_g', 'Powder cooked (g)']],
   SIEVE: [['sample_g', 'Powder taken for sieve (g)']],
@@ -130,9 +139,17 @@ function TestModal({ sample, onClose, onChanged, onFinal }) {
   const { can } = useAuth();
   const { isWide } = useLayout();
   const product = sample.product_name || '';
-  const types = sample.stage !== 'POST_BLEND' ? ['MOISTURE']
-    : Object.keys(NAMES).filter((k) => !ONLY[k] || ONLY[k].test(product));
-  const [type, setType] = useState('MOISTURE');
+  const types = sample.stage !== 'POST_BLEND'
+  ? ['MOISTURE']
+  : (sample.required_tests || []).filter((k) => NAMES[k]);
+
+const [type, setType] = useState(types[0] || 'MOISTURE');
+
+useEffect(() => {
+  if (types.length && !types.includes(type)) {
+    setType(types[0]);
+  }
+}, [sample.id, types.join(','), type]);
   const [tests, setTests] = useState([]);
   const [f, setF] = useState({});
   const [rows, setRows] = useState([]);
@@ -142,7 +159,8 @@ function TestModal({ sample, onClose, onChanged, onFinal }) {
   const afterRef = useRef(null);
   const test = tests.find((t) => t.test_type === type);
   const locked = !!test && (!!test.approved_at || test.result === 'FAIL');
-  const meshTest = type === 'SIEVE';
+  const meshTest = ['SIEVE', 'BULK_DENSITY'].includes(type);
+const sieveTest = type === 'SIEVE';
   const isMoist = type === 'MOISTURE';
   const isCooking = type === 'COOKING';   // cooking has only Save: a PASS is saved and approved in one step (server side)
 

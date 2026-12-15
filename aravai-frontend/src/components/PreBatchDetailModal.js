@@ -43,6 +43,7 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
   };
   const approveAll = () => run(async () => { for (const a of awaiting) await api.post(`/prebatch/tests/${a.lab.test_id}/approve`, {}); }, 'Approved - this plan can now be used in Batching');
   const retest = (a) => run(() => api.post(`/lab-tests/${a.lab.test_id}/retest`, {}), 'Retest created (previous attempt kept in history)');
+    const confirmSample = (a) => run(() => api.post(`/prebatch/allocations/${a.id}/sample`, {}), 'Sample taken - deducted from the lot');
   const ask = (f) => { setForm(f); setReason(''); setErr(''); };
   const submit = () => {
     const r = reason.trim();
@@ -106,11 +107,18 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
                         {po && <Text style={s.line}>{`Approved at purchase (${lab.test_no || 'PO lab test'})`}</Text>}
                         {!po && !!lab.test_id && (
                           <>
-                            <Text style={s.line}>{`${lab.test_no}${Number(lab.attempt_no) > 1 ? ` · attempt ${lab.attempt_no}` : ''}${lab.moisture_pct != null ? ` · Moisture ${Number(lab.moisture_pct).toFixed(2)} %` : ''}`}</Text>
+                           <Text style={s.line}>{`${lab.test_no}${Number(lab.attempt_no) > 1 ? ` · attempt ${lab.attempt_no}` : ''}`}</Text>
                             {!!lab.approved_at && <Text style={s.line}>{`${lab.rejected ? 'Rejected' : 'Approved'} · ${lab.approved_by || '-'}`}</Text>}
                             {!!lab.remarks && <Text style={s.bad}>{lab.remarks}</Text>}
                           </>
                         )}
+                                                {!po && !!lab.test_id && a.sample_status === 'PENDING' && open && (can('prebatch', 'create') || can('lab_test', 'create')) && (
+                          <View style={{ marginTop: 6 }}>
+                            <Text style={s.line}>{`Sample to take: ${it.sample_qty ?? '-'} ${String(it.sample_unit || '').toLowerCase()}${Number(lab.attempt_no) > 1 ? ' (new sample for this retest)' : ''}`}</Text>
+                            <Button compact mode="contained" icon="test-tube" buttonColor={COLORS.primary} loading={busy} disabled={busy} onPress={() => confirmSample(a)} style={{ alignSelf: 'flex-start', marginTop: 4 }}>Confirm sample taken</Button>
+                          </View>
+                        )}
+                        {!po && a.sample_status === 'COLLECTED' && <Text style={s.line}>Sample taken</Text>}
                         {open && (
                           <View style={s.actions}>
                             {!po && !!lab.test_id && <Button compact mode="outlined" icon="flask-outline" onPress={() => setTestId(lab.test_id)} style={s.btn}>Open test</Button>}
@@ -144,7 +152,7 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
       </View>
     </ModalShell>
     <LabTestModal id={testId} onDismiss={() => setTestId(null)} onChanged={changed} />
-    <LotPickerModal item={pick} onDismiss={() => setPick(null)} onSaved={() => { setPick(null); changed(); toast('Stock lot changed - lab test requested for new lots'); }} />
+    <LotPickerModal item={pick} onDismiss={() => setPick(null)} onSaved={() => { setPick(null); changed(); toast('Stock lot changed - pre sensory check requested for new lots'); }} />
     </View>
   );
 }

@@ -105,48 +105,26 @@ async function getConfig(idRaw, db = pool) {
   return { ...c, parameters: params };
 }
 
-
 async function listConfigs(q) {
   const args = [];
   const where = [];
-
   if (q.stage) {
     where.push('c.stage = ?');
     args.push(P.enumOf(q.stage, STAGES, 'Stage'));
   }
-
-  const w = where.length
-    ? `WHERE ${where.join(' AND ')}`
-    : '';
-
+  const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const [rows] = await pool.query(
     `SELECT c.*,
-            CASE c.stage
-              WHEN 'RAW_MATERIAL' THEN m.material_name
-              ELSE p.product_name
-            END AS ref_name,
+            CASE c.stage WHEN 'RAW_MATERIAL' THEN m.material_name ELSE p.product_name END AS ref_name,
             m.material_code,
-            (
-              SELECT COUNT(*)
-              FROM lab_test_parameters x
-              WHERE x.config_id = c.id
-                AND x.is_active = 1
-            ) AS parameter_count
+            (SELECT COUNT(*) FROM lab_test_parameters x WHERE x.config_id = c.id AND x.is_active = 1) AS parameter_count
        FROM lab_test_configs c
-       LEFT JOIN materials m
-         ON c.stage = 'RAW_MATERIAL'
-        AND m.id = c.ref_id
-       LEFT JOIN product_master p
-         ON c.stage = 'FINISHED_PRODUCT'
-        AND p.id = c.ref_id
+       LEFT JOIN materials m ON c.stage = 'RAW_MATERIAL' AND m.id = c.ref_id
+       LEFT JOIN product_master p ON c.stage = 'FINISHED_PRODUCT' AND p.id = c.ref_id
        ${w}
-       ORDER BY c.stage, ref_name`,
-    args
-  );
-
+      ORDER BY c.stage, ref_name`, args);
   return { items: rows };
 }
-
 
 async function createConfig(body, userId, ip) {
   const stage = P.enumOf(body.stage, STAGES, 'Stage');
@@ -180,6 +158,73 @@ async function updateConfig(idRaw, body, userId, ip) {
     if (Array.isArray(body.parameters)) await writeParams(conn, id, d.list);
     await audit({ userId, action: 'UPDATE', table: 'lab_test_configs', recordId: id, newValues: { is_required: d.is_required, is_active: d.is_active, parameters: d.list.length }, ip }, conn);
     return getConfig(id, conn);
+  });
+}
+
+/* =============================== Test requirements (admin toggles) =============================== */
+// RAW_MATERIAL     PURCHASE_MOISTURE  -> lab_test_configs.is_required (existing config stays the single source)
+//                  POST_BATCH_MOISTURE, PRE_SENSORY -> lab_test_requirements
+// FINISHED_PRODUCT all flags -> lab_test_requirements
+// No row = NOT required, so a material such as Salt is never blocked unless an admin switches a test on.
+const REQ_TYPES = {
+  RAW_MATERIAL: ['PURCHASE_MOISTURE', 'POST_BATCH_MOISTURE', 'PRE_SENSORY'],
+  FINISHED_PRODUCT: ['MOISTURE', 'POST_SENSORY', 'SIEVE', 'BULK_DENSITY', 'COLOUR', 'HEAT', 'CURCUMIN', 'PIPERINE'],
+};
+const flag = (x, label) => {
+  if ([true, 1, '1', 'true'].includes(x)) return 1;
+  if ([false, 0, '0', 'false'].includes(x)) return 0;
+  throw new AppError(`${label} must be true or false`);
+};
+
+async function requirementsOf(db, stage, refId) {
+  const types = REQ_TYPES[stage];
+  if (!types) throw new AppError('Unknown stage');
+  const out = Object.fromEntries(types.map((t) => [t, false]));
+  if (!refId) return out;
+  const [rows] = await db.query('SELECT test_type, is_required FROM lab_test_requirements WHERE stage = ? AND ref_id = ?', [stage, refId]);
+  rows.forEach((r) => { if (r.test_type in out) out[r.test_type] = Number(r.is_required) === 1; });
+  if (stage === 'RAW_MATERIAL') out.PURCHASE_MOISTURE = await requiresRawTest(db, refId);   // config table wins over any seeded row
+  return out;
+}
+
+async function getRequirements(stageRaw, refIdRaw, db = pool) {
+  const stage = P.enumOf(stageRaw, STAGES, 'Stage');
+  const refId = v.toId(refIdRaw, stage === 'RAW_MATERIAL' ? 'material' : 'product');
+  const name = await refName(db, stage, refId);
+  return { stage, ref_id: refId, name, requirements: await requirementsOf(db, stage, refId) };
+}
+
+async function setRequirements(stageRaw, refIdRaw, body, userId, ip) {
+  const stage = P.enumOf(stageRaw, STAGES, 'Stage');
+  const refId = v.toId(refIdRaw, stage === 'RAW_MATERIAL' ? 'material' : 'product');
+  const input = body && body.requirements;
+  if (!input || typeof input !== 'object' || Array.isArray(input) || !Object.keys(input).length) throw new AppError('Send the requirements to change');
+  const changes = Object.entries(input).map(([k, val]) => {
+    const type = String(k).toUpperCase();
+    if (!REQ_TYPES[stage].includes(type)) throw new AppError(`${k} is not a ${stage === 'RAW_MATERIAL' ? 'material' : 'product'} test requirement`);
+    return [type, flag(val, type)];
+  });
+  return withTransaction(async (conn) => {
+    await refName(conn, stage, refId);                                  // 404 when the material / product does not exist
+    const before = await requirementsOf(conn, stage, refId);
+    for (const [type, on] of changes) {
+      if (stage === 'RAW_MATERIAL' && type === 'PURCHASE_MOISTURE') {
+        if (on) {
+          await conn.query(
+            `INSERT INTO lab_test_configs (stage, ref_id, is_required, is_active, created_by) VALUES ('RAW_MATERIAL', ?, 1, 1, ?)
+             ON DUPLICATE KEY UPDATE is_required = 1, is_active = 1`, [refId, userId]);
+        } else {
+          await conn.query("UPDATE lab_test_configs SET is_required = 0 WHERE stage = 'RAW_MATERIAL' AND ref_id = ?", [refId]);
+        }
+      } else {
+        await conn.query(
+          `INSERT INTO lab_test_requirements (stage, ref_id, test_type, is_required, updated_by) VALUES (?,?,?,?,?)
+           ON DUPLICATE KEY UPDATE is_required = VALUES(is_required), updated_by = VALUES(updated_by)`, [stage, refId, type, on, userId]);
+      }
+    }
+    const after = await requirementsOf(conn, stage, refId);
+    await audit({ userId, action: 'UPDATE', table: 'lab_test_requirements', recordId: refId, oldValues: { stage, ...before }, newValues: { stage, ...after }, ip }, conn);
+    return getRequirements(stage, refId, conn);
   });
 }
 
@@ -238,12 +283,10 @@ async function list(q) {
   const { page, limit, offset } = v.paging(q);
   const where = [];
   const args = [];
-if (q.stage) {
-  where.push('t.stage = ?');
- args.push(
-  P.enumOf(q.stage, [...STAGES, 'PRE_BATCH', 'POST_BATCH', 'SAMPLE'], 'Stage')
-);
-}
+  if (q.stage) {
+    where.push('t.stage = ?');
+    args.push(P.enumOf(q.stage, [...STAGES, 'PRE_BATCH', 'POST_BATCH', 'SAMPLE'], 'Stage'));
+  }
   if (q.result) { where.push('t.result = ?'); args.push(P.enumOf(q.result, RESULTS, 'Result')); }
   if (q.batch_id) { where.push('t.batch_id = ?'); args.push(v.toId(q.batch_id, 'batch')); }
   if (q.po_id) { where.push('t.po_id = ?'); args.push(v.toId(q.po_id, 'PO')); }
@@ -301,6 +344,37 @@ async function createForBlending(conn, { batch_id, blending_id, user_id }) {
   return { id, test_no: no, existing: false };
 }
 
+// A batch that reaches Packing WITHOUT Blending (e.g. Filtering-only materials) still needs the finished-product test and QC.
+// Same key (FP-<batch>) as a blended batch: a second call returns the existing test, so no duplicate test is possible.
+async function createForFilterOnly(conn, { batch_id, user_id }) {
+  const key = `FP-${batch_id}`;
+  const [ex] = await conn.query('SELECT id FROM lab_tests WHERE active_key = ? FOR UPDATE', [key]);
+  if (ex.length) return { id: ex[0].id, existing: true };
+  const [[b]] = await conn.query('SELECT id, batch_no, product_id, recipe_id, current_output_kg FROM batch_master WHERE id = ? FOR UPDATE', [batch_id]);
+  if (!b) throw new AppError('Batch not found', 404);
+  const [[bl]] = await conn.query("SELECT COUNT(*) AS n FROM blending_details WHERE batch_id = ? AND status = 'COMPLETED'", [batch_id]);
+  if (Number(bl.n) > 0) return { skipped: true, reason: 'blended' };           // createForBlending owns this batch
+  const out = Number(b.current_output_kg);
+  if (!(out > 0)) throw new AppError(`Batch ${b.batch_no} has no quantity to test`, 409);
+  const [[rc]] = b.recipe_id ? await conn.query('SELECT recipe_no, version_no FROM recipe_master WHERE id = ?', [b.recipe_id]) : [[null]];
+  const recipeName = rc ? `${rc.recipe_no}${rc.version_no ? ` v${rc.version_no}` : ''}` : null;
+  const conf = await loadConfig(conn, 'FINISHED_PRODUCT', b.product_id);
+  const no = await nextNumber(conn, 'LABTEST');
+  let id;
+  try {
+    const [r] = await conn.query(
+      `INSERT INTO lab_tests (test_no, stage, attempt_no, is_current, product_id, batch_id, recipe_name, output_weight, tested_qty,
+         sample_weight_g, temperature_c, result, active_key, created_by)
+       VALUES (?, 'FINISHED_PRODUCT', 1, 1, ?,?,?,?,?,?,?, 'PENDING', ?, ?)`,
+      [no, b.product_id, b.id, recipeName, out, out, conf ? conf.cfg.sample_weight_g : null, conf ? conf.cfg.temperature_c : null, key, user_id]);
+    id = r.insertId;
+  } catch (e) { dupMsg(e, 'A lab test already exists for this batch'); }
+  await conn.query('UPDATE lab_tests SET root_test_id = ? WHERE id = ?', [id, id]);
+  if (conf) await copyParams(conn, id, conf.params.map((p) => ({ parameter_id: p.id, ...p })));
+  await conn.query("UPDATE batch_master SET fp_qc_status = 'PENDING', fp_qc_approved_kg = NULL WHERE id = ?", [b.id]);
+  return { id, test_no: no, existing: false };
+}
+
 async function createRawMaterial(body, userId, ip) {
   const poDetailId = v.toId(body.po_detail_id, 'PO item');
   const qty = v.num(body.tested_qty, 'Quantity to test', { max: 99999999 });
@@ -338,7 +412,8 @@ async function createRawMaterial(body, userId, ip) {
   });
 }
 
-// PO approved -> a lab test is raised for every raw material line (full ordered quantity). No Material Master setting is needed.
+// PO approved -> a lab test is raised for every raw material line whose material is configured as required (full ordered quantity).
+// Only materials configured as required (lab_test_configs.is_required = 1) get a test.
 // The GRN of that line is allowed only for the PASSED quantity (grnService). A problem here never blocks the PO approval.
 async function createForPo(conn, poId, userId, ip) {
   const [[po]] = await conn.query('SELECT p.id, i.indent_type FROM purchase_order_master p LEFT JOIN indent_master i ON i.id = p.indent_id WHERE p.id = ?', [poId]);
@@ -347,7 +422,8 @@ async function createForPo(conn, poId, userId, ip) {
   const made = [];
   const free = await require('../utils/directFg').labFree(conn, lines.map((l) => l.material_id));
   for (const pd of lines) {
-    if (free.has(pd.material_id)) continue;   // Semiya / Asafoetida / covers: no lab test
+    if (free.has(pd.material_id)) continue;                           // Semiya / Asafoetida / covers: no lab test
+    if (!(await requiresRawTest(conn, pd.material_id))) continue;     // purchase moisture is config-only: no config / not required = no test
     const qty = Number(pd.ordered_qty);
     if (!(qty > 0)) continue;
     try {
@@ -375,22 +451,25 @@ async function saveResults(idRaw, body, userId, ip) {
       `SELECT *, DATE_FORMAT(started_at, '%Y-%m-%d %H:%i:%s') AS started_s, DATE_FORMAT(ended_at, '%Y-%m-%d %H:%i:%s') AS ended_s
          FROM lab_tests WHERE id = ? FOR UPDATE`, [id]);
     if (!t) throw new AppError('Lab test not found', 404);
-        if (t.stage === 'SAMPLE') throw new AppError('Enter this result in the sample test form', 409);
+    if (t.stage === 'SAMPLE') throw new AppError('Enter this result in the sample test form', 409);
     if (!t.is_current) throw new AppError('This attempt was replaced by a retest. Open the latest attempt');
     // a pre-batch test that passed but is still waiting for lab approval can still be corrected
     const correctable = t.stage === 'PRE_BATCH' && t.result === 'PASS' && !t.approved_at;
     if (!['PENDING', 'HOLD'].includes(t.result) && !correctable) throw new AppError(`Result is already ${t.result.replace(/_/g, ' ')}. Use Retest to test again`);
 
     const has = (k) => body[k] !== undefined;
+    const isPre = t.stage === 'PRE_BATCH';   // cooking / sensory check: legacy moisture columns are kept as saved, never edited
     const sample = has('sample_weight_g') ? optNum(body.sample_weight_g, 'Sample weight', { max: 100000 }) : toNum(t.sample_weight_g);
-    const tare = has('tare_weight_g') ? optNum(body.tare_weight_g, 'Tare weight', { max: 100000 }) : toNum(t.tare_weight_g);
+    const tare = !isPre && has('tare_weight_g') ? optNum(body.tare_weight_g, 'Tare weight', { max: 100000 }) : toNum(t.tare_weight_g);
     // total is always worked out here (tare + sample), never trusted from the screen
     const total = tare != null && sample != null ? Math.round((tare + sample) * 1000) / 1000 : null;
-    const finalW = has('final_weight_g') ? optNum(body.final_weight_g, 'Final weight', { max: 100000 }) : toNum(t.final_weight_g);
+    const finalW = !isPre && has('final_weight_g') ? optNum(body.final_weight_g, 'Final weight', { max: 100000 }) : toNum(t.final_weight_g);
     if (finalW != null && total != null && finalW > total) throw new AppError('Final weight cannot be more than the total weight');
     if (finalW != null && tare != null && finalW < tare) throw new AppError('Weight after oven cannot be less than the empty dish weight');
-    // moisture % = (total - final) / sample x 100, worked out here from the three weights
-    const moisture = t.stage === 'PRE_BATCH' && finalW != null && total != null && sample > 0 ? Math.round(((total - finalW) / sample) * 10000) / 100 : null;
+    // moisture % = (total - final) / sample x 100, worked out here from the three weights. A Pre-Sensory test calculates nothing (old rows keep their saved value).
+    const moisture = isPre
+      ? toNum(t.moisture_pct)
+      : (total != null && finalW != null && sample > 0 ? Math.round(((total - finalW) / sample) * 10000) / 100 : null);
     const temp = has('temperature_c') ? optNum(body.temperature_c, 'Temperature', { max: 5000 }) : toNum(t.temperature_c);
     const started = has('started_at') ? dt(body.started_at, 'Test start time') : t.started_s;
     const ended = has('ended_at') ? dt(body.ended_at, 'Test end time') : t.ended_s;
@@ -442,14 +521,19 @@ async function saveResults(idRaw, body, userId, ip) {
       }
     }
 
-    if (['PASS', 'FAIL'].includes(result) && (!started || !ended)) throw new AppError('Enter the test start time and end time');
+    if (!isPre && ['PASS', 'FAIL'].includes(result) && (!started || !ended)) throw new AppError('Enter the test start time and end time');
     if (result === 'PASS') {
       if (!(sample > 0)) throw new AppError('Enter the sample weight before marking PASS');
-      if (t.stage === 'PRE_BATCH' && !(tare > 0)) throw new AppError('Enter the tare weight before marking PASS');
-      if (t.stage === 'PRE_BATCH' && moisture == null) throw new AppError('Enter the final weight (after drying) before marking PASS');
-      if (rows.some((r) => r.actual_value == null)) throw new AppError('Enter the actual value of every parameter before marking PASS');
-      const bad = rows.find((r) => Number(r.is_ok) === 0);
-      if (bad) throw new AppError(`${bad.name} is outside its limit. It cannot be marked PASS`);
+      if (!isPre) {
+        if (rows.some((r) => r.actual_value == null)) throw new AppError('Enter the actual value of every parameter before marking PASS');
+        const bad = rows.find((r) => Number(r.is_ok) === 0);
+        if (bad) throw new AppError(`${bad.name} is outside its limit. It cannot be marked PASS`);
+      }
+      if (isPre) {
+        // one sample per ATTEMPT: a retest must take its own sample from the lot
+        const [[smp]] = await conn.query('SELECT id FROM prebatch_samples WHERE lab_test_id = ? LIMIT 1', [t.id]);
+        if (!smp) throw new AppError('Take the sample for THIS attempt from the stock lot first (Pre Sensory plan > Confirm sample taken), then record the result', 409);
+      }
       if (special.missing.length) throw new AppError(`Enter all the ${special.missing.join(' and ')} readings before marking PASS`);
     }
     // a finished raw-material test no longer blocks a new request for the same PO item
@@ -466,27 +550,28 @@ async function saveResults(idRaw, body, userId, ip) {
     return get(id, conn);
   });
 }
-// Pre-batching test of ONE stock lot. One current test per lot (active_key PB-<lot>); an existing one is returned.
+
+// Pre-batching (Pre Sensory) test of ONE stock lot. One current test per lot (active_key PB-<lot>); an existing one is returned.
+// It is a cooking / sensory check: no moisture sheet and no parameters are created.
 async function createForLot(conn, { lot_id, plan_id, qty, user_id }) {
   const key = `PB-${lot_id}`;
   const [ex] = await conn.query('SELECT id FROM lab_tests WHERE active_key = ? FOR UPDATE', [key]);
   if (ex.length) return { id: ex[0].id, existing: true };
   const [[lot]] = await conn.query('SELECT id, material_id FROM stock_lots WHERE id = ?', [lot_id]);
   if (!lot) throw new AppError('Stock lot not found', 404);
-  const conf = await loadConfig(conn, 'RAW_MATERIAL', lot.material_id); // spec of the material (is_required = No is fine: it only holds the spec)
   const no = await nextNumber(conn, 'LABTEST');
   let id;
   try {
     const [r] = await conn.query(
-      `INSERT INTO lab_tests (test_no, stage, attempt_no, is_current, material_id, lot_id, plan_id, tested_qty, sample_weight_g, temperature_c, result, active_key, created_by)
-       VALUES (?, 'PRE_BATCH', 1, 1, ?,?,?,?,?,?, 'PENDING', ?, ?)`,
-      [no, lot.material_id, lot_id, plan_id || null, qty, conf ? conf.cfg.sample_weight_g : null, conf ? conf.cfg.temperature_c : null, key, user_id]);
+      `INSERT INTO lab_tests (test_no, stage, attempt_no, is_current, material_id, lot_id, plan_id, tested_qty, result, active_key, created_by)
+       VALUES (?, 'PRE_BATCH', 1, 1, ?,?,?,?, 'PENDING', ?, ?)`,
+      [no, lot.material_id, lot_id, plan_id || null, qty, key, user_id]);
     id = r.insertId;
   } catch (e) { dupMsg(e, 'A lab test for this lot is already open'); }
   await conn.query('UPDATE lab_tests SET root_test_id = ? WHERE id = ?', [id, id]);
-  if (conf) await copyParams(conn, id, conf.params.map((p) => ({ parameter_id: p.id, ...p })));
   return { id, test_no: no, existing: false };
 }
+
 // Post-batching test of ONE batching row (material of a batch). One current test per batching row (active_key BT-<id>).
 async function createForBatchDetail(conn, { batch_id, detail, sample_g, user_id }) {
   const key = `BT-${detail.id}`;
@@ -508,6 +593,7 @@ async function createForBatchDetail(conn, { batch_id, detail, sample_g, user_id 
   if (conf) await copyParams(conn, id, conf.params.map((p) => ({ parameter_id: p.id, ...p })));
   return { id, test_no: no, existing: false };
 }
+
 /* =============================== Retest (new attempt) =============================== */
 async function retest(idRaw, body, userId, ip) {
   const id = v.toId(idRaw, 'lab test');
@@ -521,43 +607,42 @@ async function retest(idRaw, body, userId, ip) {
     const [old] = await conn.query('SELECT * FROM lab_test_results WHERE test_id = ? ORDER BY id', [id]);
     const root = t.root_test_id || t.id;
     const key = t.stage === 'SAMPLE'
-  ? `SMP-${t.sample_id}-${t.test_type}`
-  : t.stage === 'FINISHED_PRODUCT'
-    ? `FP-${t.batch_id}`
-    : t.stage === 'POST_BATCH'
-      ? `BT-${t.batching_detail_id}`
-      : t.stage === 'PRE_BATCH'
-        ? `PB-${t.lot_id}`
-        : `RM-${t.po_detail_id}`;
+      ? `SMP-${t.sample_id}-${t.test_type}`
+      : t.stage === 'FINISHED_PRODUCT'
+        ? `FP-${t.batch_id}`
+        : t.stage === 'POST_BATCH'
+          ? `BT-${t.batching_detail_id}`
+          : t.stage === 'PRE_BATCH'
+            ? `PB-${t.lot_id}`
+            : `RM-${t.po_detail_id}`;
     await conn.query('UPDATE lab_tests SET is_current = 0, active_key = NULL WHERE id = ?', [id]); // old attempt stays as it is
     const no = await nextNumber(conn, 'LABTEST');
     let nid;
     try {
-  const [r] = await conn.query(
-  `INSERT INTO lab_tests (
-    test_no, stage, root_test_id, attempt_no, is_current,
-    material_id, po_id, po_detail_id, lot_id, plan_id,
-    batching_detail_id, product_id, batch_id, blending_id,
-    sample_id, test_type,
-    recipe_name, output_weight, tested_qty, sample_weight_g,
-    temperature_c, result, active_key, created_by
-  )
-  VALUES (?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'PENDING', ?, ?)`,
-  [
-    no, t.stage, root, t.attempt_no + 1,
-    t.material_id, t.po_id, t.po_detail_id, t.lot_id,
-    t.plan_id, t.batching_detail_id, t.product_id,
-    t.batch_id, t.blending_id,
-    t.sample_id, t.test_type,
-    t.recipe_name, t.output_weight, t.tested_qty,
-    t.sample_weight_g, t.temperature_c, key, userId
-  ]
-);
-nid = r.insertId;
+      const [r] = await conn.query(
+        `INSERT INTO lab_tests (
+           test_no, stage, root_test_id, attempt_no, is_current,
+           material_id, po_id, po_detail_id, lot_id, plan_id,
+           batching_detail_id, product_id, batch_id, blending_id,
+           sample_id, test_type,
+           recipe_name, output_weight, tested_qty, sample_weight_g,
+           temperature_c, result, active_key, created_by
+         )
+         VALUES (?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'PENDING', ?, ?)`,
+        [
+          no, t.stage, root, t.attempt_no + 1,
+          t.material_id, t.po_id, t.po_detail_id, t.lot_id,
+          t.plan_id, t.batching_detail_id, t.product_id,
+          t.batch_id, t.blending_id,
+          t.sample_id, t.test_type,
+          t.recipe_name, t.output_weight, t.tested_qty,
+          t.sample_weight_g, t.temperature_c, key, userId,
+        ]);
+      nid = r.insertId;
     } catch (e) { dupMsg(e, 'Another lab test for this item is already open. Finish it first'); }
     if (t.stage !== 'SAMPLE') {
-  await copyParams(conn, nid, old);
-}
+      await copyParams(conn, nid, old);
+    }
     if (t.stage === 'FINISHED_PRODUCT') {
       await conn.query("UPDATE batch_master SET fp_qc_status = 'PENDING', fp_qc_approved_kg = NULL WHERE id = ? AND fp_qc_status IN ('REJECTED','HOLD','PENDING')", [t.batch_id]);
     }
@@ -603,7 +688,7 @@ async function qcApprove(idRaw, body, userId, ip) {
 async function qcReject(idRaw, body, userId, ip) {
   const remarks = v.reqStr(body.remarks, 'Reason', 255);
   return withTransaction(async (conn) => {
-    const { id, t, b } = await qcLock(conn, idRaw);
+    const { id, b } = await qcLock(conn, idRaw);
     await conn.query('UPDATE lab_tests SET approved_by = ?, approved_at = NOW(), qc_approved_qty = 0, qc_remarks = ? WHERE id = ?', [userId, remarks, id]);
     await conn.query("UPDATE batch_master SET fp_qc_status = 'REJECTED', fp_qc_approved_kg = 0, fp_qc_by = ?, fp_qc_at = NOW(), fp_qc_remarks = ? WHERE id = ?", [userId, remarks, b.id]);
     await audit({ userId, action: 'UPDATE', table: 'lab_tests', recordId: id, newValues: { qc: 'REJECTED', remarks, batch_no: b.batch_no }, ip }, conn);
@@ -611,5 +696,6 @@ async function qcReject(idRaw, body, userId, ip) {
   });
 }
 
-module.exports = { lookups, listConfigs, getConfig, createConfig, updateConfig, list, get, createRawMaterial, createForBlending,
-  saveResults,createForLot, retest, qcApprove, qcReject, requiresRawTest,createForBatchDetail, createForPo};
+module.exports = { lookups, listConfigs, getConfig, createConfig, updateConfig, list, get, createRawMaterial, createForBlending, createForFilterOnly,
+  saveResults, createForLot, retest, qcApprove, qcReject, requiresRawTest, createForBatchDetail, createForPo,
+  REQ_TYPES, requirementsOf, getRequirements, setRequirements };

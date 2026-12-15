@@ -10,7 +10,6 @@ export const MENU = [
   M('quotation', 'Quotation', 'QuotationList'),
   M('purchase_order', 'Purchase Order', 'PurchaseOrderList'),
   M('raw_lab_test', 'Raw Material Lab Test', 'RawLabTestList'),   // raw material lab test comes before GRN (follows the Lab Testing right)
-  M('raw_lab_test', 'Raw Material Lab Test', 'RawLabTestList'),
   M('grn', 'Goods Receipt (GRN)', 'GrnList'),
   M('vendor_payment', 'Vendor Payment', 'PaymentList'),
   M('purchase_report', 'Purchase Reports', 'PurchaseReport'),   // follows the GRN right (AuthContext FOLLOWS)
@@ -21,7 +20,8 @@ export const MENU = [
 
   M('recipe', 'Recipe Management', 'RecipeList'),
   M('filtering', 'Filtering', 'FilteringList'),
-  M('prebatch', 'Pre Sensory Process', 'PreBatchList'),          // before Batching (screens/production/PreBatchScreen.js)
+  M('prebatch', 'Pre Sensory Process', 'PreBatchList'),
+   M('moisture_test', 'Moisture Test', 'MoistureTestList'),            // before Batching (screens/production/PreBatchScreen.js)
   M('batching', 'Batching', 'BatchList'),
   M('roasting', 'Roasting', 'RoastingList'),
   M('grinding', 'Grinding', 'GrindingList'),
@@ -74,7 +74,8 @@ export const HIDDEN_FROM_MENU = ['lab_test'];
 export const GROUPS = [
   { title: 'Masters', icon: 'database-outline', color: '#A8670A',modules: ['material', 'recipe', 'product', 'vendor', 'machine', 'lab_config'] },
   { title: 'Purchase', icon: 'cart-outline', color: '#2459C9', modules: ['indent', 'quotation', 'purchase_order', 'raw_lab_test', 'grn', 'vendor_payment', 'purchase_report'] },
-    { title: 'Production', icon: 'factory', color: '#B8261A', modules: [ 'prebatch', 'qc', 'batching', 'filtering', 'roasting', 'grinding', 'blending', 'post_grinding_lab_test', 'lab_test', 'packing', 'bundling', 'finished_goods'] },
+ 
+   { title: 'Production', icon: 'factory', color: '#B8261A', modules: [ 'prebatch', 'qc', 'batching','moisture_test', 'filtering', 'roasting', 'grinding', 'blending', 'post_grinding_lab_test', 'lab_test', 'packing', 'bundling', 'finished_goods'] },
  { title: 'Semiya & Asafoetida', icon: 'package-variant-closed', color: '#0E7490', modules: ['job_work', 'asafoetida_process'] },
 
  { title: 'Sales', icon: 'storefront-outline', color: '#0F7B63', modules: ['sales_dashboard', 'customer', 'sales_order', 'order_tracking', 'production_request', 'sales_invoice', 'sales_dispatch', 'sales_return', 'customer_receipt'] },

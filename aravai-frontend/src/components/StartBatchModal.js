@@ -199,6 +199,7 @@ export default function StartBatchModal({ visible, onDismiss, onSaved, preset })
   const [machineId, setMachineId] = useState(null);
   const [removed, setRemoved] = useState({}); // material_id -> true when the material is left out of this batch
   const [recipe, setRecipe] = useState(null); // { id, ingredients: [...] }
+   const [reqIds, setReqIds] = useState(null);
   const [loadingRecipe, setLoadingRecipe] = useState(false);
   const [rows, setRows] = useState({}); // material_id -> { bags, wt, qty, touched }
   const [photos, setPhotos] = useState({}); // material_id -> { imageId, passed, status } weighing machine photo check
@@ -209,7 +210,6 @@ export default function StartBatchModal({ visible, onDismiss, onSaved, preset })
   const [err, setErr] = useState('');
   const [addOpen, setAddOpen] = useState(false); // "Add Material" popup
   const [pairs, setPairs] = useState([]);                         // roasting partner pairs [{ a, b }] saved with the batch
-  const needsPlan = REQUIRE_PREBATCH && !!preset; // Direct Batch: no Pre Sensory plan
   const [plans, setPlans] = useState([]);        // OPEN pre sensory plans of this product
   const [planId, setPlanId] = useState(null);
   const [plan, setPlan] = useState(null);        // selected plan with lot-wise lab status
@@ -231,7 +231,7 @@ setMachineId(null); setRemoved({}); setPairs([]);
   }, [visible]); // eslint-disable-line
 
   useEffect(() => {
-    setRecipe(null); setRows({}); setPhotos({});setPlanId(null); setPlan(null); setPlans([]); setPanels({}); setErrors({}); 
+    setRecipe(null); setReqIds(null); setRows({}); setPhotos({});setPlanId(null); setPlan(null); setPlans([]); setPanels({}); setErrors({}); 
 setRemoved({}); setPairs([]);
     setLoadingRecipe(false); // a cancelled request never clears the spinner itself
     if (!visible || !productId) return undefined;
@@ -241,12 +241,23 @@ setRemoved({}); setPairs([]);
       try {
         const r = await fetchRecipe(productId);
         if (!r) { if (live) setErr('This product has no active recipe. Create the recipe first.'); }
-        else if (live) { setRecipe(r); setPairs(suggestPairs(r.ingredients)); }   // A+B, C+D ... suggested in recipe order; the operator can change them
+        else if (live) {
+  setRecipe(r);
+
+  const rq = (await api.get('/prebatch/required-materials', {
+    params: { recipe_id: r.id }
+  })).data.data.material_ids;
+
+  if (!live) return;
+  setReqIds(rq);
+  setPairs(suggestPairs(r.ingredients));
+}  // A+B, C+D ... suggested in recipe order; the operator can change them
       } catch (e) { if (live) setErr(errMsg(e)); }
       if (live) setLoadingRecipe(false);
     })();
     return () => { live = false; };
   }, [productId, visible]);
+
     // open plans of this product (for the current recipe version)
   useEffect(() => {
     if (!visible || !productId || !preset) return undefined;
@@ -274,9 +285,10 @@ setRemoved({}); setPairs([]);
   // the batch uses exactly the plan's materials and kg: leave out the other recipe materials, fill the plan qty
   useEffect(() => {
     if (!plan || !recipe) return;
-    const inPlan = new Set(plan.items.map((i) => i.material_id));
-    setRemoved(Object.fromEntries(recipe.ingredients.filter((i) => !inPlan.has(i.material_id)).map((i) => [i.material_id, true])));
-  }, [plan, recipe]);
+      const inPlan = new Set(plan.items.map((i) => i.material_id));
+    setRemoved(Object.fromEntries(recipe.ingredients.filter((i) => !inPlan.has(i.material_id) && reqIds && reqIds.includes(i.material_id)).map((i) => [i.material_id, true])));
+  }, [plan, recipe, reqIds]);
+
   // lab test of the selected plan completed -> tell how much can be batched (planned qty minus the lab sample)
   const planReadyId = plan && plan.ready ? plan.id : null;
   useEffect(() => {
@@ -317,6 +329,7 @@ setRemoved({}); setPairs([]);
 
   // materials that are part of this batch (a material can be removed with "Remove material")
   const active = recipe ? recipe.ingredients.filter((i) => !removed[i.material_id]) : [];
+    const needsPlan = REQUIRE_PREBATCH && active.some((i) => reqIds && reqIds.includes(i.material_id));
   const removedItems = recipe ? recipe.ingredients.filter((i) => removed[i.material_id]) : [];
   const removeMaterial = (id) => () => {
     setRemoved((p) => ({ ...p, [id]: true }));

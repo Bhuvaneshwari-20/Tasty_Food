@@ -79,7 +79,7 @@ async function confirmSample(detailIdRaw, body, userId, ip) {
   const unit = P.enumOf(body.sample_unit || 'GRAM', ['GRAM', 'KG'], 'Sample unit');
   const qty = v.positive(body.sample_qty, 'Sample quantity', { max: 1000000 });
   const grams = r3(unit === 'KG' ? qty * 1000 : qty);
-  if (grams < 5.02) throw new AppError('The sample must be at least 5.02 g (the moisture test needs 5.020 to 5.090 g)');
+ 
 
   const [[d]] = await pool.query(
     `SELECT bd.id, bd.batch_id, bd.material_id FROM batching_details bd WHERE bd.id = ?`, [detailId]);

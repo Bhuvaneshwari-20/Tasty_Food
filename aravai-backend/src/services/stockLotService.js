@@ -85,13 +85,13 @@ async function validTests(db, lotIds) {
 }
 
 // FIFO over lots that are lab-approved (PO test reused, or a valid pre-batch test). qty in stock unit.
-async function pickValid(conn, materialId, qty, name = 'Material') {
+async function pickValid(conn, materialId, qty, name = 'Material', { ownTest = false } = {}) {
   const lots = await activeLots(conn, materialId);
   const vt = await validTests(conn, lots.map((l) => l.id));
   let left = r3(qty);
   const out = [];
   for (const l of lots) {
-    const po = Number(l.po_approved) === 1;
+    const po = !ownTest && Number(l.po_approved) === 1;   // ownTest: Pre Sensory ON, only a lot's own pre sensory approval counts
     if (left <= EPS) break;
     if (!po && !vt.has(l.id)) continue;
     const t = Math.min(left, Number(l.remaining_qty));

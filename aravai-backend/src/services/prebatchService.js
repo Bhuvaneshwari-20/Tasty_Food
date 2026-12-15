@@ -21,8 +21,10 @@ const factorOf = (unit, name) => {
 const STATE_TEXT = { PENDING: 'Pre Sensory Process pending', PARTIAL: 'Pre Sensory Process partially completed', FAILED: 'Pre Sensory Process failed / on hold', APPROVED: 'Pre Sensory Process approved' };
 
 /* ------------------------------ evaluation ------------------------------ */
-function labOf(a, t) {
-  if (Number(a.po_approved) === 1) return { state: 'PASS', basis: 'PO_TEST', test_id: a.po_test_id, test_no: a.po_test_no };
+function labOf(a, t, preReq = false) {
+  // Pre Sensory ON: the purchase approval never replaces this lot's own cooking / sensory test
+  if (!preReq && Number(a.po_approved) === 1) return { state: 'PASS', basis: 'PO_TEST', test_id: a.po_test_id, test_no: a.po_test_no };
+  
   if (!t) return { state: 'PENDING' };
   const base = { test_id: t.id, test_no: t.test_no, attempt_no: t.attempt_no, result: t.result, sample_weight_g: t.sample_weight_g == null ? null : Number(t.sample_weight_g),
     tare_weight_g: t.tare_weight_g == null ? null : Number(t.tare_weight_g), total_weight_g: t.total_weight_g == null ? null : Number(t.total_weight_g),
@@ -69,21 +71,23 @@ async function evaluatePlan(db, planId, lock = false) {
       WHERE t.stage = 'PRE_BATCH' AND t.is_current = 1 AND t.lot_id IN (?)`, [lotIds]) : [[]];
   const byLot = new Map(tests.map((t) => [t.lot_id, t]));
   const [smp] = await db.query(
-    `SELECT s.id, s.item_id, s.lot_id, s.sample_qty, s.sample_unit, s.stock_qty, s.stock_txn_id, s.collected_at, u.full_name AS collected_by_name, t.test_no
+    `SELECT s.id, s.item_id, s.lot_id,s.lab_test_id, s.sample_qty, s.sample_unit, s.stock_qty, s.stock_txn_id, s.collected_at, u.full_name AS collected_by_name, t.test_no
        FROM prebatch_samples s JOIN users u ON u.id = s.collected_by LEFT JOIN lab_tests t ON t.id = s.lab_test_id
       WHERE s.plan_id = ? ORDER BY s.id`, [planId]);
-
+      const preMap = new Map();
+  for (const i of items) if (!preMap.has(i.material_id)) preMap.set(i.material_id, !!(await lab.requirementsOf(db, 'RAW_MATERIAL', i.material_id)).PRE_SENSORY);
   const blockers = [];
   const outItems = items.map((i) => {
     const f = FACTOR[String(i.unit).toUpperCase()] || 1;
     const need = r3(Number(i.required_kg) * f);
     const defStock = i.sample_qty == null ? null : r3((i.sample_unit === 'GRAM' ? Number(i.sample_qty) / 1000 : Number(i.sample_qty)) * f);
     const al = allocs.filter((a) => a.item_id === i.id).map((a) => {
-      const lb = labOf(a, byLot.get(a.lot_id));
+            const lb = labOf(a, byLot.get(a.lot_id), preMap.get(i.material_id));
       // after the check is approved, Batching may use what is left in this lot (the sample is already taken out of it)
       const effective = a.lot_status === 'ACTIVE' ? r3(Math.max(Number(a.remaining_qty), 0)) : 0;
       const stockOk = a.lot_status === 'ACTIVE' && Number(a.remaining_qty) > EPS;
-      const sample = smp.find((s) => s.item_id === i.id && s.lot_id === a.lot_id);
+      const cur = byLot.get(a.lot_id);
+      const sample = cur ? smp.find((s) => s.lab_test_id === cur.id) : null;
       const sampleStatus = lb.basis === 'PO_TEST' ? 'NOT_NEEDED' : sample ? 'COLLECTED' : 'PENDING';
       return { id: a.alloc_id, lot_id: a.lot_id, lot_no: a.lot_no, source: a.source, grn_no: a.grn_no, qty: Number(a.qty), sample_stock_qty: Number(a.sample_stock),
         available_qty: effective, remaining_qty: Number(a.remaining_qty), stock_ok: stockOk, lab: lb, sample_status: sampleStatus,
@@ -124,10 +128,12 @@ async function writeAllocations(conn, itemId, rows) {
 // every allocated lot without a valid approval gets (or already has) a current lab test request
 async function ensureTests(conn, planId, itemId, userId) {
   const [rows] = await conn.query(
-    `SELECT a.lot_id, a.qty, l.po_approved FROM prebatch_allocations a JOIN stock_lots l ON l.id = a.lot_id WHERE a.item_id = ?`, [itemId]);
+    `SELECT a.lot_id, a.qty, l.po_approved, l.material_id FROM prebatch_allocations a JOIN stock_lots l ON l.id = a.lot_id WHERE a.item_id = ?`, [itemId]);
   const vt = await lots.validTests(conn, rows.map((r) => r.lot_id));
+  const preReq = rows.length ? !!(await lab.requirementsOf(conn, 'RAW_MATERIAL', rows[0].material_id)).PRE_SENSORY : false;
   for (const r of rows) {
-    if (Number(r.po_approved) === 1 || vt.has(r.lot_id)) continue;
+    if (vt.has(r.lot_id)) continue;                              // this lot already has its own PASS + approved pre sensory test
+    if (!preReq && Number(r.po_approved) === 1) continue;        // flag off: old behaviour
     await lab.createForLot(conn, { lot_id: r.lot_id, plan_id: planId, qty: r.qty, user_id: userId });
   }
 }
@@ -163,6 +169,8 @@ async function createPlan(body, userId, ip) {
       const m = byId.get(i.material_id);
       if (!m) throw new AppError('One of the materials is not part of the recipe');
       factorOf(m.unit, m.material_name);
+            const rq = await lab.requirementsOf(conn, 'RAW_MATERIAL', i.material_id);
+      if (!rq.PRE_SENSORY) throw new AppError(`${m.material_name} does not require a pre sensory check. Remove it from the plan`, 409);
     }
     const no = await nextNumber(conn, 'PREBATCH');
     const [pr] = await conn.query('INSERT INTO prebatch_plans (plan_no, product_id, recipe_id, status, notes, created_by) VALUES (?,?,?,?,?,?)', [no, productId, recipeId, 'OPEN', notes, userId]);
@@ -254,6 +262,7 @@ async function listPlans(q) {
 // lots of a material with their lab state (replacement-stock picker)
 async function listLots(q) {
   const materialId = v.toId(q.material_id, 'material');
+  const preReq = !!(await lab.requirementsOf(pool, 'RAW_MATERIAL', materialId)).PRE_SENSORY;
   const [ls] = await pool.query(
     `SELECT l.id, l.lot_no, l.source, l.remaining_qty, l.po_approved, l.lab_test_id AS po_test_id, g.grn_no, pt.test_no AS po_test_no, m.unit
        FROM stock_lots l JOIN materials m ON m.id = l.material_id LEFT JOIN grn_details gd ON gd.id = l.grn_detail_id LEFT JOIN grn_master g ON g.id = gd.grn_id
@@ -263,7 +272,7 @@ async function listLots(q) {
     `SELECT t.id, t.test_no, t.lot_id, t.result, t.attempt_no, t.approved_at, t.qc_approved_qty, t.qc_remarks, t.sample_weight_g, t.tare_weight_g, t.total_weight_g, t.moisture_pct, t.started_at, t.ended_at
        FROM lab_tests t WHERE t.stage = 'PRE_BATCH' AND t.is_current = 1 AND t.lot_id IN (?)`, [ls.map((l) => l.id)]) : [[]];
   const byLot = new Map(ts.map((t) => [t.lot_id, t]));
-  return { items: ls.map((l) => ({ id: l.id, lot_no: l.lot_no, source: l.source, grn_no: l.grn_no, unit: l.unit, remaining_qty: Number(l.remaining_qty), lab: labOf(l, byLot.get(l.id)) })) };
+  return { items: ls.map((l) => ({ id: l.id, lot_no: l.lot_no, source: l.source, grn_no: l.grn_no, unit: l.unit, remaining_qty: Number(l.remaining_qty), lab: labOf(l, byLot.get(l.id), preReq) })) };
 }
 
 /* ------------------------------ lab approval of a pre-batch test ------------------------------ */
@@ -282,7 +291,7 @@ async function approveTest(idRaw, body, userId, ip) {
   return withTransaction(async (conn) => {
     const t = await lockTest(conn, idRaw);
     await conn.query('UPDATE lab_tests SET approved_by = ?, approved_at = NOW(), qc_approved_qty = ?, qc_remarks = ? WHERE id = ?', [userId, Number(t.tested_qty) || 1, remarks, t.id]);
-    await audit({ userId, action: 'APPROVE', table: 'lab_tests', recordId: t.id, newValues: { stage: 'PRE_BATCH', lot_id: t.lot_id, remarks }, ip }, conn);
+    await audit({ userId, action: 'APPROVE', table: 'lab_tests', recordId: t.id, newValues: { stage: t.stage, lot_id: t.lot_id, remarks }, ip }, conn);
     return { id: t.id, approved: true };
   });
 }
@@ -291,7 +300,7 @@ async function rejectTest(idRaw, body, userId, ip) {
   return withTransaction(async (conn) => {
     const t = await lockTest(conn, idRaw);
     await conn.query('UPDATE lab_tests SET approved_by = ?, approved_at = NOW(), qc_approved_qty = 0, qc_remarks = ? WHERE id = ?', [userId, remarks, t.id]);
-    await audit({ userId, action: 'REJECT', table: 'lab_tests', recordId: t.id, newValues: { stage: 'PRE_BATCH', lot_id: t.lot_id, remarks }, ip }, conn);
+    await audit({ userId, action: 'REJECT', table: 'lab_tests', recordId: t.id, newValues: { stage: t.stage, lot_id: t.lot_id, remarks }, ip }, conn);
     return { id: t.id, approved: false }; // now retestable: POST /lab-tests/:id/retest
   });
 }
@@ -322,7 +331,11 @@ async function authorizeBatchStart(conn, { plan_id, product_id, recipe_id, items
   const byMaterial = new Map();
   for (const x of items) {
     const it = ev.items.find((i) => i.material_id === x.material_id);
-    if (!it) throw new AppError(`A material of this batch is not in the lab-tested plan ${p.plan_no}. Create a new pre sensory plan`, 409);
+        if (!it) {
+      const rq = await lab.requirementsOf(conn, 'RAW_MATERIAL', x.material_id);
+      if (rq.PRE_SENSORY) throw new AppError(`A material of this batch is not in the lab-tested plan ${p.plan_no}. Create a new pre sensory plan`, 409);
+      continue;   // pre sensory not required for this material: it is batched from normal stock
+    }
     const kg = r3(x.quantity_kg);
     if (!(kg > 0)) throw new AppError(`${it.material_name}: enter the actual quantity`, 409);
     if (kg > it.max_batch_kg + EPS) throw new AppError(`${it.material_name}: only ${it.max_batch_kg} kg is available in the checked stock lot(s) (sample taken ${it.sample_consumed_kg} kg). You entered ${kg} kg. Create another pre sensory process for more stock`, 409);
@@ -356,12 +369,27 @@ async function confirmSample(allocIdRaw, body, userId, ip) {
          JOIN materials m ON m.id = i.material_id JOIN stock_lots l ON l.id = a.lot_id WHERE a.id = ? FOR UPDATE`, [allocId]);
     if (!a) throw new AppError('Plan lot not found', 404);
     if (a.status !== 'OPEN') throw new AppError(`Plan ${a.plan_no} is ${a.status.toLowerCase()}`, 409);
-    if (Number(a.po_approved) === 1) throw new AppError(`Lot ${a.lot_no} is already approved by its Purchase lab test. No sample is needed`, 409);
+    const preReq = !!(await lab.requirementsOf(conn, 'RAW_MATERIAL', a.material_id)).PRE_SENSORY;
+
+if (!preReq && Number(a.po_approved) === 1) {
+  throw new AppError(`Lot ${a.lot_no} is already approved by its Purchase lab test. No sample is needed`, 409);
+}
     const [[t]] = await conn.query("SELECT * FROM lab_tests WHERE stage = 'PRE_BATCH' AND lot_id = ? AND is_current = 1 FOR UPDATE", [a.lot_id]);
     if (!t) throw new AppError('No lab test request for this lot', 404);
-    const root = t.root_test_id || t.id;
-    const [[ex]] = await conn.query('SELECT * FROM prebatch_samples WHERE root_test_id = ? FOR UPDATE', [root]);
-    if (ex) return { duplicate: true, sample: ex, plan: await evaluatePlan(conn, a.plan_id) };   // second click / retry / retest: nothing is deducted again
+const root = t.root_test_id || t.id;
+
+const [[ex]] = await conn.query(
+  'SELECT * FROM prebatch_samples WHERE lab_test_id = ? FOR UPDATE',
+  [t.id]
+);
+
+if (ex) {
+  return {
+    duplicate: true,
+    sample: ex,
+    plan: await evaluatePlan(conn, a.plan_id)
+  };
+}
     if (t.approved_at) throw new AppError('This test has already been decided', 409);
 
     const qtyIn = body.sample_qty !== undefined && body.sample_qty !== '' ? body.sample_qty : a.def_qty;
@@ -370,7 +398,18 @@ async function confirmSample(allocIdRaw, body, userId, ip) {
     const qty = v.positive(qtyIn, 'Sample quantity', { max: 1000000 });
     const stockQty = toStockQty(qty, unit, a.unit);
     if (!(stockQty > 0)) throw new AppError('Sample quantity is too small');
-    if (stockQty > r3(Number(a.qty) - Number(a.taken)) + EPS) throw new AppError(`The sample cannot be more than the planned quantity of lot ${a.lot_no}`, 409);
+    // Attempt 1 uses the remaining planned quantity.
+// Retest uses the configured sample quantity again.
+const cap = Number(t.attempt_no) > 1
+  ? (a.def_qty == null ? null : toStockQty(a.def_qty, a.def_unit, a.unit))
+  : r3(Number(a.qty) - Number(a.taken));
+
+if (cap != null && stockQty > cap + EPS) {
+  throw new AppError(
+    `The sample cannot be more than ${cap} ${a.unit} for lot ${a.lot_no}`,
+    409
+  );
+}
 
     // separate stock transaction (material card shows it as an issue), then the same lot is reduced. Negative stock is refused by both.
     const txn = await stock.postTxn(conn, {
@@ -383,7 +422,10 @@ async function confirmSample(allocIdRaw, body, userId, ip) {
       `INSERT INTO prebatch_samples (plan_id, item_id, alloc_id, lot_id, material_id, root_test_id, lab_test_id, sample_qty, sample_unit, stock_qty, stock_txn_id, collected_by)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, [a.plan_id, a.item_id, a.id, a.lot_id, a.material_id, root, t.id, qty, unit, stockQty, txn.txn_id, userId]);
     await conn.query('UPDATE prebatch_allocations SET sample_qty = sample_qty + ? WHERE id = ?', [stockQty, a.id]);
-    if (t.sample_weight_g == null) await conn.query('UPDATE lab_tests SET sample_weight_g = ? WHERE id = ?', [unit === 'GRAM' ? qty : r3(qty * 1000), t.id]);
+    await conn.query(
+  'UPDATE lab_tests SET sample_weight_g = ? WHERE id = ?',
+  [unit === 'GRAM' ? qty : r3(qty * 1000), t.id]
+);
     await audit({ userId, action: 'CREATE', table: 'prebatch_samples', recordId: r.insertId,
       newValues: { plan_id: a.plan_id, lot_id: a.lot_id, lab_test_id: t.id, sample_qty: qty, sample_unit: unit, stock_qty: stockQty, stock_txn_id: txn.txn_id }, ip }, conn);
     return { duplicate: false, sample_id: r.insertId, stock_txn_id: txn.txn_id, plan: await evaluatePlan(conn, a.plan_id) };
@@ -396,4 +438,12 @@ async function listSamples(idRaw) {
        JOIN materials m ON m.id = s.material_id LEFT JOIN lab_tests t ON t.id = s.lab_test_id JOIN users u ON u.id = s.collected_by WHERE s.plan_id = ? ORDER BY s.id`, [id]);
   return { items: rows };
 }
-module.exports = { createPlan, getPlan, listPlans, listLots, reallocate, cancelPlan, approveTest, rejectTest, invalidateLot, authorizeBatchStart, markUsed, evaluatePlan ,confirmSample, listSamples};
+// materials of a recipe that need the pre sensory check (Material Master flag)
+async function requiredMaterials(q) {
+  const recipeId = v.toId(q.recipe_id, 'recipe');
+  const [rows] = await pool.query('SELECT DISTINCT material_id FROM recipe_details WHERE recipe_id = ?', [recipeId]);
+  const ids = [];
+  for (const r of rows) if ((await lab.requirementsOf(pool, 'RAW_MATERIAL', r.material_id)).PRE_SENSORY) ids.push(r.material_id);
+  return { material_ids: ids };
+}
+module.exports = { createPlan, getPlan, listPlans, listLots, reallocate, cancelPlan, approveTest, rejectTest, invalidateLot, authorizeBatchStart, markUsed, evaluatePlan ,confirmSample, listSamples, requiredMaterials};

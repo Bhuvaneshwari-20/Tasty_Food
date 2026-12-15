@@ -25,5 +25,7 @@ router.put('/:id/results', authorize('lab_test', 'create'), c.saveResults);
 router.post('/:id/retest', authorize('lab_test', 'edit'), c.retest);
 router.post('/:id/qc-approve', authorize('qc', 'approve'), c.qcApprove);
 router.post('/:id/qc-reject', authorize('qc', 'approve'), c.qcReject);
-
+// Test requirements per material / product (admin toggles)
+router.get('/requirements/:stage/:refId', authorizeAny(['lab_config', 'lab_test'], 'view'), c.getRequirements);
+router.put('/requirements/:stage/:refId', authorize('lab_config', 'edit'), c.setRequirements);
 module.exports = router;

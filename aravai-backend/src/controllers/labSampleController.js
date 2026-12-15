@@ -9,3 +9,4 @@ exports.approve = wrap((req) => svc.decideTest(req.params.id, req.body, req.user
 exports.reject = wrap((req) => svc.decideTest(req.params.id, req.body, req.user.id, req.ip, false));
 exports.sources = wrap((req) => svc.sources(req.query.stage));
 exports.tests = wrap((req) => svc.tests(req.params.id));
+exports.required = wrap((req) => svc.required(req.params.id));

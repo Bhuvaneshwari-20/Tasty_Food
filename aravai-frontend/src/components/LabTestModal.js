@@ -27,7 +27,7 @@ const stamp = (d) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate(
 const nowStr = () => stamp(new Date());
 // Raw material (purchase) and pre-batch lot tests are oven tests that always run for 2 hours: the end time is never typed, it is start + 2 hours.
 const TEST_HOURS = 2;
-const AUTO_END = ['RAW_MATERIAL', 'PRE_BATCH'];
+const AUTO_END = ['RAW_MATERIAL'];
 const endOf = (start) => {
   const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/.exec(String(start || '').trim());
   if (!m) return '';
@@ -123,16 +123,7 @@ export default function LabTestModal({ id, onDismiss, onChanged }) {
   const set = (k) => (v) => setF((p) => ({ ...p, [k]: v }));
   const autoEnd = !!t && AUTO_END.includes(t.stage);
   // pre-batch: as soon as tare + sample + after-oven weight are in, pick PASS / FAIL from the moisture (the person can still change it)
-  const autoResult = (p) => {
-    if (!t || t.stage !== 'PRE_BATCH' || !['PENDING', 'PASS', 'FAIL'].includes(p.result)) return p;
-    const tare = parseFloat(p.tare_weight_g), smp = parseFloat(p.sample_weight_g), fin = parseFloat(p.final_weight_g);
-    const tot = tare + smp;
-    if (!(smp > 0) || !Number.isFinite(tot) || !Number.isFinite(fin) || fin > tot || fin < tare) return { ...p, result: 'PENDING' };
-    const m = Math.round(((tot - fin) / smp) * 10000) / 100;
-    const lim = t.results.find((r) => /moisture/i.test(r.name));
-    const out = lim && ((lim.min_value != null && m < Number(lim.min_value)) || (lim.max_value != null && m > Number(lim.max_value)));
-    return { ...p, result: out ? 'FAIL' : 'PASS' };
-  };
+const autoResult = (p) => p;
   const setW = (k) => (v) => setF((p) => autoResult({ ...p, [k]: v }));
   const setStart = (date, time) => setF((p) => { const st = `${date || ''} ${time || ''}`.trim() === '' ? '' : `${date || ''} ${time || ''}`; return { ...p, started_at: st, ended_at: endOf(st) }; });
   // a pre-batch test that passed but is not yet approved can still be corrected (tare / final weight typed late)
@@ -193,39 +184,19 @@ export default function LabTestModal({ id, onDismiss, onChanged }) {
               {!!t.qc_remarks && <Text style={s.line}>Remarks: {t.qc_remarks}</Text>}
             </View>}
 
-            {isPre ? (
-              <>
-                <Text style={s.stepH}>1 · Weigh the sample</Text>
-                <View style={s.sheet}>
-                  <WeighRow label="Empty dish" hint="tare weight" value={f.tare_weight_g} onChange={setW('tare_weight_g')} editable={!!editable} autoFocus={!f.tare_weight_g} onNext={() => sampleRef.current && sampleRef.current.focus()} />
-                  <WeighRow sign="+" label="Raw material" hint="sample weight" value={f.sample_weight_g} onChange={setW('sample_weight_g')} editable={!!editable} inputRef={sampleRef} onNext={() => finalRef.current && finalRef.current.focus()} />
-                  <CalcRow sign="=" label="Total" value={totalG == null ? '-' : `${totalG.toFixed(3)} g`} last />
-                </View>
-
-                <Text style={s.stepH}>2 · After 2 hours in the oven</Text>
-                <View style={s.sheet}>
-                  {editable ? (
-                    <View style={{ paddingTop: 12 }}>
-                      <FormRow>
-                        <DateField floating label="Start date" value={(f.started_at || '').slice(0, 10)} onChangeText={(d) => setStart(d, (f.started_at || '').slice(11, 16))} />
-                        <TimeField label="Start time" value={(f.started_at || '').slice(11, 16)} onChangeText={(tm) => setStart((f.started_at || '').slice(0, 10), tm)} />
-                      </FormRow>
-                    </View>
-                  ) : <CalcRow label="Start" value={f.started_at || '-'} />}
-                  <CalcRow label={editable ? 'Ready at' : 'End'} value={editable ? `${(f.ended_at || '').slice(11, 16) || '-'}${leftText(f.ended_at) ? `  ·  ${leftText(f.ended_at)}` : ''}` : (f.ended_at || '-')} />
-                  <WeighRow label="Weight after oven" hint="dish + dried material" value={f.final_weight_g} onChange={setW('final_weight_g')} editable={!!editable} inputRef={finalRef} autoFocus={!!f.tare_weight_g && !!f.sample_weight_g && !f.final_weight_g} />
-                  <WeighRow label="Oven temperature" unit="°C" value={f.temperature_c} onChange={set('temperature_c')} editable={!!editable} last />
-                </View>
-                <View style={[s.moist, moistureP != null && { backgroundColor: COLORS.okBg, borderColor: COLORS.ok }]}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={s.moistL}>Moisture</Text>
-                    <Text style={s.moistF}>{finalTooBig ? 'Weight after oven is more than total' : finalTooSmall ? 'Weight after oven is less than the empty dish' : '(total − after oven) ÷ raw material × 100'}</Text>
-                  </View>
-                  <Text style={[s.moistV, moistureP == null && { color: COLORS.grey }]}>{moistureP == null ? '-' : `${moistureP.toFixed(2)} %`}</Text>
-                </View>
-                <Text style={s.stepH}>3 · Note and result</Text>
-              </>
-            ) : (
+          {isPre ? (
+  <>
+    <Text style={s.stepH}>1 · Cooking / sensory check</Text>
+    <View style={s.sheet}>
+      <CalcRow
+        label="Sample taken from the lot"
+        value={f.sample_weight_g ? `${f.sample_weight_g} g` : 'Not taken yet'}
+        last
+      />
+    </View>
+    <Text style={s.stepH}>2 · Observations and result</Text>
+  </>
+) : (
               <>
                 <FormRow>
                   <FormField label="Sample weight (g)" numeric value={f.sample_weight_g} onChangeText={set('sample_weight_g')} editable={!!editable} />
@@ -266,7 +237,7 @@ export default function LabTestModal({ id, onDismiss, onChanged }) {
 
             {t.stage === 'RAW_MATERIAL' && <SpecialTests types={specialTypes(t.material_name)} value={special} onChange={setSpecial} editable={!!editable} />}
 
-            <FormField label={isPre ? 'Note (optional)' : 'Observations'} multiline value={f.observations} onChangeText={set('observations')} maxLength={500} editable={!!editable} />
+            <FormField label={isPre ? 'Cooking / sensory observations' : 'Observations'} multiline value={f.observations} onChangeText={set('observations')} maxLength={500} editable={!!editable} />
             {editable && isPre
               ? (
                 <View style={s.chips}>

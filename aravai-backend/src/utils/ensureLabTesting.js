@@ -334,6 +334,16 @@ module.exports = async function ensureLabTesting(pool, log = console) {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
     log.log('Lab: created prebatch_samples');
   }
+    // one sample per test ATTEMPT (lab_test_id), not per chain: a retest takes a new sample. Index changes only, no rows touched.
+  const hasIdx = async (t, n) => Number((await one('SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = ?', [db, t, n])).n) > 0;
+  if (!(await hasIdx('prebatch_samples', 'uq_pbs_test'))) {
+    await q('ALTER TABLE prebatch_samples ADD UNIQUE KEY uq_pbs_test (lab_test_id)');
+    log.log('Lab: prebatch_samples unique per test attempt');
+  }
+  if (await hasIdx('prebatch_samples', 'uq_pbs_root')) {
+    await q('ALTER TABLE prebatch_samples DROP INDEX uq_pbs_root, ADD KEY idx_pbs_root (root_test_id)');
+    log.log('Lab: prebatch_samples uq_pbs_root replaced by a plain index');
+  }
     /* ---------- Post-batching lab sample (after Batching, before Filtering / Roasting) ---------- */
   const stg2 = await one("SELECT COLUMN_TYPE AS ct FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'lab_tests' AND COLUMN_NAME = 'stage'", [db]);
   if (stg2 && !String(stg2.ct).includes("'POST_BATCH'")) {
@@ -447,7 +457,57 @@ module.exports = async function ensureLabTesting(pool, log = console) {
     ['batch_master', ['current_output_kg']],
     ['lab_tests', ['output_weight', 'tested_qty']],
   ]) for (const c of cols) await widen(t, c);
-
+    /* ---------- Test requirements per material / product (admin toggles; single source of truth) ---------- */
+  // stage RAW_MATERIAL    : PURCHASE_MOISTURE, POST_BATCH_MOISTURE, PRE_SENSORY
+  // stage FINISHED_PRODUCT: MOISTURE, POST_SENSORY, SIEVE, BULK_DENSITY, COLOUR, HEAT, CURCUMIN, PIPERINE
+  // No row = NOT required. is_required = 0 is an explicit "off" set by an admin.
+  let reqNew = false;
+  if (!(await hasTable('lab_test_requirements'))) {
+    await q(`
+      CREATE TABLE lab_test_requirements (
+        id          INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        stage       ENUM('RAW_MATERIAL','FINISHED_PRODUCT') NOT NULL,
+        ref_id      INT UNSIGNED NOT NULL,             -- materials.id or product_master.id
+        test_type   VARCHAR(30) NOT NULL,
+        is_required TINYINT(1) NOT NULL DEFAULT 0,
+        updated_by  INT UNSIGNED NULL,
+        created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_labreq (stage, ref_id, test_type),
+        KEY idx_labreq_ref (stage, ref_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+    reqNew = true;
+    log.log('Lab: created lab_test_requirements');
+  }
+  // Seed ONLY when the table is created now, so an admin's later changes are never overwritten at start-up.
+  // The seed copies today's behaviour, so nothing starts passing or failing differently on day one.
+  if (reqNew) {
+    // Materials: PURCHASE_MOISTURE from the existing config flag
+    await q(`INSERT IGNORE INTO lab_test_requirements (stage, ref_id, test_type, is_required)
+             SELECT 'RAW_MATERIAL', ref_id, 'PURCHASE_MOISTURE', 1 FROM lab_test_configs
+              WHERE stage = 'RAW_MATERIAL' AND is_required = 1 AND is_active = 1`);
+    // Materials: PRE_SENSORY on for every active material except Salt
+    await q(`INSERT IGNORE INTO lab_test_requirements (stage, ref_id, test_type, is_required)
+             SELECT 'RAW_MATERIAL', id, 'PRE_SENSORY', 1 FROM materials
+              WHERE is_active = 1 AND material_name NOT REGEXP '^salt|uppu'`);
+    // Materials: POST_BATCH_MOISTURE only if the old .env switch was on (otherwise that gate was off, keep it off)
+    if (String(process.env.LAB_POSTBATCH_REQUIRED || '').toLowerCase() === 'true') {
+      await q(`INSERT IGNORE INTO lab_test_requirements (stage, ref_id, test_type, is_required)
+               SELECT 'RAW_MATERIAL', id, 'POST_BATCH_MOISTURE', 1 FROM materials
+                WHERE is_active = 1 AND material_name NOT REGEXP '^salt|uppu'`);
+    }
+    // Products: today every blended batch needs Moisture, Cooking (= POST_SENSORY), Sieve and ASTA colour
+    for (const code of ['MOISTURE', 'POST_SENSORY', 'SIEVE', 'COLOUR']) {
+      await q(`INSERT IGNORE INTO lab_test_requirements (stage, ref_id, test_type, is_required)
+               SELECT 'FINISHED_PRODUCT', id, ?, 1 FROM product_master`, [code]);
+    }
+    // Products: product-specific tests, seeded once from today's name rules. An admin must review these.
+    for (const [code, re] of [['HEAT', 'chilli|chili|milagai'], ['CURCUMIN', 'turmeric|manjal'], ['PIPERINE', 'pepper|milagu']]) {
+      await q(`INSERT IGNORE INTO lab_test_requirements (stage, ref_id, test_type, is_required)
+               SELECT 'FINISHED_PRODUCT', id, ?, 1 FROM product_master WHERE product_name REGEXP ?`, [code, re]);
+    }
+    log.log('Lab: lab_test_requirements seeded from current behaviour (review HEAT / CURCUMIN / PIPERINE rows)');
+  }
   /* ---------- Number series ---------- */
   const year = new Date().getFullYear();
   const [r] = await q('INSERT IGNORE INTO document_sequences (series_code, prefix, year_scope, last_number, pad_length) VALUES (?,?,?,0,4)', ['LABTEST', 'LAB-', year]);

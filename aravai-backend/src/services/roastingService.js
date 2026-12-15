@@ -3,6 +3,7 @@ const h = require('../utils/productionHelpers');
 const AppError = require('../utils/AppError');
 const { audit } = require('../utils/audit');
 const v = require('../utils/validate');
+const labSample = require('./labSampleService');
 
 // Loss % above this is flagged as an alert (set ROASTING_LOSS_ALERT_PERCENT in .env to change)
 const LOSS_ALERT = Number(process.env.ROASTING_LOSS_ALERT_PERCENT) || 12;
@@ -381,6 +382,7 @@ async function createMulti(body, user, ip) {
 
   const out = await withTransaction(async (conn) => {
     await h.lockBatch(conn, batchId, 'ROASTING');
+        for (const d of ds) await labSample.assertPostBatchForMaterial(conn, batchId, d.material_id);
     const saved = [];
     for (const d of ds) {
       const [r] = await conn.query(INSERT_SQL, [...cols(d), user.id]);
@@ -416,6 +418,7 @@ async function create(body, user, ip) {
   }
   const out = await withTransaction(async (conn) => {
     if (d.batch_id) await h.lockBatch(conn, d.batch_id, 'ROASTING');
+        if (d.batch_id) await labSample.assertPostBatchForMaterial(conn, d.batch_id, d.material_id);
     const [r] = await conn.query(INSERT_SQL, [...cols(d), user.id]);
     let moved = null;
     if (finish) moved = await finishRoasting(conn, d.batch_id, user, ip);

@@ -3,7 +3,7 @@ const r2 = (n) => Math.round(Number(n) * 100) / 100;
 const r3 = (n) => Math.round(Number(n) * 1000) / 1000;
 const num = (x, label) => { const n = Number(x); if (!Number.isFinite(n)) throw new Error(`${label} must be a number`); return n; };
 const DEFAULTS = {
-  moisture_min_sample_g: 5.02, moisture_max_sample_g: 5.09, moisture_temp_c: 135, moisture_hours: 2,
+  moisture_min_sample_g: null, moisture_max_sample_g: null,   // no default limit; set in Admin settings only if wanted moisture_temp_c: 135, moisture_hours: 2,
   asta_factor: 16.4, asta_sample_g: 0.3,
   heat_factor: 2500, heat_k248: 314, heat_k296: 127, heat_weight_g: 20, heat_divisor: 6.6,
   curcumin_dilution: 250, curcumin_e1: 1658, curcumin_sample_g: 0.3,
@@ -18,7 +18,8 @@ function moisture({ empty_dish_g, tar_g, moisture_g }, s) {
   const sample = r3(t - d);
   if (!(d > 0)) throw new Error('Enter the empty dish weight');
   if (!(sample > 0)) throw new Error('Tar weight must be more than the empty dish weight');
-  if (sample < c.moisture_min_sample_g - 1e-9 || sample > c.moisture_max_sample_g + 1e-9) throw new Error(`Sample weight (${sample} g) must be ${c.moisture_min_sample_g} to ${c.moisture_max_sample_g} g`);
+    if (c.moisture_min_sample_g != null && sample < Number(c.moisture_min_sample_g) - 1e-9) throw new Error(`Sample weight (${sample} g) must be at least ${c.moisture_min_sample_g} g`);
+  if (c.moisture_max_sample_g != null && sample > Number(c.moisture_max_sample_g) + 1e-9) throw new Error(`Sample weight (${sample} g) must be at most ${c.moisture_max_sample_g} g`);
   if (m > t) throw new Error('Moisture weight (after drying) cannot be more than the tar weight');
   if (m < d) throw new Error('Moisture weight cannot be less than the empty dish weight');
   return { sample_g: sample, moisture_loss_g: r3(t - m), moisture_pct: r2(((t - m) / sample) * 100) };

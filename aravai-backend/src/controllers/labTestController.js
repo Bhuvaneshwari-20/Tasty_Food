@@ -17,3 +17,6 @@ exports.qcReject = wrap((req) => svc.qcReject(req.params.id, req.body, req.user.
 exports.grnQcList = wrap((req) => grn.qcList(req.query));
 exports.grnQcApprove = wrap((req) => grn.qcDecide(req.params.lineId, req.body, req.user.id, req.ip, true));
 exports.grnQcReject = wrap((req) => grn.qcDecide(req.params.lineId, req.body, req.user.id, req.ip, false));
+exports.getRequirements = wrap((req) => svc.getRequirements(req.params.stage, req.params.refId));
+exports.setRequirements = wrap((req) => svc.setRequirements(req.params.stage, req.params.refId, req.body, req.user.id, req.ip));
+exports.required = wrap((req) => svc.required(req.params.id));

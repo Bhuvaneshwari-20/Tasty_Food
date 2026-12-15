@@ -13,7 +13,15 @@ const EPS = 0.0005;
 const r3 = P.r3;
 const FACTOR = { KG: 1, GRAM: 1000 };
 const dtStr = (x) => { const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/.exec(String(x || '')); return m ? `${m[1]} ${m[2]}:00` : null; };
-
+// Which tests a product needs comes from lab_test_requirements (admin toggles), never from product names.
+const PRODUCT_FLAG = { COOKING: 'POST_SENSORY', MOISTURE: 'MOISTURE', SIEVE: 'SIEVE', BULK_DENSITY: 'BULK_DENSITY', COLOUR: 'COLOUR',
+  HEAT: 'HEAT', CURCUMIN: 'CURCUMIN', PIPERINE: 'PIPERINE' };
+const SPECIFIC = ['HEAT', 'CURCUMIN', 'PIPERINE'];   // product-specific: rejected by the API when the product's flag is off
+const labCfg = () => require('./labTestService');    // lazy: avoids a circular import
+async function requiredBlendTests(db, productId) {
+  const req = await labCfg().requirementsOf(db, 'FINISHED_PRODUCT', productId);
+  return Object.keys(PRODUCT_FLAG).filter((t) => req[PRODUCT_FLAG[t]]);
+}
 /* ---------------- sample collection ---------------- */
 async function createSample(body, userId, ip) {
   const stage = P.enumOf(body.stage, STAGES, 'Stage');
@@ -35,7 +43,18 @@ async function createSample(body, userId, ip) {
       if (!d) throw new AppError('Batching row not found', 404);
       if (d.status === 'CANCELLED' || d.current_stage === 'BATCHING') throw new AppError(`Batch ${d.batch_no}: batching is not completed yet`, 409);
       Object.assign(ref, { batching_detail_id: d.id, batch_id: d.batch_id, material_id: d.material_id, product_id: d.product_id });
-    } else {
+        } else if (/^B\d+$/.test(String(body.blending_id || ''))) {   // batch that skipped Blending: sources() sends "B<batch_id>"
+      const bId = v.toId(String(body.blending_id).slice(1), 'batch');
+      const [[b]] = await conn.query('SELECT id, batch_no, product_id, status, current_stage FROM batch_master WHERE id = ? FOR UPDATE', [bId]);
+      if (!b) throw new AppError('Batch not found', 404);
+      if (b.status !== 'IN_PROGRESS' || b.current_stage !== 'LAB_TESTING') throw new AppError(`Batch ${b.batch_no} is not waiting for lab testing`, 409);
+      const [[bl]] = await conn.query("SELECT COUNT(*) AS n FROM blending_details WHERE batch_id = ? AND status = 'COMPLETED'", [bId]);
+      if (Number(bl.n) > 0) throw new AppError(`Batch ${b.batch_no} was blended. Pick the blending entry`, 409);
+      const [dup] = await conn.query("SELECT id FROM lab_samples WHERE stage = 'POST_BLEND' AND batch_id = ? AND blending_id IS NULL LIMIT 1", [bId]);
+      if (dup.length) throw new AppError(`A sample was already collected for batch ${b.batch_no}`, 409);
+      Object.assign(ref, { batch_id: b.id, product_id: b.product_id });
+        }
+     else {
       const [[bl]] = await conn.query(
         `SELECT bd.id, bd.batch_id, bd.status, b.product_id, b.batch_no FROM blending_details bd JOIN batch_master b ON b.id = bd.batch_id WHERE bd.id = ?`, [v.toId(body.blending_id, 'blending')]);
       if (!bl) throw new AppError('Blending not found', 404);
@@ -171,14 +190,14 @@ async function listSamples(q) {
   // POST_BLEND: used = what all its tests consumed, back to blending = the rest of the collected sample (it never left the batch stock)
   const ids = rows.map((r) => r.id);
   const [tt] = ids.length ? await pool.query('SELECT sample_id, test_type, result, approved_at, qc_approved_qty FROM lab_tests WHERE sample_id IN (?) AND is_current = 1', [ids]) : [[]];
+   const blendNeed = new Map();
+  for (const pid of new Set(rows.filter((r) => r.stage === 'POST_BLEND').map((r) => r.product_id))) blendNeed.set(pid, await requiredBlendTests(pool, pid));
   const progress = (r) => {
-    const need = r.stage === 'POST_BLEND'
-      ? ['COOKING', 'MOISTURE', 'SIEVE', 'COLOUR', ...Object.keys(PRODUCT_RULE).filter((k) => PRODUCT_RULE[k].test(r.product_name || ''))]
-      : ['MOISTURE'];
+    const need = r.stage === 'POST_BLEND' ? (blendNeed.get(r.product_id) || []) : ['MOISTURE'];
     const mine = tt.filter((t) => t.sample_id === r.id);
     const ok = (t) => t.result === 'PASS' && t.approved_at && Number(t.qc_approved_qty) > 0;
     const bad = (t) => ['FAIL', 'HOLD'].includes(t.result) || (t.approved_at && !(Number(t.qc_approved_qty) > 0));
-    return { tests_total: need.length, tests_done: need.filter((k) => mine.some((t) => t.test_type === k && ok(t))).length, tests_failed: need.filter((k) => mine.some((t) => t.test_type === k && bad(t))).length };
+    return { required_tests: need, tests_total: need.length, tests_done: need.filter((k) => mine.some((t) => t.test_type === k && ok(t))).length, tests_failed: need.filter((k) => mine.some((t) => t.test_type === k && bad(t))).length };
   };
   const items = rows.map((r) => ({ ...r, ...progress(r), used_g: r3(Number(r.consumed_kg) * 1000), back_to_blending_g: Math.max(r3(Number(r.sample_qty_g) - Number(r.consumed_kg) * 1000), 0) }));
   return { items, page, limit, total, total_pages: Math.max(Math.ceil(total / limit), 1) };
@@ -194,7 +213,7 @@ const USED_G = {
   CURCUMIN: (b) => (b.sample_g ? Number(b.sample_g) : F.DEFAULTS.curcumin_sample_g),
   PIPERINE: (b) => Number(b.sample_g),
 };
-const PRODUCT_RULE = { HEAT: /chilli|chili|milagai/i, CURCUMIN: /turmeric|manjal/i, PIPERINE: /pepper|milagu/i };   // product-specific tests only for these products
+
 const IDLI = /idli|idly/i;
 
 function measureCalc(type, b) {
@@ -230,10 +249,12 @@ async function saveMeasure(sampleIdRaw, typeRaw, body, userId, ip) {
     const [[sample]] = await conn.query('SELECT * FROM lab_samples WHERE id = ? FOR UPDATE', [sampleId]);
     if (!sample) throw new AppError('Sample not found', 404);
     if (sample.stage !== 'POST_BLEND') throw new AppError('This test is done only on the after-blending sample', 409);
-    if (PRODUCT_RULE[type]) {
-      const [[p]] = await conn.query('SELECT product_name FROM product_master WHERE id = ?', [sample.product_id]);
-      if (!p || !PRODUCT_RULE[type].test(p.product_name)) throw new AppError(`${type.toLowerCase()} test is not applicable for ${p ? p.product_name : 'this product'}`, 409);
-    }
+    if (!(await requiredBlendTests(conn, sample.product_id)).includes(type)) {
+  throw new AppError(
+    `${type.toLowerCase()} test is not required for this product (Product lab configuration)`,
+    409
+  );
+}
     const t = await currentTest(conn, sample, type);
     if (!t.is_current) throw new AppError('This attempt was replaced by a retest. Open the latest attempt', 409);
     if (t.approved_at) throw new AppError('This test is already approved / decided. Use Retest', 409);
@@ -278,8 +299,8 @@ async function decideTest(idRaw, body, userId, ip, approve) {
 }
 
 async function assertBlendTestsDone(conn, batchId) {
-  const [[b]] = await conn.query('SELECT p.product_name FROM batch_master b JOIN product_master p ON p.id = b.product_id WHERE b.id = ?', [batchId]);
-  const need = ['COOKING', 'MOISTURE', 'SIEVE', 'COLOUR', ...Object.keys(PRODUCT_RULE).filter((k) => PRODUCT_RULE[k].test(b.product_name))];
+   const [[b]] = await conn.query('SELECT product_id FROM batch_master WHERE id = ?', [batchId]);
+  const need = await requiredBlendTests(conn, b.product_id);   // only the enabled tests block; optional ones never do
   const [rows] = await conn.query(
     `SELECT t.test_type, t.result, t.approved_at, t.qc_approved_qty FROM lab_tests t JOIN lab_samples s ON s.id = t.sample_id
       WHERE s.stage = 'POST_BLEND' AND s.batch_id = ? AND t.is_current = 1 ORDER BY t.id`, [batchId]);
@@ -293,10 +314,15 @@ async function sources(stageRaw) {
     PURCHASE: `SELECT d.id, CONCAT_WS(' - ', g.grn_no, m.material_name) AS label FROM grn_details d JOIN grn_master g ON g.id = d.grn_id JOIN materials m ON m.id = d.material_id
       WHERE g.status = 'POSTED' AND d.raw_qc_status = 'PENDING' AND NOT EXISTS (SELECT 1 FROM lab_samples s WHERE s.grn_detail_id = d.id)`,
     POST_BATCH: `SELECT d.id, CONCAT_WS(' - ', b.batch_no, m.material_name) AS label FROM batching_details d JOIN batch_master b ON b.id = d.batch_id JOIN materials m ON m.id = d.material_id
-      WHERE b.status IN ('IN_PROGRESS','ON_HOLD') AND b.current_stage IN ('FILTERING','ROASTING') AND NOT EXISTS (SELECT 1 FROM lab_samples s WHERE s.batching_detail_id = d.id)
+      WHERE b.status IN ('IN_PROGRESS','ON_HOLD') AND b.current_stage IN ('FILTERING','ROASTING')       AND EXISTS (SELECT 1 FROM lab_test_requirements r WHERE r.stage = 'RAW_MATERIAL' AND r.ref_id = d.material_id AND r.test_type = 'POST_BATCH_MOISTURE' AND r.is_required = 1)
       AND NOT EXISTS (SELECT 1 FROM process_sessions x WHERE x.batch_id = d.batch_id AND x.material_id = d.material_id AND x.status <> 'CANCELLED')`,
-    POST_BLEND: `SELECT d.id, CONCAT_WS(' - ', b.batch_no, p.product_name) AS label FROM blending_details d JOIN batch_master b ON b.id = d.batch_id JOIN product_master p ON p.id = b.product_id
-      WHERE d.status = 'COMPLETED' AND b.current_stage = 'LAB_TESTING' AND NOT EXISTS (SELECT 1 FROM lab_samples s WHERE s.blending_id = d.id)`,
+        POST_BLEND: `SELECT CAST(d.id AS CHAR) AS id, CONCAT_WS(' - ', b.batch_no, p.product_name) AS label FROM blending_details d JOIN batch_master b ON b.id = d.batch_id JOIN product_master p ON p.id = b.product_id
+      WHERE d.status = 'COMPLETED' AND b.current_stage = 'LAB_TESTING' AND NOT EXISTS (SELECT 1 FROM lab_samples s WHERE s.blending_id = d.id)
+      UNION ALL
+      SELECT CONCAT('B', b.id), CONCAT_WS(' - ', b.batch_no, p.product_name) FROM batch_master b JOIN product_master p ON p.id = b.product_id
+      WHERE b.current_stage = 'LAB_TESTING' AND b.status = 'IN_PROGRESS'
+        AND NOT EXISTS (SELECT 1 FROM blending_details x WHERE x.batch_id = b.id AND x.status = 'COMPLETED')
+        AND NOT EXISTS (SELECT 1 FROM lab_samples s WHERE s.stage = 'POST_BLEND' AND s.batch_id = b.id AND s.blending_id IS NULL)`,
   }[stage];
   return (await pool.query(sql))[0];
 }
@@ -309,18 +335,58 @@ async function tests(idRaw) {
 }
 /* ---------------- post-batching gate used by Filtering / Roasting ---------------- */
 // Active only when LAB_POSTBATCH_REQUIRED=true in .env: the material's latest sample needs a moisture test that is PASS and approved.
+// Gate used by Filtering / Roasting. Active only for a material whose POST_BATCH_MOISTURE flag is ON (Material requirements).
+// Salt and any material without the flag are never blocked. The latest sample's moisture test must be PASS and approved.
+
+/* ---------------- post-batching gate used by Filtering / Roasting ---------------- */
+// Gate used by Filtering / Roasting. Active only for a material whose POST_BATCH_MOISTURE flag is ON (Material requirements).
+// Salt and any material without the flag are never blocked. The latest sample's moisture test must be PASS and approved.
 async function assertPostBatchApproved(conn, batchId, materialId, materialName) {
-  if (String(process.env.LAB_POSTBATCH_REQUIRED || '').toLowerCase() !== 'true') return;
+  const req = await labCfg().requirementsOf(conn, 'RAW_MATERIAL', materialId);
+  if (!req.POST_BATCH_MOISTURE) return;
+
   const [[s]] = await conn.query(
-    "SELECT id FROM lab_samples WHERE stage = 'POST_BATCH' AND batch_id = ? AND material_id = ? ORDER BY id DESC LIMIT 1", [batchId, materialId]);
-  const stop = (why) => { throw new AppError(`${materialName}: ${why}`, 409); };
+    "SELECT id FROM lab_samples WHERE stage = 'POST_BATCH' AND batch_id = ? AND material_id = ? ORDER BY id DESC LIMIT 1",
+    [batchId, materialId]
+  );
+
+  const stop = (why) => {
+    throw new AppError(`${materialName}: ${why}`, 409);
+  };
+
   if (!s) stop('collect the lab sample and complete the moisture test first');
+
   const [[t]] = await conn.query(
-    "SELECT result, approved_at, qc_approved_qty FROM lab_tests WHERE sample_id = ? AND test_type = 'MOISTURE' AND is_current = 1 LIMIT 1", [s.id]);
+    "SELECT result, approved_at, qc_approved_qty FROM lab_tests WHERE sample_id = ? AND test_type = 'MOISTURE' AND is_current = 1 LIMIT 1",
+    [s.id]
+  );
+
   if (!t || t.result === 'PENDING') stop('the moisture test is pending');
   if (t.result !== 'PASS') stop(`the moisture test result is ${String(t.result).replace(/_/g, ' ')}`);
   if (!t.approved_at) stop('the moisture test is waiting for approval');
   if (!(Number(t.qc_approved_qty) > 0)) stop('the moisture test approval was rejected');
 }
 
-module.exports = { createSample, saveMoisture, listSamples, STAGES ,saveMeasure, sieveDefaults,decideTest,assertBlendTestsDone,sources,tests,assertPostBatchApproved};
+// Tests the screen should offer for one sample (so the frontend needs no product-name rules)
+async function applicableTests(idRaw) {
+  const [[s]] = await pool.query('SELECT id, stage, product_id FROM lab_samples WHERE id = ?', [v.toId(idRaw, 'sample')]);
+  if (!s) throw new AppError('Sample not found', 404);
+  return { sample_id: s.id, stage: s.stage, tests: s.stage === 'POST_BLEND' ? await requiredBlendTests(pool, s.product_id) : ['MOISTURE'] };
+}
+// Helpers for entry points that do not go through process_sessions (old Filtering / Roasting forms)
+async function assertPostBatchForMaterial(conn, batchId, materialId) {
+  if (!batchId || !materialId) return;
+  const [[m]] = await conn.query('SELECT material_name FROM materials WHERE id = ?', [materialId]);
+  await assertPostBatchApproved(conn, batchId, materialId, m ? m.material_name : 'Material');
+}
+async function assertPostBatchForBatch(conn, batchId) {
+  const [rows] = await conn.query('SELECT DISTINCT bd.material_id, m.material_name FROM batching_details bd JOIN materials m ON m.id = bd.material_id WHERE bd.batch_id = ?', [batchId]);
+  for (const r of rows) await assertPostBatchApproved(conn, batchId, r.material_id, r.material_name);
+}
+
+async function required(idRaw) {
+  const [[s]] = await pool.query('SELECT stage, product_id FROM lab_samples WHERE id = ?', [v.toId(idRaw, 'sample')]);
+  if (!s) throw new AppError('Sample not found', 404);
+  return s.stage === 'POST_BLEND' ? requiredBlendTests(pool, s.product_id) : ['MOISTURE'];
+}
+module.exports = { createSample, saveMoisture, listSamples, STAGES ,saveMeasure, sieveDefaults,decideTest,assertBlendTestsDone,sources,tests,assertPostBatchApproved,applicableTests,assertPostBatchForMaterial,assertPostBatchForBatch, requiredBlendTests,required};

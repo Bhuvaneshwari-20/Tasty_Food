@@ -12,3 +12,4 @@ exports.reject = wrap((req) => svc.rejectTest(req.params.testId, req.body, req.u
 exports.invalidate = wrap((req) => svc.invalidateLot(req.params.lotId, req.body, req.user.id, req.ip));
 exports.sample = wrap((req) => svc.confirmSample(req.params.allocId, req.body, req.user.id, req.ip));
 exports.samples = wrap((req) => svc.listSamples(req.params.id));
+exports.requiredMaterials = wrap((req) => svc.requiredMaterials(req.query));

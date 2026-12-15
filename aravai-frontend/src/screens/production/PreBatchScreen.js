@@ -42,7 +42,8 @@ export default function PreBatchScreen() {
 
   return (
     <View style={s.wrap}>
-      <PageToolbar actions={<PdfButton type="prebatch" />} icon="flask-outline" title="Pre Sensory Process" desc="Sample check of the raw materials must be approved before Batching starts"
+ <PageToolbar icon="flask-outline" title="Pre Sensory Process" desc="Cooking / sensory check of raw material samples. Must be approved before Batching starts"
+
         search={search} onSearch={setSearch} placeholder="Search plan / product">
         <FilterChips options={['OPEN', 'USED', 'CANCELLED', 'ALL'].map((v) => ({ value: v, label: v === 'ALL' ? 'All' : v.charAt(0) + v.slice(1).toLowerCase() }))} value={status} onChange={setStatus} style={{ marginTop: 12 }} />
       </PageToolbar>

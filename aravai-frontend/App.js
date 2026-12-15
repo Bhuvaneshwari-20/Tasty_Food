@@ -48,6 +48,8 @@ import JobWorkHubScreen from './src/screens/jobwork/JobWorkHubScreen';
 import SemiyaProcessScreen from './src/screens/jobwork/SemiyaProcessScreen';
 import LabTestListScreen from './src/screens/lab/LabTestListScreen';
 import PostGrindingLabTestScreen from './src/screens/lab/PostGrindingLabTestScreen';
+import MoistureTestScreen from './src/screens/lab/MoistureTestScreen';
+
 import PreBatchScreen from './src/screens/production/PreBatchScreen';
 import LabConfigScreen from './src/screens/lab/LabConfigScreen';
 import TrackingBoardScreen from './src/screens/tracking/TrackingBoardScreen';
@@ -183,6 +185,7 @@ function Root() {
 
               {/* Quality and tracking */}
               <Stack.Screen name="PreBatchList" component={PreBatchScreen} options={{ title: 'Pre Batching Lab Test' }} />
+              <Stack.Screen name="MoistureTestList" component={MoistureTestScreen} options={{ title: 'Moisture Test' }} />
               <Stack.Screen name="PostGrindingLabTestList" component={PostGrindingLabTestScreen} options={{ title: 'Post Grinding Lab Test' }} />
               <Stack.Screen name="LabTestList" component={LabTestListScreen} options={{ title: 'Lab Testing & QC' }} />
               <Stack.Screen name="LabConfigList" component={LabConfigScreen} options={{ title: 'Lab Test Configuration' }} />
@@ -253,13 +256,13 @@ function Root() {
 export default function App() {
   return (
     <SafeAreaProvider>
-      <PaperProvider theme={paperTheme}>
-        <AuthProvider>
+      <AuthProvider>
+        <PaperProvider theme={paperTheme}>
           <UiProvider>
             <Root />
           </UiProvider>
-        </AuthProvider>
-      </PaperProvider>
+        </PaperProvider>
+      </AuthProvider>
     </SafeAreaProvider>
   );
 }

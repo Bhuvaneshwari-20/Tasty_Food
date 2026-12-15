@@ -506,7 +506,7 @@ async function advanceBatch(conn, batchId, user, ip) {
     await conn.query("UPDATE batch_master SET current_stage = 'ROASTING' WHERE id = ?", [batchId]);
     stage = 'ROASTING'; moved = { to: 'ROASTING' };
   }
-  // Every material is finished: it goes to Blending when ticked, else Packing when ticked, and a batch whose materials end earlier is completed.
+ // Every material is finished: it goes to Blending when ticked, else Packing when ticked, and a batch whose materials end earlier is completed.
   const finish = async (held, from) => {
     const totalKg = r3(mats.reduce((a, m) => a + finalOf(m), 0));
     const goKg = r3(mats.filter(goesOn).reduce((a, m) => a + finalOf(m), 0));
@@ -514,14 +514,15 @@ async function advanceBatch(conn, batchId, user, ip) {
     const loss = Math.max(r3(held - totalKg), 0);
     const next = mats.some((m) => m.blend) ? 'BLENDING' : (mats.some((m) => m.pack) ? 'PACKING' : 'COMPLETED');
     const keepKg = next === 'COMPLETED' ? sideKg : goKg;
-    await conn.query('UPDATE batch_master SET current_stage = ?, current_output_kg = ?, total_wastage_kg = total_wastage_kg + ? WHERE id = ?', [next, keepKg, loss, batchId]);
-    if (next === 'PACKING') {
-      const lab = require('./labTestService');
-      if (typeof lab.createForFilterOnly === 'function') await lab.createForFilterOnly(conn, { batch_id: batchId, user_id: user.id });   // Packing without Blending: the finished-product lab test is created here
+    // No Blending: the batch still goes through the finished-product lab test + QC before Packing
+    const to = next === 'PACKING' ? 'LAB_TESTING' : next;
+    await conn.query('UPDATE batch_master SET current_stage = ?, current_output_kg = ?, total_wastage_kg = total_wastage_kg + ? WHERE id = ?', [to, keepKg, loss, batchId]);
+    if (to === 'LAB_TESTING') {
+      await require('./labTestService').createForFilterOnly(conn, { batch_id: batchId, user_id: user.id });   // no typeof guard: a failure must roll the stage change back
     }
     await audit({ userId: user.id, action: 'UPDATE', table: 'batch_master', recordId: batchId, oldValues: { current_stage: from, current_output_kg: held },
-      newValues: { current_stage: next, current_output_kg: keepKg }, ip }, conn);
-    stage = next; moved = { to: next, weight_kg: keepKg };
+      newValues: { current_stage: to, current_output_kg: keepKg }, ip }, conn);
+    stage = to; moved = { to, weight_kg: keepKg };
   };
   if (['FILTERING', 'ROASTING'].includes(stage) && mats.every((m) => (!m.roast || done(m, 'ROASTING')) && (!m.needs || done(m, 'FILTERING')))) {
     const held = Number(b.current_output_kg);
