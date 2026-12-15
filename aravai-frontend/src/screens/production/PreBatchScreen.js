@@ -9,6 +9,7 @@ import { useUi } from '../../ui';
 import usePagedList from '../../hooks/usePagedList';
 import useDebounce from '../../hooks/useDebounce';
 import PageToolbar from '../../components/PageToolbar';
+import PdfButton from '../../components/PdfButton';
 import FilterChips from '../../components/FilterChips';
 import Badge from '../../components/Badge';
 import PreBatchPlanModal from '../../components/PreBatchPlanModal';
@@ -41,7 +42,7 @@ export default function PreBatchScreen() {
 
   return (
     <View style={s.wrap}>
-      <PageToolbar icon="flask-outline" title="Pre Sensory Process" desc="Sample check of the raw materials must be approved before Batching starts"
+      <PageToolbar actions={<PdfButton type="prebatch" />} icon="flask-outline" title="Pre Sensory Process" desc="Sample check of the raw materials must be approved before Batching starts"
         search={search} onSearch={setSearch} placeholder="Search plan / product">
         <FilterChips options={['OPEN', 'USED', 'CANCELLED', 'ALL'].map((v) => ({ value: v, label: v === 'ALL' ? 'All' : v.charAt(0) + v.slice(1).toLowerCase() }))} value={status} onChange={setStatus} style={{ marginTop: 12 }} />
       </PageToolbar>

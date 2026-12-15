@@ -6,6 +6,7 @@ import useLayout from '../../hooks/useLayout';
 import LoadingView from '../LoadingView';
 import EmptyView from '../EmptyView';
 import FadeIn from '../FadeIn';
+import TableExport from './TableExport';
 import { COLORS, FONT, SHADOW } from '../../theme';
 
 // ================================================================================================
@@ -111,6 +112,7 @@ export default function DataTable({
   columns, data, keyExtractor = (i) => String(i.id), onRowPress, dimRow, card,
   loading, error, onRetry, emptyIcon, emptyTitle = 'Nothing here yet', emptyMessage, emptyAction, onEmptyAction,
   refreshing, onRefresh, onEndReached, loadingMore, hasMore, total, noun = 'record', nounPlural, breakpoint = 760, header, footer,
+  exportable = true, exportTitle,
 }) {
   const { width, pad, isWide, contentWidth } = useLayout();
   const asTable = (isWide ? contentWidth : width) >= breakpoint;
@@ -130,6 +132,8 @@ export default function DataTable({
     });
   }, [data, sort, columns]);
 
+  const exportCols = columns; // every column, before narrow screens drop the optional ones
+
   if (loading) return <LoadingView />;
   if (error && !data.length) return <EmptyView error={error} onRetry={onRetry} />;
 
@@ -137,13 +141,19 @@ export default function DataTable({
   const refresh = onRefresh ? <RefreshControl refreshing={!!refreshing} onRefresh={onRefresh} colors={[COLORS.primary]} /> : undefined;
   const more = loadingMore ? <ActivityIndicator style={{ margin: 16 }} color={COLORS.primary} /> : null;
 
+  const many = nounPlural || (/(s|x|ch|sh)$/i.test(noun) ? `${noun}es` : /[^aeiou]y$/i.test(noun) ? `${noun.slice(0, -1)}ies` : `${noun}s`);
+  // Columns / Excel / PDF of the rows on the screen (web)
+  const bar = exportable
+    ? <TableExport columns={exportCols} rows={rows} source={data} hasMore={!!hasMore} noun={noun} plural={many} exportTitle={exportTitle} />
+    : null;
+
   if (!asTable) {
     return (
       <FlatList data={rows} keyExtractor={keyExtractor}
         contentContainerStyle={{ paddingHorizontal: pad, paddingTop: 8, paddingBottom: 130 }}
         ItemSeparatorComponent={() => <View style={{ height: 10 }} />}
         refreshControl={refresh} onEndReached={onEndReached} onEndReachedThreshold={0.4}
-        ListHeaderComponent={header} ListEmptyComponent={empty}
+        ListHeaderComponent={<>{header}{bar}</>} ListEmptyComponent={empty}
         ListFooterComponent={<>{more}{footer}</>}
         renderItem={({ item, index }) => (
           <ListCard index={index} spec={{ dim: dimRow ? dimRow(item) : false, ...(card ? card(item) : autoCard(columns, item)) }}
@@ -161,11 +171,11 @@ export default function DataTable({
     setSort((cur) => (cur?.key !== c.key ? { key: c.key, dir: 'asc' } : cur.dir === 'asc' ? { key: c.key, dir: 'desc' } : null));
   };
   const shown = rows.length;
-  const many = nounPlural || (/(s|x|ch|sh)$/i.test(noun) ? `${noun}es` : /[^aeiou]y$/i.test(noun) ? `${noun.slice(0, -1)}ies` : `${noun}s`);
 
   return (
     <View style={{ flex: 1, paddingHorizontal: pad, paddingTop: 14, paddingBottom: pad }}>
       {header}
+      {bar}
       <FadeIn from={8} style={[s.table, SHADOW.sm]}>
         <View style={s.head}>
           {columns.map((c) => {

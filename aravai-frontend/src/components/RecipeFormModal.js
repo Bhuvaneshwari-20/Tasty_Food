@@ -284,7 +284,7 @@ else if (bad) e.list = `Select at least one process for ${bad.name}`;
       <PageToolbar icon="book-open-variant" title="Recipe Management" desc="Ingredients of each product, the processes each one goes through, and kg needed per 1 kg"
         search={q} onSearch={setQ} placeholder="Search products"
         addLabel="Add Recipe" onAdd={(canCreate || canEdit) ? () => open(null) : null} />
-      <DataTable columns={columns} data={list.items} noun="product" total={list.total}
+      <DataTable exportable={false} columns={columns} data={list.items} noun="product" total={list.total}
         loading={list.loading} error={list.error} onRetry={list.reload} refreshing={list.refreshing} onRefresh={list.refresh}
         onEndReached={list.loadMore} loadingMore={list.loadingMore} hasMore={list.hasMore} dimRow={() => false}
         emptyIcon="book-open-variant" emptyTitle={q ? 'No match' : 'No recipes yet'} emptyMessage={q ? 'Try another name.' : 'Press "Add Recipe" to add the first product and its ingredients.'}

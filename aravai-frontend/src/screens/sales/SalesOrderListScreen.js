@@ -51,6 +51,7 @@ export default function SalesOrderListScreen({ navigation }) {
     { key: 'order_date', title: 'Date', flex: 1, optional: true, render: (it) => <CellSub text={it.order_date} sub={it.delivery_date ? `Wanted ${it.delivery_date}` : ''} /> },
     { key: 'items_text', title: 'Items', flex: 1.8, lines: 2 },
     { key: 'total_amount', title: 'Value', flex: 1, align: 'right', mono: true, strong: true, sort: (it) => Number(it.total_amount), render: (it) => money(it.total_amount) },
+    { key: 'advance', title: 'Advance', flex: 1, align: 'right', mono: true, optional: true, sort: (it) => Number(it.advance_amount || 0), render: (it) => (Number(it.advance_amount) > 0 ? money(it.advance_amount) : '—') },
     { key: 'collect', title: 'To collect', flex: 1, align: 'right', mono: true, sort: toCollect, render: (it) => (billed(it) ? money(toCollect(it)) : ''),
       color: (it) => (toCollect(it) > 0.004 ? COLORS.danger : COLORS.ok) },
     { key: 'status', title: 'Status', flex: 1.4, render: (it) => <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>{statusBadge(it)}{stockBadge(it)}</View> },

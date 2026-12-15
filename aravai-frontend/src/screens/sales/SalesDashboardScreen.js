@@ -53,6 +53,9 @@ const trendOf = (d) => {
 
 const moneyOrDash = (m, v) => (v === null || v === undefined ? '—' : m(v));
 const pctOrDash = (v) => (v === null || v === undefined ? '—' : `${Number(v.toFixed(1))}%`);
+const plural = (n, w) => `${fmt(n)} ${w}${Number(n) === 1 ? '' : 's'}`;
+// collections / advance figures come from GET /sales/dashboard -> collections{}; a missing figure shows as a dash, never as 0
+const mOrD = (v) => moneyOrDash(money, num(v));
 
 /* ======== revenue / cost / profit / margin grid ======== */
 const DEFAULT_LABELS = { revenue: 'Sales Revenue', cost: 'Cost', profit: 'Profit', margin: 'Profit Margin' };
@@ -321,12 +324,15 @@ export default function SalesDashboardScreen({ navigation }) {
     const SEC = dashboardSections(d);
     const dailyTrend = trendOf(d);
     const duo = room >= 760;          // normal | stall side by side
+    const CL = d.collections || null;
+    const advHeld = CL ? num(CL.advance_held) || 0 : 0;
+    const overdue = CL ? num(CL.overdue) || 0 : 0;
     const tiles = [
-      { icon: 'cash-register', color: COLORS.primary, label: 'Today', value: money(d.today.sales), hint: `${d.today.invoices} invoice${d.today.invoices === 1 ? '' : 's'} · ${fmt(d.today.packs)} pkt`, onPress: can('sales_invoice', 'view') ? go('InvoiceList') : undefined },
-      { icon: 'trending-up', color: COLORS.info, label: 'Net sales this month', value: money(M.net), hint: M.returns ? `Returns ${money(M.returns)}` : `${M.invoices} invoices` },
+      { icon: 'cash-register', color: COLORS.primary, label: 'Today', value: money(d.today.sales), hint: `${plural(d.today.invoices, 'invoice')} · ${fmt(d.today.packs)} pkt · without GST`, onPress: can('sales_invoice', 'view') ? go('InvoiceList') : undefined },
+      { icon: 'trending-up', color: COLORS.info, label: 'Net sales this month', value: money(M.net), hint: M.returns ? `Returns ${money(M.returns)}` : plural(M.invoices, 'invoice') },
       { icon: loss ? 'trending-down' : 'finance', color: loss ? COLORS.danger : COLORS.ok, label: loss ? 'Loss this month' : 'Profit this month', value: money(M.profit),
-        hint: M.margin_percent !== null ? `${M.margin_percent}% margin` : undefined, onPress: can('profit_report', 'view') ? go('BusinessReport') : undefined },
-      { icon: 'account-cash-outline', color: COLORS.warn, label: 'To collect', value: money(d.receivable), hint: 'from customers', onPress: can('customer_receipt', 'view') ? go('ReceiptList') : undefined },
+        hint: num(M.margin_percent) !== null ? `${pctOrDash(num(M.margin_percent))} margin` : undefined, onPress: can('profit_report', 'view') ? go('BusinessReport') : undefined },
+      { icon: 'account-cash-outline', color: COLORS.warn, label: 'To collect', value: money(d.receivable), hint: advHeld > 0 ? `Advance held ${money(advHeld)}` : overdue > 0 ? `Overdue ${money(overdue)}` : 'from customers', onPress: can('customer_receipt', 'view') ? go('ReceiptList') : undefined },
       { icon: 'keyboard-return', color: COLORS.accentDeep, label: 'Returns to settle', value: fmt(d.pending_returns.count), hint: d.pending_returns.count ? money(d.pending_returns.value) : 'none pending', onPress: can('sales_return', 'view') ? go('ReturnList') : undefined },
       { icon: 'truck-fast-outline', color: COLORS.green, label: 'In transit', value: fmt(d.dispatch.in_transit), hint: `${d.dispatch.pending_invoices} invoice${d.dispatch.pending_invoices === 1 ? '' : 's'} to send`, onPress: can('sales_dispatch', 'view') ? go('DispatchList') : undefined },
     ];
@@ -381,6 +387,69 @@ export default function SalesDashboardScreen({ navigation }) {
                   <Text style={[s.lineV, i === 4 && { color: loss ? COLORS.danger : COLORS.ok }]}>{v}</Text>
                 </View>
               ))}
+            </Card>
+          </FadeIn>
+        </View>
+
+        <View style={rowWrap}>
+          <FadeIn from={10} style={col(1.3)}>
+            <Card title="Collections & advance" icon="cash-multiple" sub="Money billed, received and still to come · this month" style={{ flex: 1 }}
+              right={can('customer_receipt', 'view') && <Pressable onPress={go('ReceiptList')}><Text style={s.link}>Receipts</Text></Pressable>}>
+              {!CL && <Text style={s.cardSub}>Collection / advance figures were not returned by the server.</Text>}
+              {[
+                ['Billed with GST (invoices)', mOrD(CL && CL.billed_with_gst), false],
+                ['  of which GST', mOrD(CL && CL.gst_billed), false],
+                ['Received against invoices', mOrD(CL && CL.received_invoice), false],
+                ['Advance received', mOrD(CL && CL.advance_received), false],
+                ['Advance adjusted in invoices', mOrD(CL && CL.advance_adjusted), false],
+                ['Advance still held (not adjusted)', mOrD(CL && CL.advance_held), true],
+                ['Invoices + opening to collect', mOrD(CL && CL.receivable_gross), false],
+                ['Net to collect (after advance)', mOrD(CL && CL.receivable_net), true],
+                [`Overdue${CL && num(CL.overdue_count) ? ` · ${plural(num(CL.overdue_count), 'invoice')}` : ''}`, mOrD(CL && CL.overdue), false],
+                ['Due in next 7 days', mOrD(CL && CL.due_7d), false],
+              ].map(([l, v, strong]) => (
+                <View key={l} style={[s.line, strong && s.lineStrong]}>
+                  <Text style={[s.lineL, strong && { color: COLORS.text, fontWeight: '700' }]}>{l}</Text>
+                  <Text style={[s.lineV, l.startsWith('Overdue') && overdue > 0 && { color: COLORS.danger }, l.startsWith('Advance still') && advHeld > 0 && { color: COLORS.info }]}>{v}</Text>
+                </View>
+              ))}
+              {!!CL && Array.isArray(CL.by_mode) && CL.by_mode.length > 0 && (
+                <Text style={[s.cardSub, { marginTop: 10 }]}>{`Received by mode: ${CL.by_mode.map((m) => `${String(m.mode).replace(/_/g, ' ').toLowerCase()} ${money(m.amount)}`).join(' · ')}`}</Text>
+              )}
+            </Card>
+          </FadeIn>
+          <FadeIn from={10} delay={60} style={col(1)}>
+            <Card title="Orders pipeline" icon="clipboard-list-outline" sub="Open sales orders and the advance taken on them" style={{ flex: 1 }}>
+              {[
+                ['Orders to accept', fmt(d.orders.to_accept)],
+                ['Orders to deliver', fmt(d.orders.to_deliver)],
+                ['Open order value (with GST)', mOrD(d.orders.open_value)],
+                ['Advance taken on open orders', mOrD(d.orders.advance_received)],
+                ['Balance to receive on delivery', mOrD(d.orders.balance_after_advance)],
+              ].map(([l, v]) => (
+                <View key={l} style={s.line}>
+                  <Text style={s.lineL}>{l}</Text>
+                  <Text style={s.lineV}>{v}</Text>
+                </View>
+              ))}
+              {Array.isArray(d.orders.open_list) && d.orders.open_list.length > 0 && (
+                <View style={{ marginTop: 10 }}>
+                  <Text style={[s.cardSub, { fontWeight: '800', marginBottom: 2 }]}>Open orders · advance taken</Text>
+                  {d.orders.open_list.map((o) => (
+                    <Pressable key={o.id} onPress={can('sales_order', 'view') ? go('SalesOrderDetail', { id: o.id }) : undefined} style={({ hovered }) => [s.rank, hovered && { backgroundColor: COLORS.surface2 }]}>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={s.rankT} numberOfLines={1}>{`${o.order_no} · ${o.customer_name}`}</Text>
+                        <Text style={s.cardSub} numberOfLines={1}>{`Order ${mOrD(o.total_amount)} · Advance ${mOrD(o.advance_amount)}`}</Text>
+                      </View>
+                      <View style={{ alignItems: 'flex-end', marginLeft: 12 }}>
+                        <Text style={[s.rankV, { marginLeft: 0, color: num(o.advance_amount) > 0 ? COLORS.info : COLORS.text }]}>{mOrD(o.advance_amount)}</Text>
+                        <Text style={s.cardSub}>{`Balance ${mOrD(o.balance)}`}</Text>
+                      </View>
+                    </Pressable>
+                  ))}
+                </View>
+              )}
+              {d.orders.open_value === undefined && <Text style={[s.cardSub, { marginTop: 8 }]}>Open order value / advance not returned by the server.</Text>}
             </Card>
           </FadeIn>
         </View>

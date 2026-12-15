@@ -5,6 +5,7 @@ import usePagedList from '../../hooks/usePagedList';
 import useDebounce from '../../hooks/useDebounce';
 import useLayout from '../../hooks/useLayout';
 import PageToolbar from '../../components/PageToolbar';
+import PdfButton from '../../components/PdfButton';
 import Badge from '../../components/Badge';
 import FilterChips from '../../components/FilterChips';
 import DataTable, { CellMain, CellSub } from '../../components/ui/DataTable';
@@ -51,7 +52,7 @@ export default function InvoiceListScreen({ navigation }) {
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
-      <PageToolbar icon="file-document-outline" title="Invoices"
+      <PageToolbar actions={<PdfButton type="sales" />} icon="file-document-outline" title="Invoices"
         desc={sum ? `${sum.count} posted · billed ${money(sum.billed)} · to collect ${money(sum.outstanding)}` : 'Made from a sales order (Make Invoice)'}
         search={search} onSearch={setSearch} placeholder="Search invoice / order / customer">
         <FilterChips value={filter} onChange={setFilter} options={FILTERS} style={{ marginTop: 12 }} />

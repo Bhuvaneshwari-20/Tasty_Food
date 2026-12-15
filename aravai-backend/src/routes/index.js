@@ -32,6 +32,7 @@ router.use('/lab-tests', require('./labTests'));
 router.use('/sales', require('./sales'));
 router.use('/stalls', require('./stalls'));
 router.use('/wastage', require('./wastage'));
+router.use('/register-reports', require('./registerReports'));
 router.use('/dashboard', require('./dashboard'));
 router.use('/batch-lab', require('./batchLab'));
 router.use('/lab-samples', require('./labSamples'));

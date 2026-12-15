@@ -131,6 +131,7 @@ export default function SalesOrderDetailScreen({ route, navigation }) {
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -4 }}>
             <Figure label="Order value" value={money(o.total_amount)} />
             <Figure label="Invoiced" value={money(o.invoiced_amount)} />
+            <Figure label="Advance received" value={money(o.advance_amount)} color={COLORS.info} />
             <Figure label="Received" value={money(o.received_amount)} color={COLORS.ok} />
             <Figure label="To collect" value={money(o.outstanding)} color={o.outstanding > 0.004 ? COLORS.danger : COLORS.ok} />
           </View>

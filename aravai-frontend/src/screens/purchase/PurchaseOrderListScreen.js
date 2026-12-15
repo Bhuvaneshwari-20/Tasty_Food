@@ -11,6 +11,7 @@ import usePagedList from '../../hooks/usePagedList';
 import useDebounce from '../../hooks/useDebounce';
 import useLayout from '../../hooks/useLayout';
 import PageToolbar from '../../components/PageToolbar';
+import PdfButton from '../../components/PdfButton';
 import Badge from '../../components/Badge';
 import DataTable, { CellMain, CellSub } from '../../components/ui/DataTable';
 import StatusFilter from '../../components/purchase/StatusFilter';
@@ -71,7 +72,7 @@ export default function PurchaseOrderListScreen({ navigation }) {
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
-      <PageToolbar icon="cart-outline" title="Purchase Orders" desc="From a selected quotation or directly from an indent"
+      <PageToolbar actions={<PdfButton type="purchase" />} icon="cart-outline" title="Purchase Orders" desc="From a selected quotation or directly from an indent"
         search={search} onSearch={setSearch} placeholder="Search PO no / vendor / indent"
         addLabel="New PO" onAdd={can('purchase_order', 'create') ? () => setShowForm(true) : null}>
         <StatusFilter groups={GROUPS} summary={list.summary} value={status} onChange={setStatus} />

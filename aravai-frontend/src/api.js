@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { API_URL } from './config';
+import { capture } from './exportData';
 
 const api = axios.create({ baseURL: API_URL, timeout: 10000 });
 let token = null;
@@ -11,6 +12,8 @@ api.interceptors.request.use((cfg) => {
   if (token) cfg.headers.Authorization = `Bearer ${token}`;
   return cfg;
 });
+
+api.interceptors.response.use(capture);
 
 export const errMsg = (e) =>
   e.response?.data?.message ||

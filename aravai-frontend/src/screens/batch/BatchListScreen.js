@@ -9,6 +9,7 @@ import { useAuth } from '../../AuthContext';
 import { useUi } from '../../ui';
 import StartBatchModal from '../../components/StartBatchModal';
 import PageToolbar from '../../components/PageToolbar';
+import PdfButton from '../../components/PdfButton';
 import StatCard from '../../components/StatCard';
 import usePagedList from '../../hooks/usePagedList';
 import useDebounce from '../../hooks/useDebounce';
@@ -118,7 +119,7 @@ export default function BatchListScreen({ navigation }) {
 
   return (
     <View style={s.wrap}>
-      <PageToolbar icon="scale-balance" title="Batch Management" desc="Create and track production batches" count={list.total} noun="batch" search={search} onSearch={setSearch}
+      <PageToolbar actions={<PdfButton type="batching" />} icon="scale-balance" title="Batch Management" desc="Create and track production batches" count={list.total} noun="batch" search={search} onSearch={setSearch}
         placeholder="Search batch no / product" addLabel="Direct Batch" onAdd={can('batching', 'create') ? () => setShowStart(true) : null}>
         {!isPhone && (
           <View style={s.stats}>

@@ -8,6 +8,7 @@ import usePagedList from '../../hooks/usePagedList';
 import useDebounce from '../../hooks/useDebounce';
 import useLayout from '../../hooks/useLayout';
 import PageToolbar from '../../components/PageToolbar';
+import PdfButton from '../../components/PdfButton';
 import StatCard from '../../components/StatCard';
 import Badge from '../../components/Badge';
 import FilterChips from '../../components/FilterChips';
@@ -88,7 +89,7 @@ export function StallListView({ navigation, dashboard }) {
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
-      <PageToolbar icon={dashboard ? 'view-dashboard-outline' : 'storefront-outline'} title={dashboard ? 'Stall Dashboard' : 'Stalls'} desc={desc}
+      <PageToolbar actions={<PdfButton type="stall" />} icon={dashboard ? 'view-dashboard-outline' : 'storefront-outline'} title={dashboard ? 'Stall Dashboard' : 'Stalls'} desc={desc}
         search={search} onSearch={setSearch} placeholder="Search stall no / company / name / location"
         addLabel="New Stall" onAdd={!dashboard && can('stall', 'create') ? () => setShowForm(true) : null}>
         {dashboard && (

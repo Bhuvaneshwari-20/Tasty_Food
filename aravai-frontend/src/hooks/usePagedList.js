@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import api, { errMsg } from '../api';
+import { registerPaged } from '../exportData';
 
 // Loads a paginated list from the backend. Reloads automatically when `params` change.
 export default function usePagedList(path, params) {
@@ -41,6 +42,7 @@ export default function usePagedList(path, params) {
   }, [path, key]);
 
   useEffect(() => { fetchPage(1, 'initial'); }, [fetchPage]);
+  useEffect(() => { registerPaged(items, { path, params }); }, [items, path, key]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const ref = useRef(fetchPage);
   ref.current = fetchPage;
