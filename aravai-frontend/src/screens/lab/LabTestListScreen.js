@@ -19,13 +19,20 @@ export default function LabTestListScreen({ fixedStage } = {}) {   // fixedStage
   const [openId, setOpenId] = useState(null);
   const list = usePagedList('/lab-tests', { stage, result: result === 'ALL' ? undefined : result, search: dSearch || undefined });
 
-  const columns = [
-    { key: 'test_no', title: 'Test', flex: 1.6, render: (t) => <CellMain title={t.test_no} sub={subOf(t)} icon="flask-outline" color="#C2410C" /> },
-    { key: 'attempt_no', title: 'Attempt', flex: 0.6, align: 'right', mono: true },
-    { key: 'tested_qty', title: 'Qty', flex: 0.8, align: 'right', mono: true, render: (t) => (t.tested_qty == null ? '-' : fmt(t.tested_qty)) },
-    { key: 'result', title: 'Lab result', flex: 1, render: (t) => <Badge tone={RESULT_TONE[t.result]} text={label(t.result)} /> },
-    { key: 'qc', title: 'Approval', flex: 1.2, render: (t) => <Text style={s.sub}>{qcLabel(t) || '-'}</Text> },
-  ];
+ const columns = [
+  { key: 'test_no', title: 'Test', flex: 1.6, render: (t) => <CellMain title={t.test_no} sub={subOf(t)} icon="flask-outline" color="#C2410C" /> },
+
+  ...(fixedStage ? [
+    { key: 'po_date', title: 'PO date', flex: 0.9, render: (t) => t.po_date || '-' },
+    { key: 'vendor_name', title: 'Vendor', flex: 1.3, render: (t) => t.vendor_name || '-' },
+    { key: 'po_ordered_qty', title: 'Ordered', flex: 0.8, align: 'right', mono: true, render: (t) => (t.po_ordered_qty == null ? '-' : fmt(t.po_ordered_qty)) },
+  ] : []),
+
+  { key: 'attempt_no', title: 'Attempt', flex: 0.6, align: 'right', mono: true },
+  { key: 'tested_qty', title: 'Qty', flex: 0.8, align: 'right', mono: true, render: (t) => (t.tested_qty == null ? '-' : fmt(t.tested_qty)) },
+  { key: 'result', title: 'Lab result', flex: 1, render: (t) => <Badge tone={RESULT_TONE[t.result]} text={label(t.result)} /> },
+  { key: 'qc', title: 'Approval', flex: 1.2, render: (t) => <Text style={s.sub}>{qcLabel(t) || '-'}</Text> },
+];
 
   return (
     <View style={s.wrap}>

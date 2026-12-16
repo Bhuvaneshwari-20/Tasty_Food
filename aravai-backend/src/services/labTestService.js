@@ -10,6 +10,7 @@ const v = require('../utils/validate');
 const P = require('../utils/purchaseCommon');
 const S = require('../utils/labSpecial');
 const orders = require('./purchaseOrderService');
+const F = require('../utils/labFormulas');
 
 const STAGES = ['RAW_MATERIAL', 'FINISHED_PRODUCT'];
 const RESULTS = ['PENDING', 'PASS', 'FAIL', 'HOLD', 'RETEST_REQUIRED'];
@@ -34,7 +35,163 @@ const judge = (actual, min, max) => {
   return (min == null || a >= Number(min)) && (max == null || a <= Number(max)) ? 1 : 0;
 };
 const dupMsg = (e, text) => { if (e && e.code === 'ER_DUP_ENTRY') throw new AppError(text, 409); throw e; };
+/* =============================== Purchase test selection =============================== */
+const PURCHASE_TESTS = [['MOISTURE', 'Moisture Test'], ['CURCUMIN', 'Curcumin Test'], ['COLOUR', 'Colour Test'],
+  ['SIEVE', 'Sieve Test'], ['HEAT', 'Heat Test'], ['PIPERINE', 'Piperine Test']];
+const PT_LABEL = Object.fromEntries(PURCHASE_TESTS);
+const PT_CODES = PURCHASE_TESTS.map(([c]) => c);
+const filled = (x) => x !== undefined && x !== null && String(x).trim() !== '';
+const jsonOf = (x) => { if (x == null) return null; if (typeof x === 'string') { try { return JSON.parse(x); } catch (e) { return null; } } return x; };
+const selOf = (x) => { const j = jsonOf(x); return Array.isArray(j) ? j : null; };
 
+// tests an admin made available for a material (Lab Test Configuration)
+async function availableTests(db, materialId) {
+  if (!materialId) return [];
+  const [rows] = await db.query('SELECT test_code, is_default FROM lab_material_tests WHERE material_id = ? AND is_available = 1', [materialId]);
+  const by = new Map(rows.map((r) => [r.test_code, Number(r.is_default) === 1]));
+  return PT_CODES.filter((c) => by.has(c)).map((c) => ({ code: c, label: PT_LABEL[c], default: by.get(c) }));
+}
+const modeFor = async (db, materialId) => ((await availableTests(db, materialId)).length ? 'SELECT' : null);
+
+// one selected test: same formulas as before (labFormulas.js / labSpecial.js), nothing re-implemented
+function calcComponent(code, x) {
+  x = x || {};
+  try {
+    if (code === 'MOISTURE') {
+      const ok = ['empty_dish_g', 'tar_g', 'moisture_g'].every((k) => filled(x[k]));
+      return ok ? { complete: true, results: F.moisture(x) } : { complete: false };
+    }
+    if (code === 'SIEVE') {
+      const rows = Array.isArray(x.rows) ? x.rows : [];
+      const ok = rows.length > 0 && rows.every((r) => filled(r.retained_g) || (filled(r.gross_g) && filled(r.tare_g)));
+      const sampleG = filled(x.sample_g) ? Number(x.sample_g) : 500;
+      if (!(sampleG > 0)) throw new Error('Sample weight must be more than 0');
+      return ok ? { complete: true, results: F.sieve(rows, sampleG) } : { complete: false };
+    }
+    const out = S.evaluate([code], { [code]: x });      // CURCUMIN / COLOUR / HEAT / PIPERINE
+    return out.missing.length ? { complete: false } : { complete: true, results: out.results[code] };
+  } catch (e) { throw new AppError(`${PT_LABEL[code]}: ${e.message}`); }
+}
+
+async function getMaterialTests(materialIdRaw, db = pool) {
+  const materialId = v.toId(materialIdRaw, 'material');
+  const name = await refName(db, 'RAW_MATERIAL', materialId);
+  const [rows] = await db.query('SELECT test_code, is_available, is_default FROM lab_material_tests WHERE material_id = ?', [materialId]);
+  const by = new Map(rows.map((r) => [r.test_code, r]));
+  return {
+    material_id: materialId, name,
+    tests: PT_CODES.map((code) => { const r = by.get(code); return { code, label: PT_LABEL[code], available: !!r && Number(r.is_available) === 1, default: !!r && Number(r.is_available) === 1 && Number(r.is_default) === 1 }; }),
+  };
+}
+
+async function setMaterialTests(materialIdRaw, body, userId, ip) {
+  const materialId = v.toId(materialIdRaw, 'material');
+  const input = body && body.tests;
+  if (!input || typeof input !== 'object' || Array.isArray(input) || !Object.keys(input).length) throw new AppError('Send the tests to change');
+  const changes = Object.entries(input).map(([k, val]) => {
+    const code = String(k).toUpperCase();
+    if (!PT_CODES.includes(code)) throw new AppError(`${k} is not a purchase lab test`);
+    const available = flag(val && val.available, `${code} available`);
+    const def = val && val.default !== undefined ? flag(val.default, `${code} default`) : 0;
+    return [code, available, available ? def : 0];        // not available = never a default
+  });
+  return withTransaction(async (conn) => {
+    const before = await getMaterialTests(materialId, conn);
+    for (const [code, available, def] of changes) {
+      await conn.query(
+        `INSERT INTO lab_material_tests (material_id, test_code, is_available, is_default, updated_by) VALUES (?,?,?,?,?)
+         ON DUPLICATE KEY UPDATE is_available = VALUES(is_available), is_default = VALUES(is_default), updated_by = VALUES(updated_by)`,
+        [materialId, code, available, def, userId]);
+    }
+    const after = await getMaterialTests(materialId, conn);
+    await audit({ userId, action: 'UPDATE', table: 'lab_material_tests', recordId: materialId, oldValues: before.tests, newValues: after.tests, ip }, conn);
+    return after;
+  });
+}
+
+// the tester ticks the tests, then presses Start testing. Locked after the first Save (Retest chooses again).
+async function setSelection(idRaw, body, userId, ip) {
+  const id = v.toId(idRaw, 'lab test');
+  const list = Array.isArray(body && body.tests) ? [...new Set(body.tests.map((c) => String(c).toUpperCase()))] : null;
+  if (!list || !list.length) throw new AppError('Select at least one lab test');
+  return withTransaction(async (conn) => {
+    const [[t]] = await conn.query('SELECT * FROM lab_tests WHERE id = ? FOR UPDATE', [id]);
+    if (!t) throw new AppError('Lab test not found', 404);
+    if (t.stage !== 'RAW_MATERIAL' || t.test_mode !== 'SELECT') throw new AppError('Test selection is not used for this test', 409);
+    if (!t.is_current || !['PENDING', 'HOLD'].includes(t.result)) throw new AppError('This test is already finished. Use Retest', 409);
+    const [[c]] = await conn.query('SELECT COUNT(*) AS n FROM lab_test_components WHERE test_id = ?', [id]);
+    if (Number(c.n) > 0) throw new AppError('Results are already saved, so the selection is locked. Use Retest to choose again', 409);
+    const av = new Set((await availableTests(conn, t.material_id)).map((a) => a.code));
+    for (const code of list) if (!av.has(code)) throw new AppError(`${PT_LABEL[code] || code} is not available for this material`);
+    const chosen = PT_CODES.filter((c2) => list.includes(c2));
+    await conn.query('UPDATE lab_tests SET selected_tests = ? WHERE id = ?', [JSON.stringify(chosen), id]);
+    await audit({ userId, action: 'UPDATE', table: 'lab_tests', recordId: id, newValues: { selected_tests: chosen }, ip }, conn);
+    return get(id, conn);
+  });
+}
+
+// Save the readings of the SELECTED tests. Parent result: any FAIL = FAIL, all selected PASS = PASS, otherwise PENDING.
+async function saveSelected(conn, t, body, userId, ip) {
+  const sel = selOf(t.selected_tests);
+  if (!sel || !sel.length) throw new AppError('Select the required lab tests and press Start testing first', 409);
+  const input = body.components && typeof body.components === 'object' && !Array.isArray(body.components) ? body.components : null;
+  if (!input || !Object.keys(input).length) throw new AppError('Enter the readings of the selected tests');
+  const entries = Object.entries(input).map(([k, x]) => [String(k).toUpperCase(), x || {}]);
+  for (const [code] of entries) if (!sel.includes(code)) throw new AppError(`${PT_LABEL[code] || code} was not selected for this test`, 409);
+
+  const [cur] = await conn.query('SELECT * FROM lab_test_results WHERE test_id = ?', [t.id]);
+  for (const [code, x] of entries) {
+    const label = PT_LABEL[code];
+    const result = P.enumOf(x.result || 'PENDING', ['PENDING', 'PASS', 'FAIL'], `${label} result`);
+    const inputs = x.inputs && typeof x.inputs === 'object' ? x.inputs : {};
+    const obs = v.optStr(x.observations, `${label} observations`, 500);
+    const c = calcComponent(code, inputs);
+    if (['PASS', 'FAIL'].includes(result) && !c.complete) throw new AppError(`Enter all the readings of the ${label} before marking ${result}`);
+    if (code === 'MOISTURE' && c.complete) {                // existing configured limits still apply
+      for (const row of cur.filter((r) => /moisture/i.test(r.name))) {
+        const ok = judge(c.results.moisture_pct, row.min_value, row.max_value);
+        await conn.query('UPDATE lab_test_results SET actual_value = ?, is_ok = ? WHERE id = ?', [c.results.moisture_pct, ok, row.id]);
+        if (ok === 0 && result === 'PASS') throw new AppError(`Moisture ${c.results.moisture_pct} % is outside its limit. It cannot be marked PASS`);
+      }
+    }
+    await conn.query(
+      `INSERT INTO lab_test_components (test_id, test_code, result, inputs_json, results_json, observations, tested_by) VALUES (?,?,?,?,?,?,?)
+       ON DUPLICATE KEY UPDATE result = VALUES(result), inputs_json = VALUES(inputs_json), results_json = VALUES(results_json),
+         observations = VALUES(observations), tested_by = VALUES(tested_by)`,
+      [t.id, code, result, JSON.stringify(inputs), c.results ? JSON.stringify(c.results) : null, obs, userId]);
+  }
+
+  const [all] = await conn.query('SELECT * FROM lab_test_components WHERE test_id = ?', [t.id]);
+  const by = new Map(all.map((r) => [r.test_code, r]));
+  const result = purchaseParentResult(sel, all);
+  const states = sel.map((c) => (by.get(c) ? by.get(c).result : 'PENDING'));
+
+  // keep the old columns filled from the moisture test (existing reports read them)
+  let tare = null; let total = null; let finalW = null; let sampleG = null; let moisture = null; let temp = null; let started = null; let ended = null; let duration = null;
+  const mc = by.get('MOISTURE');
+  if (mc) {
+    const mi = jsonOf(mc.inputs_json) || {}; const mr = jsonOf(mc.results_json);
+    tare = optNum(mi.empty_dish_g, 'Empty dish weight', { max: 100000 });
+    total = optNum(mi.tar_g, 'Tar weight', { max: 100000 });
+    finalW = optNum(mi.moisture_g, 'Weight after drying', { max: 100000 });
+    temp = optNum(mi.temperature_c, 'Temperature', { max: 5000 });
+    started = dt(mi.started_at, 'Drying start time'); ended = dt(mi.ended_at, 'Drying end time');
+    if (started && ended && ms(ended) < ms(started)) throw new AppError('Drying end time cannot be before the start time');
+    if (started && ended) duration = Math.round(((ms(ended) - ms(started)) / 60000) * 100) / 100;
+    if (mr) { sampleG = mr.sample_g; moisture = mr.moisture_pct; }
+  }
+  const observations = body.observations !== undefined ? v.optStr(body.observations, 'Observations', 500) : t.observations;
+  const key = ['PASS', 'FAIL'].includes(result) ? null : t.active_key;     // same rule as before: a finished test frees the PO line key
+  await conn.query(
+    `UPDATE lab_tests SET sample_weight_g = COALESCE(?, sample_weight_g), tare_weight_g = COALESCE(?, tare_weight_g), total_weight_g = COALESCE(?, total_weight_g),
+       final_weight_g = COALESCE(?, final_weight_g), moisture_pct = COALESCE(?, moisture_pct), temperature_c = COALESCE(?, temperature_c),
+       started_at = COALESCE(?, started_at), ended_at = COALESCE(?, ended_at), duration_min = COALESCE(?, duration_min),
+       observations = ?, result = ?, tested_by = ?, active_key = ? WHERE id = ?`,
+    [sampleG, tare, total, finalW, moisture, temp, started, ended, duration, observations, result, userId, key, t.id]);
+  await audit({ userId, action: 'UPDATE', table: 'lab_tests', recordId: t.id, oldValues: { result: t.result },
+    newValues: { result, tests: Object.fromEntries(sel.map((c, i) => [c, states[i]])) }, ip }, conn);
+  return get(t.id, conn);
+}
 /* =============================== Configuration =============================== */
 async function refName(db, stage, refId) {
   if (stage === 'RAW_MATERIAL') {
@@ -238,13 +395,14 @@ async function lookups() {
 const HEAD = `
   SELECT t.*, DATE_FORMAT(t.started_at, '%Y-%m-%d %H:%i:%s') AS started_s, DATE_FORMAT(t.ended_at, '%Y-%m-%d %H:%i:%s') AS ended_s,
          m.material_code, m.material_name, p.product_name, b.batch_no, b.fp_qc_status, b.current_stage AS batch_stage,
-         po.po_number, pd.material_description, pd.unit AS po_unit, tu.full_name AS tested_by_name, au.full_name AS approved_by_name
-    FROM lab_tests t
+         po.po_number, pd.material_description, pd.unit AS po_unit, tu.full_name AS tested_by_name, au.full_name AS approved_by_name         po.po_number, DATE_FORMAT(po.po_date, '%Y-%m-%d') AS po_date, po.vendor_id, vn.vendor_name, pd.ordered_qty AS po_ordered_qty,
+         pd.material_description, pd.unit AS po_unit, tu.full_name AS tested_by_name, au.full_name AS approved_by_nameab_tests t
     LEFT JOIN materials m ON m.id = t.material_id
     LEFT JOIN product_master p ON p.id = t.product_id
     LEFT JOIN batch_master b ON b.id = t.batch_id
     LEFT JOIN purchase_order_master po ON po.id = t.po_id
     LEFT JOIN purchase_order_details pd ON pd.id = t.po_detail_id
+        LEFT JOIN vendors vn ON vn.id = po.vendor_id
     LEFT JOIN users tu ON tu.id = t.tested_by
     LEFT JOIN users au ON au.id = t.approved_by`;
 
@@ -267,14 +425,36 @@ async function get(idRaw, db = pool) {
   const [hist] = await db.query(
     `SELECT t.id, t.test_no, t.attempt_no, t.result, t.is_current, t.qc_approved_qty, t.created_at,
             DATE_FORMAT(t.started_at, '%Y-%m-%d %H:%i:%s') AS started_at, DATE_FORMAT(t.ended_at, '%Y-%m-%d %H:%i:%s') AS ended_at,
-            t.observations, tu.full_name AS tested_by_name
+            t.observations, t.selected_tests, tu.full_name AS tested_by_name
        FROM lab_tests t LEFT JOIN users tu ON tu.id = t.tested_by
       WHERE t.root_test_id = ? ORDER BY t.attempt_no`, [t.root_test_id || t.id]);
-  t.history = hist;
+  t.history = hist.map((h) => ({
+  ...h,
+  selected_tests: selOf(h.selected_tests),
+}));
   if (t.stage === 'FINISHED_PRODUCT' && t.blending_id) {
     const [ing] = await db.query(
       'SELECT ingredient_name, ingredient_weight FROM blending_ingredients WHERE blending_id = ? ORDER BY id', [t.blending_id]);
     t.input_materials = ing.map((i) => ({ name: i.ingredient_name, weight: Number(i.ingredient_weight) }));
+  }
+    if (t.stage === 'RAW_MATERIAL') {
+    t.selected_tests = selOf(t.selected_tests);
+    if (t.test_mode === 'SELECT') {
+      t.available_tests = await availableTests(db, t.material_id);
+      const [comps] = await db.query('SELECT * FROM lab_test_components WHERE test_id = ? ORDER BY id', [id]);
+      t.components = comps;
+            const sel = t.selected_tests;                      // already parsed above
+      const codes = PT_CODES.filter((c) => t.available_tests.some((a) => a.code === c) || (sel || []).includes(c));
+      t.test_states = codes.map((c) => ({
+        code: c, label: PT_LABEL[c],
+        state: sel == null ? 'NOT_SELECTED'
+          : sel.includes(c) ? ((comps.find((x) => x.test_code === c) || {}).result || 'PENDING')
+          : 'SKIPPED',
+      }));
+      t.computed_result = purchaseParentResult(sel, comps);
+      t.selection_locked = comps.length > 0 || !t.is_current || !['PENDING', 'HOLD'].includes(t.result);
+      t.sieve_rows = t.available_tests.some((a) => a.code === 'SIEVE') ? F.sieveRows(F.MESH_OTHER) : [];
+    }
   }
   return t;
 }
@@ -406,6 +586,8 @@ async function createRawMaterial(body, userId, ip) {
       id = r.insertId;
     } catch (e) { dupMsg(e, 'A lab test for this PO item is already open. Finish it (PASS / FAIL) first'); }
     await conn.query('UPDATE lab_tests SET root_test_id = ? WHERE id = ?', [id, id]);
+        const mode = await modeFor(conn, pd.material_id);
+    if (mode) await conn.query('UPDATE lab_tests SET test_mode = ? WHERE id = ?', [mode, id]);
     if (conf) await copyParams(conn, id, conf.params.map((p) => ({ parameter_id: p.id, ...p })));
     await audit({ userId, action: 'CREATE', table: 'lab_tests', recordId: id, newValues: { test_no: no, po_id: po.id, po_detail_id: poDetailId, qty }, ip }, conn);
     return get(id, conn);
@@ -435,6 +617,8 @@ async function createForPo(conn, poId, userId, ip) {
          VALUES (?, 'RAW_MATERIAL', 1, 1, ?,?,?,?,?,?, 'PENDING', ?, ?)`,
         [no, pd.material_id, poId, pd.id, qty, conf ? conf.cfg.sample_weight_g : null, conf ? conf.cfg.temperature_c : null, `RM-${pd.id}`, userId]);
       await conn.query('UPDATE lab_tests SET root_test_id = ? WHERE id = ?', [r.insertId, r.insertId]);
+      const mode = await modeFor(conn, pd.material_id);
+      if (mode) await conn.query('UPDATE lab_tests SET test_mode = ? WHERE id = ?', [mode, r.insertId]);
       if (conf) await copyParams(conn, r.insertId, conf.params.map((p) => ({ parameter_id: p.id, ...p })));
       await audit({ userId, action: 'CREATE', table: 'lab_tests', recordId: r.insertId, newValues: { test_no: no, po_id: poId, po_detail_id: pd.id, qty, auto: true }, ip }, conn);
       made.push(no);
@@ -456,7 +640,7 @@ async function saveResults(idRaw, body, userId, ip) {
     // a pre-batch test that passed but is still waiting for lab approval can still be corrected
     const correctable = t.stage === 'PRE_BATCH' && t.result === 'PASS' && !t.approved_at;
     if (!['PENDING', 'HOLD'].includes(t.result) && !correctable) throw new AppError(`Result is already ${t.result.replace(/_/g, ' ')}. Use Retest to test again`);
-
+    if (t.test_mode === 'SELECT') return saveSelected(conn, t, body, userId, ip);   // new purchase tests: one result per selected test
     const has = (k) => body[k] !== undefined;
     const isPre = t.stage === 'PRE_BATCH';   // cooking / sensory check: legacy moisture columns are kept as saved, never edited
     const sample = has('sample_weight_g') ? optNum(body.sample_weight_g, 'Sample weight', { max: 100000 }) : toNum(t.sample_weight_g);
@@ -643,6 +827,10 @@ async function retest(idRaw, body, userId, ip) {
     if (t.stage !== 'SAMPLE') {
       await copyParams(conn, nid, old);
     }
+        if (t.test_mode) {   // the new attempt starts with the same selection and may still change it before its first Save
+      await conn.query('UPDATE lab_tests SET test_mode = ?, selected_tests = ? WHERE id = ?',
+        [t.test_mode, t.selected_tests == null ? null : JSON.stringify(selOf(t.selected_tests)), nid]);
+    }
     if (t.stage === 'FINISHED_PRODUCT') {
       await conn.query("UPDATE batch_master SET fp_qc_status = 'PENDING', fp_qc_approved_kg = NULL WHERE id = ? AND fp_qc_status IN ('REJECTED','HOLD','PENDING')", [t.batch_id]);
     }
@@ -695,7 +883,16 @@ async function qcReject(idRaw, body, userId, ip) {
     return get(id, conn);
   });
 }
-
+// Parent result of a SELECT-mode purchase test. ONLY the tests selected for THIS test count.
+// Unselected tests are never read here, and the list of available tests is never used for approval.
+function purchaseParentResult(selected, components) {
+  const by = new Map((components || []).map((c) => [c.test_code, c.result]));
+  const states = (selected || []).map((c) => by.get(c) || 'PENDING');
+  if (!states.length) return 'PENDING';
+  if (states.includes('FAIL')) return 'FAIL';
+  if (states.every((s) => s === 'PASS')) return 'PASS';
+  return 'PENDING';
+}
 module.exports = { lookups, listConfigs, getConfig, createConfig, updateConfig, list, get, createRawMaterial, createForBlending, createForFilterOnly,
   saveResults, createForLot, retest, qcApprove, qcReject, requiresRawTest, createForBatchDetail, createForPo,
-  REQ_TYPES, requirementsOf, getRequirements, setRequirements };
+  REQ_TYPES, requirementsOf, getRequirements, setRequirements ,getMaterialTests, setMaterialTests, setSelection, PURCHASE_TESTS,purchaseParentResult};

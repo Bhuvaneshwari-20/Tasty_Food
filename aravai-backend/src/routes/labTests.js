@@ -20,6 +20,9 @@ router.post('/grn-lines/:lineId/qc-reject', authorize('qc', 'approve'), c.grnQcR
 // Tests
 router.get('/', authorizeAny(['lab_test', 'qc'], 'view'), c.list);
 router.post('/raw-material', authorize('lab_test', 'create'), c.createRawMaterial);
+router.get('/material-tests/:materialId', authorizeAny(['lab_config', 'lab_test'], 'view'), c.getMaterialTests);
+router.put('/material-tests/:materialId', authorize('lab_config', 'edit'), c.setMaterialTests);
+router.put('/:id/selection', authorize('lab_test', 'create'), c.setSelection);
 router.get('/:id', authorizeAny(['lab_test', 'qc'], 'view'), c.get);
 router.put('/:id/results', authorize('lab_test', 'create'), c.saveResults);
 router.post('/:id/retest', authorize('lab_test', 'edit'), c.retest);
