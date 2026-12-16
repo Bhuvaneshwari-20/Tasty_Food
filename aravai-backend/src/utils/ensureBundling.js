@@ -1,5 +1,6 @@
-// Adds what Bundling needs if it is missing. Safe to run on every start.
+// Adds what Bundling and Packing covers need if it is missing. Safe to run on every start.
 //  - product_packing_rates.pcs_per_bundle / bag_kg / hsn_code : fixed packets, bag in kg and HNS code for each pack size (SKU)
+//  - product_packing_rates.cover_material_id / cover_weight_g : packing cover (Material Stock) and weight of one cover for each pack size
 //  - bundling_details                                         : one row per bundling entry
 //  - bundling_bag_weights                                     : one row per bag (weight + scale photo + photo check result)
 //      photo_match : 1 = the photo read the same weight that was typed, 0 = it did not, NULL = not checked
@@ -15,7 +16,15 @@ module.exports = async (pool) => {
   await addColumn('product_packing_rates', 'pcs_per_bundle', 'INT NULL AFTER weight_grams');
   await addColumn('product_packing_rates', 'bag_kg', 'DECIMAL(10,3) NULL AFTER pcs_per_bundle');
   await addColumn('product_packing_rates', 'hsn_code', 'VARCHAR(7) NULL AFTER bag_kg');
-
+  await addColumn('product_packing_rates', 'cover_material_id', 'INT NULL AFTER hsn_code');
+  await addColumn('product_packing_rates', 'cover_weight_g', 'DECIMAL(10,3) NULL AFTER cover_material_id');
+  // Material Master: Raw material / Cover. Existing materials with "cover" in the name become Cover once, when the column is first added.
+  const [mt] = await pool.query(
+    `SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'materials' AND COLUMN_NAME = 'material_type'`);
+  if (!mt.length) {
+    await pool.query("ALTER TABLE materials ADD COLUMN material_type VARCHAR(10) NOT NULL DEFAULT 'RAW'");
+    await pool.query("UPDATE materials SET material_type = 'COVER' WHERE material_name LIKE '%cover%'");
+  }
   await pool.query(`
     CREATE TABLE IF NOT EXISTS bundling_details (
       id                 INT AUTO_INCREMENT PRIMARY KEY,

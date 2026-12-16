@@ -54,7 +54,7 @@ const shapeHead = (r) => {
 async function loadLines(db, poId) {
   const [rows] = await db.query(
     `SELECT d.*, idd.required_qty AS indent_required_qty, idd.specification, idd.machine_name, idd.machine_model, idd.machine_ref,
-            m.material_code, m.unit AS material_unit,
+            m.material_code, m.unit AS material_unit, m.material_type,
             COALESCE(g.received, 0) AS received_qty, COALESCE(g.accepted, 0) AS accepted_qty, COALESCE(g.rejected, 0) AS rejected_qty
        FROM purchase_order_details d
        LEFT JOIN indent_details idd ON idd.id = d.indent_detail_id
@@ -81,6 +81,7 @@ async function loadLines(db, poId) {
         const lx = labBy.get(r.id);
     o.lab_required = !!(r.material_id && needLab && !free.has(r.material_id));
     o.direct_fg = links.get(r.material_id) || null;
+    o.is_cover = String(r.material_type || '').toUpperCase() === 'COVER';
     o.lab_passed_free = lx ? P.r3(lx.passed_free) : 0;
     o.lab_open_tests = lx ? Number(lx.open_tests) : 0;
     o.lab_failed_tests = lx ? Number(lx.failed_tests) : 0;
