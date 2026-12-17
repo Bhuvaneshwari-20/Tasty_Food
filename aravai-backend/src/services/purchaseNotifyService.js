@@ -33,7 +33,7 @@ const uniq = (ids, except) => [...new Set(ids.map(Number).filter((n) => Number.i
 // send one alert to the given users (minus the person who did the action)
 async function send(userIds, o, actorId) {
   try {
-    const ids = uniq(await userIds, actorId);
+   const ids = uniq([...(await userIds), actorId]);   // the person who did the action also gets the alert
     if (!ids.length) return { created: 0 };
     return await notifications.notify({ phone: false, ...o, userIds: ids });
   } catch (e) {
@@ -116,9 +116,17 @@ const grnPosted = (g, poCreatedBy, actorId) => send(
     screen: 'PurchaseOrderDetail', params: { id: g.po_id }, dedupeKey: `GRN_POSTED:${g.id}`,
   }, actorId);
 
+const poEmailed = (p, r, actorId) => send([p.created_by], {
+  type: r.sent ? 'PO_EMAILED' : 'PO_EMAIL_FAILED',
+  severity: r.sent ? 'success' : 'danger',
+  title: r.sent ? 'PO e-mail sent' : 'PO e-mail not sent',
+  message: `${p.po_number} to ${p.vendor_name}: ${r.message}`,
+  screen: 'PurchaseOrderDetail', params: { id: p.id }, dedupeKey: `PO_EMAIL:${p.id}:${stamp()}`,
+}, actorId);
+
 module.exports = {
   usersWith, approverIds,
   indentPending, indentDecided, reEditRequested, reEditDecided,
   quotationPending, quotationApproved, quotationRejected,
-  poPending, poDecided, grnPosted,
+  poPending, poDecided, poEmailed, grnPosted,
 };

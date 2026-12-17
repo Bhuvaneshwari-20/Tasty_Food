@@ -121,7 +121,19 @@ async function list(q) {
   if (q.status) { where.push('p.status IN (?)'); args.push(String(q.status).toUpperCase().split(',').map((s) => s.trim()).filter(Boolean)); }
   if (q.vendor_id) { where.push('p.vendor_id = ?'); args.push(v.toId(q.vendor_id, 'vendor id')); }
   if (q.indent_id) { where.push('p.indent_id = ?'); args.push(v.toId(q.indent_id, 'indent id')); }
-  if (q.receivable === 'true') { where.push('p.status IN (?)'); args.push(P.PO_RECEIVABLE); }
+ if (q.receivable === 'true') {
+  where.push('p.status IN (?)'); args.push(P.PO_RECEIVABLE);
+  // raw material PO: show in GRN only when the lab test is finished and passed
+  where.push(`(i.indent_type <> 'RAW_MATERIAL' OR (
+    NOT EXISTS (SELECT 1 FROM lab_tests lt WHERE lt.po_id = p.id AND lt.stage = 'RAW_MATERIAL' AND lt.is_current = 1
+                AND lt.result IN ('PENDING','HOLD','RETEST_REQUIRED'))
+    AND (
+      EXISTS (SELECT 1 FROM lab_tests lt WHERE lt.po_id = p.id AND lt.stage = 'RAW_MATERIAL' AND lt.is_current = 1
+              AND lt.result = 'PASS' AND lt.tested_qty - lt.consumed_qty > 0)
+      OR NOT EXISTS (SELECT 1 FROM lab_tests lt WHERE lt.po_id = p.id AND lt.stage = 'RAW_MATERIAL' AND lt.is_current = 1)
+    )
+  ))`);
+}
   if (q.payable === 'true') { where.push('p.status IN (?)'); args.push(P.PO_PAYABLE); }
   const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const from = 'FROM purchase_order_master p JOIN indent_master i ON i.id = p.indent_id JOIN vendors vn ON vn.id = p.vendor_id LEFT JOIN quotation_master q ON q.id = p.quotation_id';
@@ -293,7 +305,7 @@ async function decide(idRaw, body, userId, ip) {
   });
     alerts.poDecided(out, approve, remarks, userId);
   if (approve) { // the approved PO goes to the vendor by e-mail (a mail problem never fails the approval)
-    try { out.email = await mail.sendPurchaseOrder(id); } catch (e) { console.error('PO vendor email:', e.message); }
+   try { out.email = await mail.sendPurchaseOrder(id); alerts.poEmailed(out, out.email, userId); } catch (e) { console.error('PO vendor email:', e.message); }
   }
   return out;
 }
@@ -402,9 +414,10 @@ async function tracker(q = {}) {
 }
 
 // POST /orders/:id/email - send the approved PO to the vendor (the result is saved on the PO)
-async function email(idRaw) {
+async function email(idRaw, userId) {
   const r = await mail.sendPurchaseOrder(idRaw);
-  return { ...(await getById(idRaw)), email: r };
+  const po = await getById(idRaw);
+  alerts.poEmailed(po, r, userId);
+  return { ...po, email: r };
 }
-
 module.exports = { list, getById, create, update, decide, cancel, close, refreshReceipt, loadLines, money, tracker, email };

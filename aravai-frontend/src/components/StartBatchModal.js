@@ -260,7 +260,7 @@ setRemoved({}); setPairs([]);
 
     // open plans of this product (for the current recipe version)
   useEffect(() => {
-    if (!visible || !productId || !preset) return undefined;
+    if (!visible || !productId) return undefined;
     let live = true;
     (async () => {
       try {

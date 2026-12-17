@@ -148,6 +148,8 @@ async function createPlan(body, userId, ip) {
     if (!x || x.sample_qty === undefined || x.sample_qty === null || String(x.sample_qty).trim() === '') throw new AppError(`Item ${i + 1}: enter the sample quantity`);
     const su = P.enumOf(x.sample_unit || 'GRAM', ['GRAM', 'KG'], `Item ${i + 1}: sample unit`);
     const sq = v.positive(x.sample_qty, `Item ${i + 1}: sample quantity`, { max: 1000000 });
+    // stock is kept to 3 decimals in kg: under 0.5 gram would round to 0, so no lot and no lab test would be made
+    if ((su === 'GRAM' ? sq : sq * 1000) < 0.5) throw new AppError(`Item ${i + 1}: sample must be at least 0.5 gram`);
     const sampleKg = r3(su === 'GRAM' ? sq / 1000 : sq);
     // old clients may still send required_kg; then it is kept. Otherwise the lot is reserved for the sample only.
     const kg = (x.required_kg ?? x.quantity_kg) != null && String(x.required_kg ?? x.quantity_kg).trim() !== ''

@@ -398,6 +398,9 @@ export default function PurchaseOrderFormModal({ visible, indentId, quotationId,
 
   const fromQuote = f.source === 'QUOTATION';
 
+  // values that came from the quotation are shown but cannot be edited
+const ro = fromQuote ? { editable: false, style: { backgroundColor: '#F3F0EA' } } : {};
+
   const apprOpts = apprQuotes.map((q) => ({
     value: q.id,
     label: `${q.group_no || q.quotation_no} · ${q.vendor_name} · ${money(q.total_amount)}`
@@ -757,40 +760,18 @@ export default function PurchaseOrderFormModal({ visible, indentId, quotationId,
                     Order this item
                   </Text>
                 </Pressable>
-
-                {l.on && (
-                  <>
-                    <FormRow>
-                      <FormField
-                        label={`Order qty (${l.unit || ''}) *`}
-                        numeric
-                        value={l.ordered_qty}
-                        onChangeText={setLine(i, 'ordered_qty')}
-                        error={errors[`q${i}`]}
-                      />
-
-                      <FormField
-                        label="Rate (₹) *"
-                        numeric
-                        value={l.rate}
-                        onChangeText={setLine(i, 'rate')}
-                        error={errors[`r${i}`]}
-                      />
-
-                      <FormField
-                        label="Discount %"
-                        numeric
-                        value={l.disc_percent}
-                        onChangeText={setLine(i, 'disc_percent')}
-                      />
-
-                      <FormField
-                        label="GST %"
-                        numeric
-                        value={l.gst_percent}
-                        onChangeText={setLine(i, 'gst_percent')}
-                      />
-                    </FormRow>
+{l.on && (
+  <>
+    <FormRow>
+      <FormField label={`Order qty (${l.unit || ''}) *`} numeric value={l.ordered_qty}
+        onChangeText={setLine(i, 'ordered_qty')} error={errors[`q${i}`]} {...ro} />
+      <FormField label="Rate (₹) *" numeric value={l.rate}
+        onChangeText={setLine(i, 'rate')} error={errors[`r${i}`]} {...ro} />
+      <FormField label="Discount %" numeric value={l.disc_percent}
+        onChangeText={setLine(i, 'disc_percent')} {...ro} />
+      <FormField label="GST %" numeric value={l.gst_percent}
+        onChangeText={setLine(i, 'gst_percent')} {...ro} />
+    </FormRow>
 
                     <Text
                       style={{
@@ -843,12 +824,12 @@ export default function PurchaseOrderFormModal({ visible, indentId, quotationId,
         />
 
         <FormRow>
-          <FormField
+          {/* <FormField
             label="Payment terms"
             value={f.payment_terms || ''}
             onChangeText={set('payment_terms')}
             maxLength={100}
-          />
+          /> */}
 
           <FormField
             label="Credit days"

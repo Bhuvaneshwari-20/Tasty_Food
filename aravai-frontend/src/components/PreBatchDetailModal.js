@@ -112,7 +112,7 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
                             {!!lab.remarks && <Text style={s.bad}>{lab.remarks}</Text>}
                           </>
                         )}
-                                                {!po && !!lab.test_id && a.sample_status === 'PENDING' && open && (can('prebatch', 'create') || can('lab_test', 'create')) && (
+                                                {!po && !!lab.test_id && a.sample_status === 'PENDING' && !lab.approved_at && open && (can('prebatch', 'create') || can('lab_test', 'create')) && (
                           <View style={{ marginTop: 6 }}>
                             <Text style={s.line}>{`Sample to take: ${it.sample_qty ?? '-'} ${String(it.sample_unit || '').toLowerCase()}${Number(lab.attempt_no) > 1 ? ' (new sample for this retest)' : ''}`}</Text>
                             <Button compact mode="contained" icon="test-tube" buttonColor={COLORS.primary} loading={busy} disabled={busy} onPress={() => confirmSample(a)} style={{ alignSelf: 'flex-start', marginTop: 4 }}>Confirm sample taken</Button>

@@ -251,7 +251,7 @@ await saveExtra(conn, r.insertId, d);  // ✅ correct
     return getById(r.insertId, conn);
   });
   alerts.quotationPending(out, userId);
-    mail.sendQuotationReceived(out.id).catch(() => {}); // verification mail to the vendor; a mail problem never stops the save
+    // mail.sendQuotationReceived(out.id).catch(() => {}); // verification mail to the vendor; a mail problem never stops the save
   return out;
 }
 
@@ -294,10 +294,8 @@ async function update(idRaw, body, userId, ip) {
 
 // mail + alerts after an approval (never throws)
 async function afterApproval(q, userId) {
-  let email;
-  try { email = await mail.sendQuotationAward(q.id, { force: true }); } catch (e) { email = { sent: false, message: `Not sent: ${e.message}` }; }
-  alerts.quotationApproved(q, userId, email);
-  return email;
+  alerts.quotationApproved(q, userId, null);   // quotations are not mailed, only the PO is
+  return { sent: false, message: '' };
 }
 
 // approve = this vendor is selected (several quotations may be approved, e.g. different items from different vendors).

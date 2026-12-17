@@ -30,6 +30,6 @@ exports.indent = {
   reEditDecision: wrap((req) => indent.reEditDecision(req.params.id, req.body, req.user.id, req.ip)),
 };
 exports.quotation = { ...handlers(quotation), email: wrap((req) => quotation.email(req.params.id, req.body)) };
-exports.po = { ...handlers(po), tracker: wrap((req) => po.tracker(req.query)), email: wrap((req) => po.email(req.params.id)) };
+exports.po = { ...handlers(po), tracker: wrap((req) => po.tracker(req.query)), email: wrap((req) => po.email(req.params.id, req.user.id)) };
 exports.grn = { ...handlers(grn), report: wrap((req) => grn.report(req.query)) };
 exports.payment = { ...handlers(pay), vendorSummary: wrap((req) => pay.vendorSummary(req.params.vendorId)) };
