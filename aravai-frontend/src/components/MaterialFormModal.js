@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
-import { Text, Button, ActivityIndicator, Switch } from 'react-native-paper';
+import { Text, Button, ActivityIndicator } from 'react-native-paper';
 import { useAuth } from '../AuthContext';
-import LabRequirements, { LABELS } from './LabRequirements';
+
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import MaterialLabConfig, { emptyLab, saveLabConfig } from './lab/MaterialLabConfig';
 import api, { errMsg } from '../api';
@@ -14,7 +14,7 @@ import { COLORS } from '../theme';
 
 const NEW_UNIT = ''; // a new material has NO unit. The unit is chosen when its first stock is received (Material Stock > Material Receipt)
 const TYPE_OPTIONS = [{ value: 'RAW', label: 'Raw material' }, { value: 'COVER', label: 'Cover (packing cover)' }];
-const EMPTY = { material_name: '', short_code: '', unit: NEW_UNIT, low: '', roast: '', filt: '', grind: '', blend: '' };
+const EMPTY = { material_name: '', material_type: 'RAW', short_code: '', unit: NEW_UNIT, low: '', roast: '', filt: '', grind: '', blend: '' };
 const Label = ({ children, style }) => <Text style={[{ fontSize: 11, fontWeight: '900', letterSpacing: 1.4, color: COLORS.grey, marginBottom: 8 }, style]}>{children}</Text>;
 
 // A process time typed in ONE field:  "01:30:00" = 1h 30m 0s,  "1:30" = 1h 30m,  "45" = 45 minutes.  -> { total (seconds), error }
@@ -61,7 +61,7 @@ export default function MaterialFormModal({ visible, id, onDismiss, onSaved }) {
 
   useEffect(() => {
     if (!visible) return;
-    setF(EMPTY); setStock(null); setErrors({}); setErr(''); setSaving(false); setLoading(true);setReq(NO_FLAGS); createdId.current = null;
+      setF(EMPTY); setStock(null); setErrors({}); setErr(''); setSaving(false); setLoading(true); setLab(emptyLab()); createdId.current = null;
     (async () => {
       try {
         if (isEdit) {
