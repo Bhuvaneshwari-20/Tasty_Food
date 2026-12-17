@@ -144,7 +144,8 @@ export default function PackingFormModal({ visible, onDismiss, onSaved, initialB
       const le = {};
       if (!c.l.packing_rate_id) le.rate = 'Select a pack size';
       if (!c.l.machine_id) le.machine = 'Select a packing machine';
-      if (c.cover && coverUse[c.cover.id] > Number(c.cover.cover_pcs)) {
+         if (allCovers.length && !c.cover) le.cover = 'Select the cover used for this pack size';
+      else if (c.cover && coverUse[c.cover.id] > Number(c.cover.cover_pcs)) {
         le.cover = `Only ${fmt(c.cover.cover_pcs)} of this cover are in stock, but ${fmt(coverUse[c.cover.id])} are needed`;
       }
       if (!(c.total > 0)) le.total = 'Enter the total packets';
@@ -223,7 +224,7 @@ export default function PackingFormModal({ visible, onDismiss, onSaved, initialB
                 </FormRow>
                 {allCovers.length > 0 && (
                   <>
-                    <SelectField label="Cover" value={c.l.cover_material_id}
+<SelectField label="Cover *" value={c.l.cover_material_id}
                       options={allCovers.map((x) => ({ value: x.id, label: `${x.material_name}  ·  ${fmt(x.cover_pcs)} pcs (${fmt(x.current_stock)} kg)` }))}
                       onChange={(v) => setLine(c.l.key, { cover_material_id: v })} error={le.cover} />
                     {!!c.cover && c.total > 0 && (

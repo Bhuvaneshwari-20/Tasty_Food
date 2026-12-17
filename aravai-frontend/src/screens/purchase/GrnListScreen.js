@@ -65,6 +65,10 @@ function GrnViewModal({ visible, id, onDismiss, onCancel, onOpenPo, onQc }) {
               { key: 'ordered_qty', label: 'Ordered', flex: 1, width: 90, align: 'right', render: (l) => qtyText(l.ordered_qty, l.unit) },
               { key: 'received_qty', label: 'Received', flex: 1, width: 85, align: 'right', render: (l) => qtyText(l.received_qty) },
               { key: 'accepted_qty', label: 'Accepted', flex: 1, width: 85, align: 'right', render: (l) => qtyText(l.accepted_qty), color: () => COLORS.ok },
+                          ...(g.lines.some((l) => Number(l.cover_pcs) > 0) ? [{
+                key: 'cover_pcs', label: 'No. of covers', flex: 1, width: 95, align: 'right', bold: true,
+                render: (l) => (Number(l.cover_pcs) > 0 ? `${Number(l.cover_pcs).toLocaleString('en-IN')} pcs` : '-'),
+              }] : []),
               { key: 'rejected_qty', label: 'Rejected', flex: 1, width: 85, align: 'right', render: (l) => qtyText(l.rejected_qty), color: (l) => (l.rejected_qty > 0 ? COLORS.danger : COLORS.text) },
               { key: 'rate', label: 'PO rate', flex: 1, width: 90, align: 'right', render: (l) => money(l.rate) },
               { key: 'unit_cost', label: 'GRN unit cost', flex: 1.1, width: 100, align: 'right', render: (l) => money(l.unit_cost) },

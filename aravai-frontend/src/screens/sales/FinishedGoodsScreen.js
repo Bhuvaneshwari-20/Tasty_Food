@@ -103,6 +103,7 @@ function BundleEntriesModal({ row, onDismiss }) {
                   ['Pending', `${fmt(b.left_pcs)} pkts`, b.left_pcs > 0 ? COLORS.danger : COLORS.textSoft],
                   ['Bags made', fmt(b.bags), COLORS.info],
                   ['Per bag', row.pcs_per_bundle ? `${fmt(row.pcs_per_bundle)} pkts` : 'Not set', COLORS.text],
+                                    ['Sold', `${fmt(b.sold_pcs || 0)} pkts`, COLORS.primary],
                 ].map(([label, value, color]) => (
                   <View key={label} style={s.bStat}>
                     <Text style={s.tileL}>{label}</Text>
@@ -110,6 +111,16 @@ function BundleEntriesModal({ row, onDismiss }) {
                   </View>
                 ))}
               </View>
+                            {(b.sales || []).map((z) => (
+                <View key={`sale-${z.invoice_id}`} style={s.lot}>
+                  <View style={s.lotIcon}><MCI name="truck-outline" size={17} color={COLORS.primary} /></View>
+                  <View style={{ flex: 1, marginLeft: 10, minWidth: 0 }}>
+                    <Text style={s.lotT}>{`Sold · ${row.packing_size_label} · ${z.invoice_no}`}</Text>
+                    <Text style={s.sub}>{[dmy(z.invoice_date), z.customer_name, z.order_no].filter(Boolean).join(' · ')}</Text>
+                  </View>
+                  <Text style={s.lotT}>{`${fmt(z.qty)} pkt`}</Text>
+                </View>
+              ))}
               {!list.length && <Text style={s.sub}>No bundling entries yet.</Text>}
               {list.map((e) => (
                 <View key={e.id} style={s.lot}>

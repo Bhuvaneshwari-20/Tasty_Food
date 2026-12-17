@@ -138,7 +138,7 @@ async function create(body, userId, ip) {
           productionCost, L.auger_count, L.puller_count, L.production_count, userId, d.remarks]);
       lastId = pk.insertId;
       // covers: packets made + empty covers wasted, taken out by pieces (kg follows)
-      const coverMaterialId = L.cover_material_id || rate.cover_material_id || null;
+          const coverMaterialId = L.cover_material_id || rate.cover_material_id || null;
       if (coverMaterialId) {
         const pcs = L.total_bag_count + L.cover_wastage_count;
         const used = await h.issueCover(conn, {
@@ -147,6 +147,9 @@ async function create(body, userId, ip) {
         });
         await conn.query('UPDATE packing_details SET cover_material_id = ?, cover_pcs_used = ?, cover_kg_used = ? WHERE id = ?',
           [coverMaterialId, used.pcs, used.kg, pk.insertId]);
+      } else {
+        const [[cv]] = await conn.query("SELECT COUNT(*) AS n FROM materials WHERE material_type = 'COVER' AND unit = 'KG' AND is_active = 1");
+        if (Number(cv.n) > 0) throw new AppError(`${tag}Select the cover used for ${rate.sku_code}`);
       }
       // accepted bags go into finished goods stock (one row per batch + pack size)
       if (accepted > 0) {

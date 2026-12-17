@@ -12,14 +12,25 @@ const QC_FG = `(fg.batch_id IS NULL OR EXISTS (SELECT 1 FROM batch_master qb WHE
 // packets that went to stalls and have not come back, per stock row. They left stock (stock_outward) but they are not invoice sales.
 const STALL_NET = `(SELECT t.fg_stock_id, SUM(CASE WHEN t.stall_txn_type = 'STALL_ISSUE' THEN t.quantity ELSE -t.quantity END) AS net
                       FROM finished_goods_transactions t WHERE t.stall_txn_type IN ('STALL_ISSUE','STALL_RETURN') GROUP BY t.fg_stock_id)`;
-// packets available per pack size: Map(packing_rate_id -> qty)
+
+// packets of one stock row that can be sold: available minus what is packed but not bundled yet.
+// Opening stock has no batch, so all of it can be sold.
+const SELLABLE = `(CASE WHEN fg.batch_id IS NULL THEN fg.available_qty
+  ELSE GREATEST(CAST(fg.available_qty AS SIGNED) - GREATEST(
+    COALESCE((SELECT SUM(pd.accepted_bag_count) FROM packing_details pd
+               WHERE pd.batch_id = fg.batch_id AND pd.packing_rate_id = fg.packing_rate_id AND pd.status <> 'CANCELLED'), 0)
+    - COALESCE((SELECT SUM(bn.total_pcs) FROM bundling_details bn
+                 WHERE bn.batch_id = fg.batch_id AND bn.packing_rate_id = fg.packing_rate_id AND bn.status <> 'CANCELLED'), 0)
+  , 0), 0) END)`;
+
+                      // packets available per pack size: Map(packing_rate_id -> qty)
 async function availableByRate(db, rateIds) {
   const out = new Map();
   const ids = [...new Set(rateIds.filter(Boolean))];
   if (!ids.length) return out;
   const [rows] = await db.query(
-    `SELECT fg.packing_rate_id, SUM(fg.available_qty) AS q FROM finished_goods_stock fg
-      WHERE fg.packing_rate_id IN (?) AND ${QC_FG} GROUP BY fg.packing_rate_id`, [ids]);
+    `SELECT fg.packing_rate_id, SUM(${SELLABLE}) AS q FROM finished_goods_stock fg
+          WHERE fg.packing_rate_id IN (?) AND ${QC_FG} GROUP BY fg.packing_rate_id`, [ids]);
   rows.forEach((r) => out.set(r.packing_rate_id, Number(r.q)));
   return out;
 }
@@ -133,7 +144,22 @@ if (rows.length) {
                 ON bd.packing_rate_id = pk.packing_rate_id AND bd.batch_id = pk.batch_id
         ORDER BY pk.batch_id DESC`, [rows.map((r) => r.packing_rate_id)]);
   }
-
+  let soldRows = [];
+  if (rows.length) {
+    [soldRows] = await pool.query(
+      `SELECT fg.packing_rate_id, fg.batch_id, i.id AS invoice_id, i.invoice_no,
+              DATE_FORMAT(i.invoice_date, '%Y-%m-%d') AS invoice_date,
+              o.order_no, c.customer_name, SUM(t.quantity) AS qty
+         FROM finished_goods_transactions t
+         JOIN finished_goods_stock fg ON fg.id = t.fg_stock_id
+         JOIN sales_invoices i ON i.id = t.invoice_id AND i.status = 'POSTED'
+         LEFT JOIN sales_orders o ON o.id = i.order_id
+         LEFT JOIN customers c ON c.id = o.customer_id
+        WHERE t.txn_type = 'OUTWARD' AND t.credit_note_id IS NULL
+          AND fg.batch_id IS NOT NULL AND fg.packing_rate_id IN (?)
+        GROUP BY fg.packing_rate_id, fg.batch_id, i.id, i.invoice_no, i.invoice_date, o.order_no, c.customer_name
+        ORDER BY i.id DESC`, [rows.map((r) => r.packing_rate_id)]);
+  }
   const items = rows.map((r) => {
     const packed = Number(r.packed_pcs);
     const bundled = Number(r.bundled_pcs);
@@ -150,11 +176,16 @@ if (rows.length) {
         const bPacked = Number(x.packed);
         const bDone = Number(x.bundled);
         const bLeft = Math.max(bPacked - bDone, 0);
+        const sales = soldRows
+          .filter((z) => z.packing_rate_id === r.packing_rate_id && z.batch_id === x.batch_id)
+          .map((z) => ({ ...z, qty: Number(z.qty) }));
         return {
+          sales,
+          sold_pcs: sales.reduce((a, z) => a + z.qty, 0),
           batch_id: x.batch_id, batch_no: x.batch_no, packed_pcs: bPacked, bundled_pcs: bDone, left_pcs: bLeft, bags: Number(x.bags),
           status: Number(x.bags) === 0 ? 'READY' : !per || bLeft < per ? 'BUNDLED' : 'BUNDLING',
         };
-      }),
+            }),
       entries: ents.filter((e) => e.packing_rate_id === r.packing_rate_id)
         .map((e) => ({ ...e, bundle_count: Number(e.bundle_count), pcs_per_bundle: Number(e.pcs_per_bundle), total_pcs: Number(e.total_pcs),
           expected_weight_kg: Number(e.expected_weight_kg), difference_kg: Number(e.difference_kg) })),
@@ -363,17 +394,18 @@ async function ledger(rateIdRaw, q = {}) {
  */
 async function pick(conn, { rateId, qty, label, txnDate, reference, invoiceId, userId, creditNoteId = null, remarks = 'Sales invoice', what = 'invoice' }) {
   const [rows] = await conn.query(
-    `SELECT ${cost.FG_COST_SELECT}, fg.available_qty FROM finished_goods_stock fg
+    `SELECT ${cost.FG_COST_SELECT}, fg.available_qty, ${SELLABLE} AS sellable_qty FROM finished_goods_stock fg
        JOIN product_packing_rates pr ON pr.id = fg.packing_rate_id LEFT JOIN batch_master b ON b.id = fg.batch_id
        WHERE fg.packing_rate_id = ? AND fg.available_qty > 0 AND ${QC_FG} ORDER BY (fg.batch_id IS NOT NULL), b.production_date, fg.id FOR UPDATE`, [rateId]);
-  const have = rows.reduce((a, r) => a + Number(r.available_qty), 0);
-  if (have < qty) throw new AppError(`Only ${have} packets of ${label} are in QC-approved finished goods stock (${what} needs ${qty}). Batches that are pending, on hold or rejected in QC cannot be sold. Make the rest through a production request first`);
+  const have = rows.reduce((a, r) => a + Number(r.sellable_qty), 0);
+  if (have < qty) throw new AppError(`Only ${have} bundled packets of ${label} are in QC-approved stock (${what} needs ${qty}). Bundle more packets or make the rest through a production request`);
   const unit = await cost.fgUnitCosts(conn, rows);
   const picks = [];
   let left = qty;
   for (const r of rows) {
     if (left <= 0) break;
-    const take = Math.min(left, Number(r.available_qty));
+    const take = Math.min(left, Number(r.sellable_qty));
+    if (take <= 0) continue;
     await conn.query(
       'UPDATE finished_goods_stock SET stock_outward = stock_outward + ?, available_qty = available_qty - ?, closing_stock = closing_stock - ? WHERE id = ?',
       [take, take, take, r.id]);
@@ -385,7 +417,6 @@ async function pick(conn, { rateId, qty, label, txnDate, reference, invoiceId, u
   }
   return picks;
 }
-
 // Sales return: resaleable packets go back to the lots they were sold from. rows = [{ fg_stock_id, quantity }]
 async function restock(conn, rows, { txnDate, reference, invoiceId, creditNoteId, userId, remarks }) {
   for (const p of rows) {
