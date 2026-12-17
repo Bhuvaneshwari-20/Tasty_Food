@@ -35,128 +35,164 @@ async function lookups() {
   const [machines] = await pool.query(
     "SELECT id, machine_code, machine_name, print_code, print_codes FROM machine_master WHERE machine_type = 'PACKING' AND status IN ('ACTIVE','IDLE') ORDER BY machine_name");
   const [rates] = await pool.query(
-    'SELECT id, product_id, sku_code, packing_size_label, weight_grams, mrp FROM product_packing_rates WHERE is_active = 1 ORDER BY product_id, weight_grams');
-  return { batches, machines, rates };
+    'SELECT id, product_id, sku_code, packing_size_label, weight_grams, mrp, cover_material_id FROM product_packing_rates WHERE is_active = 1 ORDER BY product_id, weight_grams');
+    const [covers] = await pool.query(
+    `SELECT id, material_name, unit, current_stock, cover_pcs FROM materials
+      WHERE material_type = 'COVER' AND unit = 'KG' AND is_active = 1 ORDER BY material_name`);
+  return { batches, machines, rates, covers };
 }
 
+const MAX_LINES = 6;
+
 /* ---------- validation ---------- */
-function cleanInput(body) {
+// one pack size row of the form
+function cleanLine(body, i, many) {
+  const tag = many ? `Pack size ${i + 1}: ` : '';
   const d = {
-    batch_id: v.toId(body.batch_id, 'batch'),
-    packing_rate_id: v.toId(body.packing_rate_id, 'pack size'),
+    packing_rate_id: v.toId(body.packing_rate_id, `${tag}pack size`),
     machine_id: body.machine_id ? v.toId(body.machine_id, 'machine') : null,
-    packing_date: h.reqDate(body.packing_date, 'Packing date'),
-    use_by_date: h.reqDate(body.use_by_date, 'Use by date'),
     packing_code: v.optStr(body.packing_code, 'Packing code', 50),
     total_bag_count: h.wholeNum(body.total_bag_count, 'Total bag count', { max: 100000000 }),
     rejected_bag_count: h.wholeNum(body.rejected_bag_count, 'Rejected bag count', { max: 100000000 }),
-    // empty covers wasted in the roll run (no powder in them)
     cover_wastage_count: body.cover_wastage_count === '' || body.cover_wastage_count == null ? 0 : h.wholeNum(body.cover_wastage_count, 'Cover wastage count', { max: 100000000 }),
     auger_count: body.auger_count === '' || body.auger_count == null ? null : h.wholeNum(body.auger_count, 'Auger count', { max: 4000000000 }),
     puller_count: body.puller_count === '' || body.puller_count == null ? null : h.wholeNum(body.puller_count, 'Puller count', { max: 4000000000 }),
+        cover_material_id: body.cover_material_id ? v.toId(body.cover_material_id, 'cover') : null,
     production_count: body.production_count === '' || body.production_count == null ? null : h.wholeNum(body.production_count, 'Production count', { max: 4000000000 }),
-    remarks: v.optStr(body.remarks, 'Remarks', 255),
-    close_batch: body.close_batch === undefined ? false : v.toBool(body.close_batch, 'close_batch'),
   };
-  if (d.use_by_date <= d.packing_date) throw new AppError('Use by date must be after the packing date');
-  if (d.total_bag_count <= 0) throw new AppError('Total bag count must be more than 0');
-  if (d.rejected_bag_count > d.total_bag_count) throw new AppError('Rejected bags cannot be more than total bags');
+  if (d.total_bag_count <= 0) throw new AppError(`${tag}Total bag count must be more than 0`);
+  if (d.rejected_bag_count > d.total_bag_count) throw new AppError(`${tag}Rejected bags cannot be more than total bags`);
   return d;
 }
 
-/* ---------- submit ---------- */
+// shared part (batch, dates, remarks) + body.lines = one row per pack size. A body without "lines" is one pack size (old format).
+function cleanInput(body) {
+  const raw = Array.isArray(body.lines) && body.lines.length ? body.lines : [body];
+  if (raw.length > MAX_LINES) throw new AppError(`At most ${MAX_LINES} pack sizes can be packed in one entry`);
+  const d = {
+    batch_id: v.toId(body.batch_id, 'batch'),
+    packing_date: h.reqDate(body.packing_date, 'Packing date'),
+    use_by_date: h.reqDate(body.use_by_date, 'Use by date'),
+    remarks: v.optStr(body.remarks, 'Remarks', 255),
+    close_batch: body.close_batch === undefined ? false : v.toBool(body.close_batch, 'close_batch'),
+    lines: raw.map((r, i) => cleanLine(r, i, raw.length > 1)),
+  };
+  if (new Set(d.lines.map((l) => l.packing_rate_id)).size !== d.lines.length) throw new AppError('Each pack size can be added only once in one entry');
+  if (d.use_by_date <= d.packing_date) throw new AppError('Use by date must be after the packing date');
+  return d;
+}
+
+/* ---------- submit: one packing entry (row in packing_details) per pack size ---------- */
 async function create(body, userId, ip) {
   const d = cleanInput(body);
   return withTransaction(async (conn) => {
     const batch = await h.lockBatch(conn, d.batch_id, 'PACKING');
     assertQc(batch);
-    d.machine_id = await h.stageMachine(conn, batch.id, d.machine_id, 'PACKING');
 
-    const [rr] = await conn.query('SELECT * FROM product_packing_rates WHERE id = ? AND is_active = 1', [d.packing_rate_id]);
-    if (!rr.length) throw new AppError('Selected pack size does not exist or is inactive');
-    const rate = rr[0];
-    if (rate.product_id !== batch.product_id) throw new AppError('Selected pack size belongs to a different product');
-    const target = Number(rate.weight_grams); // target is always the pack size
-
-    // Stock weights (kg) are bags x pack size. They drive "left in batch" and wastage.
-    const accepted = d.total_bag_count - d.rejected_bag_count;
-    const totalKg = h.r3((d.total_bag_count * target) / 1000);
-    const rejectedKg = h.r3((d.rejected_bag_count * target) / 1000);
-    const acceptedKg = h.r3(totalKg - rejectedKg);
-
-    // Sack / overall / expected weights are no longer taken here: they are checked in Bundling.
-    // actual_weight (per-packet grams) now simply equals the pack size.
-    const avgGrams = target;
-    // a rejected bag and an empty (wasted) cover both still used a pouch
-    const bagCost = h.r2((d.total_bag_count + d.cover_wastage_count) * Number(rate.bag_material_cost));
-    const productionCost = h.r2(accepted * Number(rate.production_rate));
-
-    // cannot pack more than the QC approved output (blended output for batches from before Lab Testing)
+    // cannot pack more than the QC approved output (blended output for batches from before Lab Testing); ALL rows share this limit
     const [[{ packed }]] = await conn.query(
       "SELECT COALESCE(SUM(total_packing_weight), 0) AS packed FROM packing_details WHERE batch_id = ? AND status <> 'CANCELLED'", [batch.id]);
     const outKg = packLimit(batch);
     const unapprovedKg = h.r3(Math.max(Number(batch.current_output_kg) - outKg, 0)); // blended but not QC approved
     if (!(outKg > 0)) throw new AppError(`Batch ${batch.batch_no} has no QC approved output, so nothing can be packed. Finish blending, Lab Test and QC approval first`);
-    const remaining = h.r3(outKg - Number(packed));
+    let remaining = h.r3(outKg - Number(packed));
     if (remaining <= 0.001) throw new AppError(`Batch ${batch.batch_no} is fully packed. Nothing is left to pack`);
-    if (totalKg > remaining + 0.001) {
-      throw new AppError(`Only ${remaining} kg is left in batch ${batch.batch_no}, but this entry packs ${totalKg} kg`);
-    }
 
-    const [pk] = await conn.query(
-      `INSERT INTO packing_details (packing_date, use_by_date, packing_code, batch_id, product_id, packing_rate_id, machine_id, bag_size_grams, mrp_snapshot,
-         bag_rate_snapshot, bag_material_cost_snapshot, production_rate_snapshot, target_weight, actual_weight, total_bag_count,
-         rejected_bag_count, cover_wastage_count, accepted_bag_count, total_packing_weight, rejected_weight, accepted_weight, total_bag_material_cost,
-         production_cost, auger_count, puller_count, production_count, operator_id, status, remarks)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'COMPLETED',?)`,
-      [d.packing_date, d.use_by_date, d.packing_code, batch.id, batch.product_id, rate.id, d.machine_id, rate.weight_grams, rate.mrp, rate.bag_rate,
-        rate.bag_material_cost, rate.production_rate, target, avgGrams, d.total_bag_count,
-        d.rejected_bag_count, d.cover_wastage_count, accepted, totalKg, rejectedKg, acceptedKg, bagCost,
-        productionCost, d.auger_count, d.puller_count, d.production_count, userId, d.remarks]);
+    const made = [];
+    let rejectedKgAll = 0;
+    let lastId = null;
+    for (const [i, L] of d.lines.entries()) {
+      const tag = d.lines.length > 1 ? `Pack size ${i + 1}: ` : '';
+      const machineId = await h.stageMachine(conn, batch.id, L.machine_id, 'PACKING');
 
-    // accepted bags go into finished goods stock (one row per batch + pack size)
-    if (accepted > 0) {
-      await conn.query(
-        `INSERT INTO finished_goods_stock (product_id, packing_rate_id, batch_id, produced_qty, stock_inward, available_qty, closing_stock)
-         VALUES (?,?,?,?,?,?,?)
-         ON DUPLICATE KEY UPDATE produced_qty = produced_qty + VALUES(produced_qty), stock_inward = stock_inward + VALUES(stock_inward),
-           available_qty = available_qty + VALUES(available_qty), closing_stock = closing_stock + VALUES(closing_stock)`,
-        [batch.product_id, rate.id, batch.id, accepted, accepted, accepted, accepted]);
-      const [[fg]] = await conn.query('SELECT id FROM finished_goods_stock WHERE batch_id = ? AND packing_rate_id = ?', [batch.id, rate.id]);
-      await conn.query(
-        `INSERT INTO finished_goods_transactions (fg_stock_id, txn_date, txn_type, quantity, reference_no, packing_id, entered_by, remarks)
-         VALUES (?,?,'INWARD',?,?,?,?,'From packing')`, [fg.id, d.packing_date, accepted, batch.batch_no, pk.insertId, userId]);
+      const [rr] = await conn.query('SELECT * FROM product_packing_rates WHERE id = ? AND is_active = 1', [L.packing_rate_id]);
+      if (!rr.length) throw new AppError(`${tag}Selected pack size does not exist or is inactive`);
+      const rate = rr[0];
+      if (rate.product_id !== batch.product_id) throw new AppError(`${tag}Selected pack size belongs to a different product`);
+      const target = Number(rate.weight_grams); // target is always the pack size
+
+      // Stock weights (kg) are bags x pack size. They drive "left in batch" and wastage.
+      const accepted = L.total_bag_count - L.rejected_bag_count;
+      const totalKg = h.r3((L.total_bag_count * target) / 1000);
+      const rejectedKg = h.r3((L.rejected_bag_count * target) / 1000);
+      const acceptedKg = h.r3(totalKg - rejectedKg);
+      // a rejected bag and an empty (wasted) cover both still used a pouch
+      const bagCost = h.r2((L.total_bag_count + L.cover_wastage_count) * Number(rate.bag_material_cost));
+      const productionCost = h.r2(accepted * Number(rate.production_rate));
+
+      if (totalKg > remaining + 0.001) {
+        throw new AppError(`${tag}Only ${remaining} kg is left in batch ${batch.batch_no}, but this entry packs ${totalKg} kg`);
+      }
+      remaining = h.r3(remaining - totalKg);
+      rejectedKgAll = h.r3(rejectedKgAll + rejectedKg);
+
+      const [pk] = await conn.query(
+        `INSERT INTO packing_details (packing_date, use_by_date, packing_code, batch_id, product_id, packing_rate_id, machine_id, bag_size_grams, mrp_snapshot,
+           bag_rate_snapshot, bag_material_cost_snapshot, production_rate_snapshot, target_weight, actual_weight, total_bag_count,
+           rejected_bag_count, cover_wastage_count, accepted_bag_count, total_packing_weight, rejected_weight, accepted_weight, total_bag_material_cost,
+           production_cost, auger_count, puller_count, production_count, operator_id, status, remarks)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'COMPLETED',?)`,
+        [d.packing_date, d.use_by_date, L.packing_code, batch.id, batch.product_id, rate.id, machineId, rate.weight_grams, rate.mrp, rate.bag_rate,
+          rate.bag_material_cost, rate.production_rate, target, target, L.total_bag_count,
+          L.rejected_bag_count, L.cover_wastage_count, accepted, totalKg, rejectedKg, acceptedKg, bagCost,
+          productionCost, L.auger_count, L.puller_count, L.production_count, userId, d.remarks]);
+      lastId = pk.insertId;
+      // covers: packets made + empty covers wasted, taken out by pieces (kg follows)
+      const coverMaterialId = L.cover_material_id || rate.cover_material_id || null;
+      if (coverMaterialId) {
+        const pcs = L.total_bag_count + L.cover_wastage_count;
+        const used = await h.issueCover(conn, {
+          materialId: coverMaterialId, pcs, date: d.packing_date, batch, userId, packingId: pk.insertId,
+          purpose: `Packing ${rate.sku_code} (${L.total_bag_count} packets + ${L.cover_wastage_count} wasted covers)`,
+        });
+        await conn.query('UPDATE packing_details SET cover_material_id = ?, cover_pcs_used = ?, cover_kg_used = ? WHERE id = ?',
+          [coverMaterialId, used.pcs, used.kg, pk.insertId]);
+      }
+      // accepted bags go into finished goods stock (one row per batch + pack size)
+      if (accepted > 0) {
+        await conn.query(
+          `INSERT INTO finished_goods_stock (product_id, packing_rate_id, batch_id, produced_qty, stock_inward, available_qty, closing_stock)
+           VALUES (?,?,?,?,?,?,?)
+           ON DUPLICATE KEY UPDATE produced_qty = produced_qty + VALUES(produced_qty), stock_inward = stock_inward + VALUES(stock_inward),
+             available_qty = available_qty + VALUES(available_qty), closing_stock = closing_stock + VALUES(closing_stock)`,
+          [batch.product_id, rate.id, batch.id, accepted, accepted, accepted, accepted]);
+        const [[fg]] = await conn.query('SELECT id FROM finished_goods_stock WHERE batch_id = ? AND packing_rate_id = ?', [batch.id, rate.id]);
+        await conn.query(
+          `INSERT INTO finished_goods_transactions (fg_stock_id, txn_date, txn_type, quantity, reference_no, packing_id, entered_by, remarks)
+           VALUES (?,?,'INWARD',?,?,?,?,'From packing')`, [fg.id, d.packing_date, accepted, batch.batch_no, pk.insertId, userId]);
+      }
+
+      const line = { id: pk.insertId, sku_code: rate.sku_code, total_bag_count: L.total_bag_count, accepted_bag_count: accepted,
+        cover_wastage_count: L.cover_wastage_count, total_packing_weight: totalKg };
+      made.push(line);
+      await audit({ userId, action: 'CREATE', table: 'packing_details', recordId: pk.insertId, newValues: { batch_no: batch.batch_no, ...line }, ip }, conn);
     }
 
     // rejected packets count as batch wastage (kg).
     // When the last powder is packed (or "last run" is ticked) the batch completes:
     //   powder that is blended but not QC approved  -> wastage
     //   powder that is not packed (< one packet)    -> REMAINING MASALA (kg), given to others
-    const remainingAfter = h.r3(outKg - Number(packed) - totalKg);
-    const closeNow = d.close_batch || remainingAfter <= 0.001;
-    const looseKg = closeNow ? Math.max(remainingAfter, 0) : 0;
+    const closeNow = d.close_batch || remaining <= 0.001;
+    const looseKg = closeNow ? Math.max(remaining, 0) : 0;
     if (closeNow) {
       await conn.query(
         `UPDATE batch_master SET total_wastage_kg = total_wastage_kg + ?, current_stage = 'COMPLETED', status = 'COMPLETED',
-                completed_at = NOW() WHERE id = ?`, [h.r3(rejectedKg + unapprovedKg), batch.id]);
+                completed_at = NOW() WHERE id = ?`, [h.r3(rejectedKgAll + unapprovedKg), batch.id]);
       if (looseKg > 0.001) {
         await conn.query(
           'INSERT INTO loose_masala (batch_id, product_id, packing_id, quantity_kg, created_by) VALUES (?,?,?,?,?)',
-          [batch.id, batch.product_id, pk.insertId, looseKg, userId]);
+          [batch.id, batch.product_id, lastId, looseKg, userId]);
       }
     } else {
       await conn.query('UPDATE batch_master SET total_wastage_kg = total_wastage_kg + ?, status = ? WHERE id = ?',
-        [rejectedKg, 'IN_PROGRESS', batch.id]);
+        [rejectedKgAll, 'IN_PROGRESS', batch.id]);
     }
 
-    const result = { id: pk.insertId, batch_no: batch.batch_no, sku_code: rate.sku_code, total_bag_count: d.total_bag_count,
-      accepted_bag_count: accepted, cover_wastage_count: d.cover_wastage_count, total_packing_weight: totalKg,
+    return { id: made[0].id, ids: made.map((m) => m.id), batch_no: batch.batch_no, lines: made,
+      total_bag_count: made.reduce((a, m) => a + m.total_bag_count, 0), total_packing_weight: h.r3(made.reduce((a, m) => a + m.total_packing_weight, 0)),
       batch_closed: closeNow, loose_kg: looseKg, unapproved_kg: closeNow ? unapprovedKg : 0 };
-    await audit({ userId, action: 'CREATE', table: 'packing_details', recordId: pk.insertId, newValues: result, ip }, conn);
-    return result;
   });
 }
-
 /* ---------- one entry, for the details view ---------- */
 async function get(id) {
   const pid = v.toId(id, 'packing entry');

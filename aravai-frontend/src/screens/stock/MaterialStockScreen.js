@@ -29,10 +29,12 @@ import { COLORS, FONT, fmt, money } from '../../theme';
 // Material Stock page = 3 tabs:
 //   Materials - stock card of each material. "Material Receipt" button adds stock (vendor, invoice, material, quantity).
 //               Pencil = edit that material's saved receipt (vendor, invoice no, quantity, date fetched into the form), trash = delete
+//               Pack covers (material type COVER) also show the pieces left under the kg.
 //   Purchase History - every stock inward as its own dated line (date, material, vendor, reference / GRN, quantity, rate, value). Filters: dates, material, vendor
 //   Overview  - stock overview of each material (totals in / out, status) + Stock In / Out tables and history. Eye -> material trace
 const TABS = [
   { value: 'materials', label: 'Materials' },
+  { value: 'cover', label: 'Cover' },
   { value: 'history', label: 'Purchase History' },
   { value: 'overview', label: 'Overview' },
 ];
@@ -48,6 +50,7 @@ const periodFrom = (p) => {
 const fmtDate = (iso) => { const d = new Date(`${String(iso).slice(0, 10)}T00:00:00`); return `${pad2(d.getDate())} ${d.toLocaleString('en-US', { month: 'short' })} ${d.getFullYear()}`; };
 const low = (u) => String(u || '').toLowerCase();
 const rupee = (v, unit) => (v === null || v === undefined ? '—' : `${money(v)}${unit ? ` / ${low(unit)}` : ''}`); // null = backend did not send it
+const isCover = (r) => r.material_type === 'COVER';   // pack cover: the pieces left are shown next to the kg
 
 // Stock alerts: 'low' = at or below the material's minimum stock (or out of stock)
 //               'warn' = above the minimum but within ALERT_FACTOR x minimum (minimum 10 kg -> warns from 30 kg down to 10 kg)
@@ -97,7 +100,7 @@ function IconBtn({ icon, color, onPress, label }) {
 }
 
 /* ---------------------------------------------------------------- Materials tab */
-function MaterialsPane({ search, addTick }) {
+function MaterialsPane({ search, addTick,cover = false  }) {
   const { can } = useAuth();
   const { toast } = useUi();
   const [lowOnly, setLowOnly] = useState(false);
@@ -118,6 +121,8 @@ function MaterialsPane({ search, addTick }) {
   useEffect(() => {
     if (list.hasMore && !list.loading && !list.loadingMore) list.loadMore();
   }, [list.items.length, list.hasMore, list.loading, list.loadingMore]); // eslint-disable-line react-hooks/exhaustive-deps
+    const rows = (list.items || []).filter((r) => isCover(r) === cover);
+  
   const canEdit = can('stock', 'edit');
   const canDelete = can('material', 'delete');
   const remove = async () => {
@@ -138,9 +143,14 @@ function MaterialsPane({ search, addTick }) {
   const columns = [
     { key: 'material_name', title: 'Material', flex: 2, render: (r) => <CellMain title={r.material_name} sub={r.material_code} {...matLook(r.material_name)} /> },
     { key: 'place', title: 'Place', flex: 1, render: (r) => r.place || '—' },
-    { key: 'unit', title: 'Unit', flex: 0.7 },
-    { key: 'current_stock', title: 'Current stock', flex: 1.1, align: 'right', mono: true, sort: (r) => Number(r.current_stock),
-      render: (r) => <Text style={[s.qty, { color: r.is_low_stock ? COLORS.danger : COLORS.text }]}>{fmt(r.current_stock)} {low(r.unit)}</Text> },
+    { key: 'unit', title: 'Unit', flex: 0.7, render: (r) => (cover ? 'PCS' : r.unit) },
+            { key: 'current_stock', title: 'Current stock', flex: 1.1, align: 'right', mono: true,
+      sort: (r) => Number(cover ? r.cover_pcs || 0 : r.current_stock),
+      render: (r) => (
+        <Text style={[s.qty, { color: r.is_low_stock ? COLORS.danger : COLORS.text }]}>
+          {cover ? `${fmt(r.cover_pcs || 0)} pcs` : `${fmt(r.current_stock)} ${low(r.unit)}`}
+        </Text>
+      ) },
     // costing comes from the backend as-is (latest rate, weighted average cost, value of stock); '-' = the API did not send it
     { key: 'latest_rate', title: 'Latest rate', flex: 1, align: 'right', mono: true, hideBelow: 900, sort: (r) => costOf(r).latest ?? -1, render: (r) => rupee(costOf(r).latest, r.unit) },
     { key: 'avg_cost', title: 'Average cost', flex: 1, align: 'right', mono: true, hideBelow: 900, sort: (r) => costOf(r).avg ?? -1, render: (r) => rupee(costOf(r).avg, r.unit) },
@@ -151,17 +161,20 @@ function MaterialsPane({ search, addTick }) {
 
   return (
     <View style={{ flex: 1 }}>
-      <DataTable columns={columns} data={list.items} noun="material" total={list.total}
-        loading={list.loading} error={list.error} onRetry={list.reload} refreshing={list.refreshing} onRefresh={list.refresh}
+      <DataTable columns={columns} data={rows} noun={cover ? 'cover' : 'material'} total={rows.length}
+              loading={list.loading} error={list.error} onRetry={list.reload} refreshing={list.refreshing} onRefresh={list.refresh}
         header={<SubBar><FilterChips value={lowOnly ? 'low' : 'all'} onChange={(v) => setLowOnly(v === 'low')}
-          options={[{ value: 'all', label: 'All materials' }, { value: 'low', label: 'Low stock' }]} /></SubBar>}
-        emptyIcon="package-variant" emptyTitle={lowOnly ? 'No low stock' : 'No materials found'}
-        emptyMessage={lowOnly ? 'Every material is above its minimum stock.' : 'Add stock with Material Receipt.'}
-        card={(r) => {
+          options={[{ value: 'all', label: cover ? 'All covers' : 'All materials' }, { value: 'low', label: 'Low stock' }]} /></SubBar>}
+        emptyIcon="package-variant" emptyTitle={lowOnly ? 'No low stock' : cover ? 'No covers found' : 'No materials found'}
+        emptyMessage={lowOnly ? `Every ${cover ? 'cover' : 'material'} is above its minimum stock.` : 'Add stock with Stock Inward.'}        card={(r) => {
           const t = stTone(r);
           return {
             ...matLook(r.material_name), title: r.material_name, subtitle: `${r.material_code}${r.place ? ` · ${r.place}` : ''}`,
-            right: <Text style={[s.qty, { fontSize: 16, color: r.is_low_stock ? COLORS.danger : COLORS.text }]}>{fmt(r.current_stock)} {low(r.unit)}</Text>,
+                       right: (
+              <Text style={[s.qty, { fontSize: 16, color: r.is_low_stock ? COLORS.danger : COLORS.text }]}>
+                {cover ? `${fmt(r.cover_pcs || 0)} pcs` : `${fmt(r.current_stock)} ${low(r.unit)}`}
+              </Text>
+            ),
             meta: costOf(r).latest === null && costOf(r).avg === null ? [] : [{ icon: 'currency-inr', text: `Latest ${rupee(costOf(r).latest, r.unit)} · Avg ${rupee(costOf(r).avg, r.unit)} · Value ${rupee(costOf(r).value)}` }],
             badges: [<Badge key="s" tone={t.tone} text={t.label} />, showActions ? <View key="a" style={{ marginLeft: 'auto' }}>{actions(r)}</View> : null],
           };
@@ -507,16 +520,19 @@ export default function MaterialStockScreen() {
   const [search, setSearch] = useState('');
   const [addTick, setAddTick] = useState(0);
   const dSearch = useDebounce(search, 400);
+  const stockTab = tab === 'materials' || tab === 'cover';
 
   return (
     <View style={s.wrap}>
-      <PageToolbar icon="clipboard-list-outline" title="Material Stock" desc={tab === 'overview' ? 'Stock overview, stock in / out and history of every material' : tab === 'history' ? 'Every purchase of every material, date-wise, with vendor and rate' : 'Current stock and cost of every material'}
+      <PageToolbar icon="clipboard-list-outline" title="Material Stock"
+        desc={tab === 'overview' ? 'Stock overview, stock in / out and history of every material' : tab === 'history' ? 'Every purchase of every material, date-wise, with vendor and rate' : tab === 'cover' ? 'Pack covers with pieces in stock' : 'Current stock and cost of every material'}
         search={search} onSearch={setSearch} placeholder="Search name / code"
-        addLabel={tab === 'materials' ? 'Stock Inward' : undefined}
-        onAdd={tab === 'materials' && can('stock', 'create') ? () => setAddTick((n) => n + 1) : null}>
-        <FilterChips options={TABS} value={tab} onChange={setTab} style={{ marginTop: 12 }} />
+        addLabel={stockTab ? 'Stock Inward' : undefined}
+        onAdd={stockTab && can('stock', 'create') ? () => setAddTick((n) => n + 1) : null}>
+        <FilterChips options={TABS} value={tab} onChange={(t) => { setAddTick(0); setTab(t); }} style={{ marginTop: 12 }} />
       </PageToolbar>
-      {tab === 'materials' && <MaterialsPane search={dSearch} addTick={addTick} />}
+      {tab === 'materials' && <MaterialsPane key="materials" search={dSearch} addTick={addTick} />}
+      {tab === 'cover' && <MaterialsPane key="cover" cover search={dSearch} addTick={addTick} />}
       {tab === 'history' && <PurchaseHistoryPane search={dSearch} />}
       {tab === 'overview' && <OverviewPane search={dSearch} />}
     </View>
@@ -526,6 +542,7 @@ export default function MaterialStockScreen() {
 const s = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: COLORS.bg },
   qty: { fontSize: 13.5, fontWeight: '700', color: COLORS.text, fontVariant: ['tabular-nums'], textAlign: 'right' },
+  pcsLeft: { fontSize: 12, fontWeight: '700', color: COLORS.info, marginTop: 2, textAlign: 'right' },
   iconBtn: { width: 32, height: 32, borderRadius: 9, alignItems: 'center', justifyContent: 'center', marginLeft: 6, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#fff' },
   kpiRow: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -6, marginBottom: 6 },
   kpiCell: { padding: 6 },

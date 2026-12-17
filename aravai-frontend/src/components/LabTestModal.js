@@ -18,6 +18,7 @@ import DateField from './DateField';
 import TimeField from './TimeField';
 import { ErrorBox, ModalFooter } from './FormBits';
 import { COLORS, fmt } from '../theme';
+import PurchaseTests from './lab/PurchaseTests';
 
 export const RESULT_TONE = { PENDING: 'warn', PASS: 'ok', FAIL: 'danger', HOLD: 'warn', RETEST_REQUIRED: 'warn' };
 export const RESULT_OPTS = ['PENDING', 'PASS', 'FAIL', 'HOLD', 'RETEST_REQUIRED'].map((v) => ({ value: v, label: v.replace(/_/g, ' ') }));
@@ -142,6 +143,7 @@ const autoResult = (p) => p;
   const retest = () => run(async () => { fill((await api.post(`/lab-tests/${id}/retest`, {})).data.data); }, 'Retest created (previous attempt kept in history)');
 
   const isPre = !!t && t.stage === 'PRE_BATCH';
+    const selectMode = !!t && t.stage === 'RAW_MATERIAL' && t.test_mode === 'SELECT';
   const approve = () => run(async () => {
     if (isPre) { await api.post(`/prebatch/tests/${id}/approve`, { remarks: qcNote || undefined }); await load(); return true; }
     fill((await api.post(`/lab-tests/${id}/qc-approve`, { approved_qty: qcQty, remarks: qcNote || undefined })).data.data);
@@ -171,7 +173,7 @@ const autoResult = (p) => p;
     <ModalShell visible={!!id} onDismiss={onDismiss} busy={busy} icon="flask-outline" maxWidth={640}
       title={t ? `${t.test_no} · attempt ${t.attempt_no}` : 'Lab test'}
       subtitle={t ? testSub(t) : ''}
-      footer={editable ? <ModalFooter onCancel={onDismiss} onSave={save} saving={busy} label="Save result" /> : null}>
+            footer={editable && !selectMode ? <ModalFooter onCancel={onDismiss} onSave={save} saving={busy} label="Save result" /> : null}>
       <View>
         {!t && !err && <Text style={s.sub}>Loading...</Text>}
         {t && (
@@ -183,7 +185,8 @@ const autoResult = (p) => p;
               {!!qcLabel(t) && <Text style={[s.line, { fontWeight: '800' }]}>{qcLabel(t)}</Text>}
               {!!t.qc_remarks && <Text style={s.line}>Remarks: {t.qc_remarks}</Text>}
             </View>}
-
+{selectMode && <PurchaseTests t={t} editable={!!editable} onUpdated={(x) => { fill(x); onChanged && onChanged(); }} />}
+            {!selectMode && (<>
           {isPre ? (
   <>
     <Text style={s.stepH}>1 · Cooking / sensory check</Text>
@@ -238,22 +241,41 @@ const autoResult = (p) => p;
             {t.stage === 'RAW_MATERIAL' && <SpecialTests types={specialTypes(t.material_name)} value={special} onChange={setSpecial} editable={!!editable} />}
 
             <FormField label={isPre ? 'Cooking / sensory observations' : 'Observations'} multiline value={f.observations} onChangeText={set('observations')} maxLength={500} editable={!!editable} />
-            {editable && isPre
-              ? (
-                <View style={s.chips}>
-                  {PRE_RESULTS.map((r) => {
-                    const on = f.result === r; const [fg, bg] = CHIP[r];
-                    return (
-                      <Pressable key={r} onPress={() => set('result')(r)} style={[s.chip, on && { backgroundColor: bg, borderColor: fg }]}>
-                        <Text style={[s.chipT, on && { color: fg }]}>{r}</Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              )
-              : editable
-              ? <SelectField label="Result" value={f.result} options={RESULT_OPTS} onChange={set('result')} />
-              : <View style={{ marginBottom: 8 }}><Badge tone={RESULT_TONE[t.result]} text={label(t.result)} /></View>}
+          {editable && isPre ? (
+  <View style={s.chips}>
+    {PRE_RESULTS.map((r) => {
+      const on = f.result === r;
+      const [fg, bg] = CHIP[r];
+
+      return (
+        <Pressable
+          key={r}
+          onPress={() => set('result')(r)}
+          style={[
+            s.chip,
+            on && { backgroundColor: bg, borderColor: fg },
+          ]}
+        >
+          <Text style={[s.chipT, on && { color: fg }]}>
+            {r}
+          </Text>
+        </Pressable>
+      );
+    })}
+  </View>
+) : editable ? (
+  <SelectField
+    label="Result"
+    value={f.result}
+    options={RESULT_OPTS}
+    onChange={set('result')}
+  />
+) : (
+  <View style={{ marginBottom: 8 }}>
+    <Badge tone={RESULT_TONE[t.result]} text={label(t.result)} />
+  </View>
+)}
+</>)}
 
             {waitingQc && can('qc', 'approve') && (
               <View style={s.box}>

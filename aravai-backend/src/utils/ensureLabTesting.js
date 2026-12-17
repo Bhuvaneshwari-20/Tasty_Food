@@ -508,6 +508,60 @@ module.exports = async function ensureLabTesting(pool, log = console) {
     }
     log.log('Lab: lab_test_requirements seeded from current behaviour (review HEAT / CURCUMIN / PIPERINE rows)');
   }
+    /* ---------- Purchase lab test selection (material-wise available / default tests, one result per selected test) ---------- */
+  if (!(await hasCol('lab_tests', 'test_mode'))) {
+    await q('ALTER TABLE lab_tests ADD COLUMN test_mode VARCHAR(10) NULL, ADD COLUMN selected_tests JSON NULL');   // NULL test_mode = old single-form test
+    log.log('Lab: added lab_tests.test_mode / selected_tests');
+  }
+  let lmtNew = false;
+  if (!(await hasTable('lab_material_tests'))) {
+    await q(`
+      CREATE TABLE lab_material_tests (
+        id           INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        material_id  INT UNSIGNED NOT NULL,
+        test_code    VARCHAR(20) NOT NULL,
+        is_available TINYINT(1) NOT NULL DEFAULT 1,
+        is_default   TINYINT(1) NOT NULL DEFAULT 0,
+        updated_by   INT UNSIGNED NULL,
+        created_at   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_lmt (material_id, test_code),
+        CONSTRAINT fk_lmt_material FOREIGN KEY (material_id) REFERENCES materials (id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+    lmtNew = true;
+    log.log('Lab: created lab_material_tests');
+  }
+  if (lmtNew) {   // seeded once from today's names. Admin reviews it in Lab Test Configuration.
+    for (const [re, codes] of [
+      ['turmeric|tumeric|manjal', ['MOISTURE', 'CURCUMIN', 'COLOUR', 'SIEVE']],
+      ['pepper|milagu', ['MOISTURE', 'PIPERINE', 'HEAT']],
+      ['chilli|chili|milagai', ['HEAT']],
+    ]) {
+      for (const code of codes) {
+        await q(`INSERT IGNORE INTO lab_material_tests (material_id, test_code, is_available, is_default)
+                 SELECT id, ?, 1, 1 FROM materials WHERE is_active = 1 AND material_name REGEXP ?`, [code, re]);
+      }
+    }
+    log.log('Lab: lab_material_tests seeded (Turmeric / Pepper / Chilli defaults). Review them in Lab Test Configuration');
+  }
+  if (!(await hasTable('lab_test_components'))) {
+    await q(`
+      CREATE TABLE lab_test_components (
+        id           INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        test_id      INT UNSIGNED NOT NULL,
+        test_code    VARCHAR(20) NOT NULL,
+        result       ENUM('PENDING','PASS','FAIL') NOT NULL DEFAULT 'PENDING',
+        inputs_json  JSON NULL,
+        results_json JSON NULL,
+        observations VARCHAR(500) NULL,
+        tested_by    INT UNSIGNED NULL,
+        created_at   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_ltc (test_id, test_code),
+        CONSTRAINT fk_ltc_test FOREIGN KEY (test_id) REFERENCES lab_tests (id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+    log.log('Lab: created lab_test_components');
+  }
   /* ---------- Number series ---------- */
   const year = new Date().getFullYear();
   const [r] = await q('INSERT IGNORE INTO document_sequences (series_code, prefix, year_scope, last_number, pad_length) VALUES (?,?,?,0,4)', ['LABTEST', 'LAB-', year]);

@@ -7,10 +7,12 @@ import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import api, { errMsg } from '../api';
 import ModalShell from './ModalShell';
 import FormField from './FormField';
+import SelectField from './SelectField';
 import { splitSeconds, fmtDuration } from './DurationField';
 import { COLORS } from '../theme';
 
 const NEW_UNIT = ''; // a new material has NO unit. The unit is chosen when its first stock is received (Material Stock > Material Receipt)
+const TYPE_OPTIONS = [{ value: 'RAW', label: 'Raw material' }, { value: 'COVER', label: 'Cover (packing cover)' }];
 const EMPTY = { material_name: '', short_code: '', unit: NEW_UNIT, low: '', roast: '', filt: '', grind: '', blend: '' };
 const RAW_FLAGS = ['PURCHASE_MOISTURE', 'POST_BATCH_MOISTURE', 'PRE_SENSORY'];
 const NO_FLAGS = { PURCHASE_MOISTURE: false, POST_BATCH_MOISTURE: false, PRE_SENSORY: false };
@@ -66,7 +68,7 @@ export default function MaterialFormModal({ visible, id, onDismiss, onSaved }) {
         if (isEdit) {
           const r = (await api.get(`/materials/${id}`)).data.data;
           setF({
-            ...EMPTY, material_name: r.material_name, short_code: r.sku || '', unit: r.unit || '',
+            ...EMPTY, material_name: r.material_name,  material_type: r.material_type || 'RAW',short_code: r.sku || '', unit: r.unit || '',
             low: Number(r.minimum_stock) > 0 ? String(Number(r.minimum_stock)) : '',
             ...Object.fromEntries(TIMES.map((t) => [t.k, toClock(r[t.col])])),
           });
@@ -89,7 +91,7 @@ export default function MaterialFormModal({ visible, id, onDismiss, onSaved }) {
     if (!validate()) return;
     setSaving(true); setErr('');
     try {
-      const body = { material_name: f.material_name.trim(), sku: f.short_code.trim().toUpperCase(), unit: f.unit, minimum_stock: f.low === '' ? 0 : f.low };
+      const body = { material_name: f.material_name.trim(),material_type: f.material_type,  sku: f.short_code.trim().toUpperCase(), unit: f.unit, minimum_stock: f.low === '' ? 0 : f.low };
       TIMES.forEach((t) => { body[t.col] = parsed[t.k].total || ''; });
       if (isEdit) {
         await api.put(`/materials/${id}`, body);   // edit-mode lab toggles save by themselves (LabRequirements)
@@ -122,11 +124,21 @@ export default function MaterialFormModal({ visible, id, onDismiss, onSaved }) {
         <View>
           <Label>BASIC DETAILS</Label>
           <FormField label="Material name *" value={f.material_name} onChangeText={set('material_name')} error={errors.material_name} />
+           <SelectField label="Material type *" value={f.material_type} options={TYPE_OPTIONS} onChange={set('material_type')} />
+          {f.material_type === 'COVER' && (
+            <Text style={{ color: COLORS.grey, fontSize: 12.5, fontWeight: '600', marginBottom: 8 }}>
+              Packing covers are stocked in KG and shown in Packing as "Select cover".
+            </Text>
+          )}
+
           <FormField label="Material code (e.g. AST, CUM)" value={f.short_code} onChangeText={(t) => set('short_code')(t.toUpperCase().replace(/[^A-Z0-9-]/g, ''))} maxLength={10} autoCapitalize="characters" />
 
           <Label style={{ marginTop: 10 }}>STOCK LEVEL</Label>
-          <FormField label={`Low stock level${unit ? ` (${unit})` : ''}`} value={f.low} onChangeText={set('low')} numeric maxLength={10}
-            hint="e.g. 5. At or below this stock the material shows as Low stock. Empty = the common rule (10 kg)" />
+          <FormField label={`Low stock level${f.material_type === 'COVER' ? ' (pcs)' : unit ? ` (${unit})` : ''}`} value={f.low} onChangeText={set('low')} numeric maxLength={10}
+ hint={f.material_type === 'COVER'
+              ? 'e.g. 500. At or below this many pcs the cover shows as Low stock. Empty = low only at 0 pcs'
+              : 'e.g. 5. At or below this stock the material shows as Low stock. Empty = the common rule (10 kg)'} />
+
           <Text style={{ color: COLORS.grey, fontSize: 12.5, fontWeight: '600', marginBottom: 6 }}>
             Purchase rate is not entered here. It is recorded on every stock inward (Material Stock &gt; Material Receipt) and every GRN, date-wise.
           </Text>

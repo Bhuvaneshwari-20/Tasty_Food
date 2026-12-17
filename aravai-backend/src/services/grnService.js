@@ -6,6 +6,8 @@
 // Cost: each posted line saves its unit cost (PO taxable value per unit, excl. GST) on the stock transaction; postTxn blends it into
 //   materials.avg_cost. grn_details.unit_cost / line_value stay the invoice rate (incl. GST) used by the GRN value and vendor payment.
 // Cancel GRN: the stock is taken back out (refused when that stock was already used) and the same value is taken back out of the average.
+// Pack COVER materials (material_type = 'COVER', stocked in KG): the GRN line also carries the number of covers (cover_pcs).
+//   materials.cover_pcs keeps the piece balance next to the kg balance; cover_pcs_ledger keeps every piece IN / OUT.
 const { pool, withTransaction } = require('../config/db');
 const { nextNumber } = require('../utils/numbering');
 const { audit } = require('../utils/audit');
@@ -19,7 +21,7 @@ const lab = require('./labTestService');
 const lots = require('./stockLotService');
 const directFg = require('../utils/directFg');
 const jobWork = require('./jobWorkProcessService');
-
+const { coverIds } = require('../utils/materialKind');
 // QC result of a GRN: everything accepted / part rejected / everything rejected
 const QC = ['ACCEPTED', 'PARTIAL', 'REJECTED'];
 const QTY = `(SELECT COALESCE(SUM(d.received_qty), 0) FROM grn_details d WHERE d.grn_id = g.id) AS received_qty,
@@ -179,7 +181,8 @@ async function create(body, userId, ip) {
       }
       if (accepted > pl.pending_qty + P.EPS) throw new AppError(`${name}: only ${pl.pending_qty} ${pl.unit || ''} is pending on this PO (accepted ${accepted})`);
       const count = (val, label) => (val === undefined || val === null || val === '' ? null : v.intRange(val, `${name}: ${label}`, 1, 1000000, null));
-      return { pl, received, accepted, rejected, boxes: count(l.box_count, 'boxes'), perBox: count(l.pcs_per_box, 'pcs per box'), remarks: v.optStr(l.remarks, `${name}: remarks`, 255) };
+      const coverPcs = count(l.cover_pcs, 'cover pieces');   // pack covers: pieces in the accepted quantity (must stay AFTER the count helper above)
+      return { pl, received, accepted, rejected, boxes: count(l.box_count, 'boxes'), perBox: count(l.pcs_per_box, 'pcs per box'), coverPcs, remarks: v.optStr(l.remarks, `${name}: remarks`, 255) };
     }).filter((l) => l.received > 0);
     if (!lines.length) throw new AppError('Enter the received quantity of at least one item');
     // same for a delivery challan (no invoice yet): one challan cannot bring the same material in twice
@@ -205,6 +208,7 @@ async function create(body, userId, ip) {
     // Raw material PO: a lab test is raised for every line when the PO is approved. Goods can be received (stock added) only for the
     // quantity that PASSED that test. A line needs one PASS test whose free quantity covers the accepted quantity.
     const free = await directFg.labFree(conn, lines.map((l) => l.pl.material_id));
+        const covers = await coverIds(conn, lines.map((l) => l.pl.material_id));
     const links = await directFg.packLinks(conn, lines.map((l) => l.pl.material_id));
     for (const l of lines) {
       l.lab = null; l.test = null;
@@ -216,8 +220,8 @@ async function create(body, userId, ip) {
         l.per = per;
         if (l.packs <= 0) throw new AppError(`${l.pl.material_description}: the accepted quantity is less than one packet`);
       }
-      if (po.indent_type !== 'RAW_MATERIAL' || !l.pl.material_id || l.accepted <= 0 || free.has(l.pl.material_id)) continue;
-      const [tests] = await conn.query(
+      if (po.indent_type !== 'RAW_MATERIAL' || !l.pl.material_id || l.accepted <= 0 || free.has(l.pl.material_id) || covers.has(l.pl.material_id)) continue;
+            const [tests] = await conn.query(
         `SELECT id, test_no, tested_qty - consumed_qty AS free FROM lab_tests
           WHERE po_detail_id = ? AND stage = 'RAW_MATERIAL' AND is_current = 1 AND result = 'PASS' AND tested_qty - consumed_qty > 0
           ORDER BY id FOR UPDATE`, [l.pl.id]);
@@ -241,7 +245,7 @@ async function create(body, userId, ip) {
       let txnId = null;
 
       if (toStock && l.pl.material_id && l.accepted > 0 && !l.lab && !l.link) {
-        const [[m]] = await conn.query('SELECT id, material_name, unit FROM materials WHERE id = ? FOR UPDATE', [l.pl.material_id]);
+        const [[m]] = await conn.query('SELECT id, material_name, unit, material_type FROM materials WHERE id = ? FOR UPDATE', [l.pl.material_id]);
         const unit = String(m.unit || '').trim();
 
         if (!unit) {
@@ -249,6 +253,11 @@ async function create(body, userId, ip) {
           await conn.query('UPDATE materials SET unit = ? WHERE id = ?', [l.pl.unit, m.id]);
         } else if (l.pl.unit && unit.toUpperCase() !== String(l.pl.unit).toUpperCase()) {
           throw new AppError(`${m.material_name} is stocked in ${unit} but the PO is in ${l.pl.unit}`);
+        }
+
+        // Pack cover: the number of covers is compulsory (kg alone cannot be packed against later)
+        if (m.material_type === 'COVER' && !(l.coverPcs > 0)) {
+          throw new AppError(`${m.material_name}: enter the number of covers (pcs) received`);
         }
 
         const ref = invoiceNo || challanNo;
@@ -274,12 +283,27 @@ async function create(body, userId, ip) {
         });
         txnId = res.txn_id;
         if (res.low_stock_alert) alerts.push(res.low_stock_alert);
+
+        // Pack cover: add the pieces next to the kg
+        if (m.material_type === 'COVER') {
+          l.coverMaterialId = m.id;
+          l.coverKg = l.accepted * ({ KG: 1, GRAM: 0.001 }[unit.toUpperCase()] || 1);
+          await conn.query('UPDATE materials SET cover_pcs = cover_pcs + ? WHERE id = ?', [l.coverPcs, m.id]);
+        }
       }
 
       const [gd] = await conn.query(
         `INSERT INTO grn_details (grn_id, po_detail_id, material_id, received_qty, accepted_qty, rejected_qty, unit_cost, line_value, stock_txn_id, remarks)
          VALUES (?,?,?,?,?,?,?,?,?,?)`,
         [r.insertId, l.pl.id, l.pl.material_id, l.received, l.accepted, l.rejected, l.pl.unit_cost, P.r2(l.accepted * l.pl.unit_cost), txnId, l.remarks]);
+
+      if (l.coverMaterialId) {
+        await conn.query('UPDATE grn_details SET cover_pcs = ? WHERE id = ?', [l.coverPcs, gd.insertId]);
+        await conn.query(
+          `INSERT INTO cover_pcs_ledger (material_id, txn_date, direction, pcs, kg, reference_no, grn_detail_id, stock_txn_id, remarks, created_by)
+           VALUES (?,?,'IN',?,?,?,?,?,?,?)`,
+          [l.coverMaterialId, grnDate, l.coverPcs, l.coverKg, no, gd.insertId, txnId, `GRN ${no} (PO ${po.po_number})`, userId]);
+      }
 
       if (l.packs) {
         // Semiya / Asafoetida: straight into Finished Goods (not into Material Stock)
@@ -309,7 +333,7 @@ async function create(body, userId, ip) {
     }
     const poStatus = await orders.refreshReceipt(conn, poId);
     await audit({ userId, action: 'CREATE', table: 'grn_master', recordId: r.insertId,
-      newValues: { grn_no: no, po_id: poId, invoice_no: invoiceNo, value, lines: lines.map((l) => ({ po_detail_id: l.pl.id, received: l.received, accepted: l.accepted })) }, ip }, conn);
+      newValues: { grn_no: no, po_id: poId, invoice_no: invoiceNo, value, lines: lines.map((l) => ({ po_detail_id: l.pl.id, received: l.received, accepted: l.accepted, cover_pcs: l.coverPcs || null })) }, ip }, conn);
     const grn = await getById(r.insertId, conn);
     return { ...grn, po_status: poStatus, stock_updated: toStock && lines.some((l) => !l.lab && !l.link && l.accepted > 0),
       fg_added: lines.reduce((s, l) => s + (l.packs || 0), 0), qc_pending: lines.some((l) => l.lab), low_stock_alerts: alerts, po_created_by: po.created_by };
@@ -356,6 +380,14 @@ async function cancel(idRaw, body, userId, ip) {
         throw new AppError(`Cannot cancel ${g.grn_no}: part of its stock was already used in a batch`);
       }
 
+      // Pack cover: the pieces must still be in stock (checked BEFORE the kg is taken out)
+      if (l.cover_pcs) {
+        const [[cm]] = await conn.query('SELECT cover_pcs FROM materials WHERE id = ? FOR UPDATE', [l.material_id]);
+        if (Number(cm.cover_pcs) < Number(l.cover_pcs)) {
+          throw new AppError(`Cannot cancel ${g.grn_no}: some of its covers were already used in packing`);
+        }
+      }
+
       try {
         await stock.postTxn(conn, {
           material_id: l.material_id, direction: 'OUT', txn_type: 'ADJUSTMENT_OUT', qty: postedQty, txn_date: v.date(null), vendor_id: g.vendor_id,
@@ -366,6 +398,15 @@ async function cancel(idRaw, body, userId, ip) {
       } catch (e) {
         if (e.status === 400) throw new AppError(`Cannot cancel ${g.grn_no}: ${e.message}. That stock was already used`);
         throw e;
+      }
+
+      // Pack cover: take the pieces back and write the ledger line
+      if (l.cover_pcs) {
+        await conn.query('UPDATE materials SET cover_pcs = cover_pcs - ? WHERE id = ?', [l.cover_pcs, l.material_id]);
+        await conn.query(
+          `INSERT INTO cover_pcs_ledger (material_id, txn_date, direction, pcs, kg, reference_no, grn_detail_id, remarks, created_by)
+           VALUES (?,CURDATE(),'OUT',?,?,?,?,?,?)`,
+          [l.material_id, l.cover_pcs, Number(l.accepted_qty), g.grn_no, l.id, `GRN ${g.grn_no} cancelled: ${reason}`, userId]);
       }
     }
     await conn.query("UPDATE grn_master SET status = 'CANCELLED', cancel_reason = ?, cancelled_by = ?, cancelled_at = NOW() WHERE id = ?", [reason, userId, id]);

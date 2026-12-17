@@ -19,4 +19,6 @@ exports.grnQcApprove = wrap((req) => grn.qcDecide(req.params.lineId, req.body, r
 exports.grnQcReject = wrap((req) => grn.qcDecide(req.params.lineId, req.body, req.user.id, req.ip, false));
 exports.getRequirements = wrap((req) => svc.getRequirements(req.params.stage, req.params.refId));
 exports.setRequirements = wrap((req) => svc.setRequirements(req.params.stage, req.params.refId, req.body, req.user.id, req.ip));
-exports.required = wrap((req) => svc.required(req.params.id));
+exports.getMaterialTests = wrap((req) => svc.getMaterialTests(req.params.materialId));
+exports.setMaterialTests = wrap((req) => svc.setMaterialTests(req.params.materialId, req.body, req.user.id, req.ip));
+exports.setSelection = wrap((req) => svc.setSelection(req.params.id, req.body, req.user.id, req.ip));

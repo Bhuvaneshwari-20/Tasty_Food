@@ -18,6 +18,7 @@ const isCount = (u) => /^(pcs|pc|nos|no|pkt|pkts|packet|packets|piece|pieces|uni
 
 // Goods Receipt Note against an approved PO. received = accepted + rejected. Part deliveries = several GRNs.
 // Raw material POs: the accepted quantity is added to Material Stock.
+// Pack cover lines (material type COVER, stocked in KG): the number of covers (pcs) is entered here and kept next to the kg balance.
 export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
   const orders = useOptions('/purchase/orders', { receivable: 'true' }, (p) => ({ value: p.id, label: `${p.po_number} · ${p.vendor_name} · ${p.indent_no}` }), visible && !poId);
   const [f, setF] = useState({});
@@ -38,7 +39,8 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
       setPo(p);
       setLines(p.lines.map((l) => ({ po_detail_id: l.id, name: l.material_description, unit: l.unit, ordered: l.ordered_qty, accepted_before: l.accepted_qty,
         pending: l.pending_qty, unit_cost: l.unit_cost, po_rate: l.rate, direct: l.direct_fg, box_count: '',
-        pcs_per_box: l.direct_fg && isBox(l.unit) ? String(l.direct_fg.packs_per_unit) : '', received_qty: '', accepted_qty: '', remarks: '' })));
+        pcs_per_box: l.direct_fg && isBox(l.unit) ? String(l.direct_fg.packs_per_unit) : '', received_qty: '', accepted_qty: '', remarks: '',
+        cover: !!l.is_cover, cover_pcs: '' })));
     } catch (x) { setErr(errMsg(x)); }
   };
 
@@ -74,13 +76,15 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
       if (r > l.pending + 0.0005) e[`r${i}`] = `Only ${l.pending} pending on the PO`;
       if (a > r + 0.0005) e[`a${i}`] = 'More than received';
       else if (a > l.pending + 0.0005) e[`a${i}`] = `Only ${l.pending} pending`;
+      if (l.cover && a > 0 && !(num(l.cover_pcs) > 0)) e[`c${i}`] = 'Enter the number of covers';
     });
     if (!any) e.lines = 'Enter the received quantity of at least one item';
     setErrors(e);
     if (Object.keys(e).length) return;
     lock.current = true; setSaving(true); setErr('');
     const body = { ...f, lines: lines.filter((l) => num(l.received_qty) > 0).map((l) => ({ po_detail_id: l.po_detail_id, received_qty: l.received_qty, accepted_qty: l.accepted_qty === '' ? l.received_qty : l.accepted_qty, remarks: l.remarks,
-      box_count: isBox(l.unit) ? (l.direct ? Math.floor(num(l.received_qty)) || '' : '') : l.box_count, pcs_per_box: l.pcs_per_box })) };
+      box_count: isBox(l.unit) ? (l.direct ? Math.floor(num(l.received_qty)) || '' : '') : l.box_count, pcs_per_box: l.pcs_per_box,
+      cover_pcs: l.cover ? l.cover_pcs : undefined })) };
     try {
       const r = await api.post('/purchase/grns', body);
       setSaving(false); lock.current = false;
@@ -129,10 +133,15 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
                       )}
                       <FormRow>
                         <FormField label={`Received (${l.unit || ''})`} numeric value={l.received_qty} onChangeText={setLine(i, 'received_qty')} error={errors[`r${i}`]} />
-                        <FormField label={`Received (${l.unit || ''})`} numeric value={l.received_qty} onChangeText={setLine(i, 'received_qty')} />
                         <FormField label="Accepted" numeric value={l.accepted_qty} onChangeText={setLine(i, 'accepted_qty')} error={errors[`a${i}`]} hint="Same as received if empty" />
                         <FormField label="Rejected / damaged" value={rej ? String(Math.round(rej * 1000) / 1000) : ''} editable={false} onChangeText={() => {}} hint="Received - accepted" />
                       </FormRow>
+                      {l.cover && (
+                        <FormRow>
+                          <FormField label="No. of covers (pcs) *" digits value={l.cover_pcs} onChangeText={setLine(i, 'cover_pcs')} error={errors[`c${i}`]}
+                            hint="Pieces in the accepted quantity" />
+                        </FormRow>
+                      )}
                       <FormField label="Remarks" value={l.remarks} onChangeText={setLine(i, 'remarks')} maxLength={255} />
                       <View style={{ backgroundColor: COLORS.surface2, borderRadius: 10, borderWidth: 1, borderColor: COLORS.line, padding: 10, marginBottom: 6 }}>
                         <Text style={{ fontSize: 12.5, color: COLORS.textSoft, fontWeight: '600' }}>{`PO rate ${money(l.po_rate)} · GRN unit cost ${money(l.unit_cost)} (net, incl. GST)`}</Text>

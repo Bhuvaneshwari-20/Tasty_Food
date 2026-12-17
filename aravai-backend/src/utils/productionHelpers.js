@@ -6,6 +6,10 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const pad = (n) => String(n).padStart(2, '0');
 
+// Pack covers: false = Packing takes covers out by PIECES only (the kg balance of the cover is not reduced).
+//              true  = Packing also takes the matching kg out (pieces x average weight of one cover in stock).
+const DEDUCT_KG = false;
+
 const r2 = (n) => Math.round(n * 100) / 100;
 const r3 = (n) => Math.round(n * 1000) / 1000;
 
@@ -95,4 +99,36 @@ async function issueRawMaterial(conn, { materialId, weightKg, date, batch, userI
   return res.txn_id;
 }
 
-module.exports = { r2, r3, reqDate, reqTime, wholeNum, dateTimeStr, lockBatch, checkMachine, stageMachine, checkUsers, issueRawMaterial };
+// Take pack covers out of stock by PIECES (materials.cover_pcs) and write a cover_pcs_ledger line.
+// DEDUCT_KG = false: only the pieces go down. DEDUCT_KG = true: the kg also goes down through postTxn
+// (pieces x average weight of one cover = stock kg / pieces in stock).
+async function issueCover(conn, { materialId, pcs, date, batch, userId, purpose, packingId = null }) {
+  const [[m]] = await conn.query(
+    'SELECT id, material_name, unit, material_type, current_stock, cover_pcs FROM materials WHERE id = ? FOR UPDATE', [materialId]);
+  if (!m) throw new AppError('Cover material not found', 404);
+  if (m.material_type !== 'COVER') throw new AppError(`${m.material_name} is not a cover material`);
+  const bal = Number(m.cover_pcs || 0);
+  if (pcs > bal) throw new AppError(`${m.material_name}: only ${bal} covers in stock, ${pcs} needed`, 409);
+
+  let kg = 0;
+  let txnId = null;
+  if (DEDUCT_KG) {
+    if (m.unit !== 'KG') throw new AppError(`${m.material_name} must be stocked in KG`);
+    const stockKg = Number(m.current_stock);
+    kg = pcs === bal ? stockKg : r3((stockKg * pcs) / bal);   // the last covers take the exact rest, so no kg is left behind
+    if (kg > 0) {
+      const res = await require('../services/stockService').postTxn(conn, {
+        material_id: m.id, direction: 'OUT', txn_type: 'ISSUE', qty: kg, txn_date: date, issue_type: 'PRODUCTION', purpose,
+        reference_type: 'BATCH', reference_no: batch.batch_no, batch_id: batch.id, entered_by: userId, skip_lot_sync: true,
+      });
+      txnId = res.txn_id;
+    }
+  }
+  await conn.query('UPDATE materials SET cover_pcs = cover_pcs - ? WHERE id = ?', [pcs, m.id]);
+  await conn.query(
+    `INSERT INTO cover_pcs_ledger (material_id, txn_date, direction, pcs, kg, reference_no, packing_id, batch_id, stock_txn_id, remarks, created_by)
+     VALUES (?,?,'OUT',?,?,?,?,?,?,?,?)`, [m.id, date, pcs, kg, batch.batch_no, packingId, batch.id, txnId, purpose, userId]);
+  return { txn_id: txnId, pcs, kg };
+}
+
+module.exports = { r2, r3, reqDate, reqTime, wholeNum, dateTimeStr, lockBatch, checkMachine, stageMachine, checkUsers, issueRawMaterial, issueCover };

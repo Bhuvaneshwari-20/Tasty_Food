@@ -4,10 +4,14 @@ const { audit } = require('../utils/audit');
 const AppError = require('../utils/AppError');
 const v = require('../utils/validate');
 const { lowLevelSql } = require('../utils/lowStock');
+const lowSql = `(CASE WHEN m.material_type = 'COVER'
+  THEN COALESCE(m.cover_pcs, 0) <= COALESCE(m.minimum_stock, 0)
+  ELSE m.current_stock <= ${lowLevelSql('m')} END)`;
+
 const BASE_SELECT = `
-  SELECT m.*, c.category_name, (m.current_stock <= ${lowLevelSql('m')}) AS is_low_stock
+  SELECT m.*, c.category_name, ${lowSql} AS is_low_stock
   FROM materials m JOIN material_categories c ON c.id = m.category_id`;
-const shape = (r) => ({ ...r, is_active: !!r.is_active, is_low_stock: !!r.is_low_stock });
+  const shape = (r) => ({ ...r, is_active: !!r.is_active, is_low_stock: !!r.is_low_stock });
 
 /* ---------- specifications (one material -> many specs) ---------- */
 const MAX_SPECS = 50;
@@ -98,9 +102,11 @@ function cleanInput(body) {
     place: body.place === undefined ? undefined : v.optStr(body.place, 'Place', 100),
     minimum_stock: sent(body.minimum_stock) ? v.num(body.minimum_stock, 'Minimum stock') : undefined,
     purchase_rate: sent(body.purchase_rate) ? v.num(body.purchase_rate, 'Purchase rate', { max: 999999999, decimals: 2 }) : undefined,
+    material_type: body.material_type === undefined || body.material_type === '' ? undefined : String(body.material_type).toUpperCase(),
     default_filter_stages: v.intRange(body.default_filter_stages, 'Filtering stages', 0, 5),
   };
   // unit may be empty: it is chosen when the first stock is received (Material Receipt). '' = not chosen yet.
+  if (d.material_type !== undefined && !['RAW', 'COVER'].includes(d.material_type)) throw new AppError('Material type must be Raw material or Cover');
   d.specifications = cleanSpecs(body.specifications);
   if (body.is_active !== undefined) d.is_active = v.toBool(body.is_active, 'is_active');
   return d;
@@ -147,10 +153,10 @@ async function list(q) {
     args.push(like, like, like, like);
   }
   if (q.category_id) { where.push('m.category_id = ?'); args.push(v.toId(q.category_id, 'category')); }
+  if (q.material_type) { where.push('m.material_type = ?'); args.push(String(q.material_type).toUpperCase() === 'COVER' ? 'COVER' : 'RAW'); }
   if (q.active === 'true') where.push('m.is_active = 1');
   else if (q.active === 'false') where.push('m.is_active = 0');
-  if (q.low_stock === 'true') where.push(`m.current_stock <= ${lowLevelSql('m')}`);
-  // Material Stock page: only materials that already have a Material Receipt (or opening stock)
+  if (q.low_stock === 'true') where.push(lowSql);  // Material Stock page: only materials that already have a Material Receipt (or opening stock)
   if (q.received === 'true') where.push("EXISTS (SELECT 1 FROM material_stock_transactions t WHERE t.material_id = m.id AND t.txn_type IN ('INWARD','OPENING'))");
   const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
 
@@ -172,8 +178,8 @@ async function create(body, userId, ip) {
     const code = d.sku ? d.sku : await nextNumber(conn, 'MATERIAL');
     const [r] = await conn.query(
       `INSERT INTO materials (material_code, material_name, sku, place, category_id, unit, opening_stock,
-         minimum_stock, default_filter_stages, purchase_rate, avg_cost, current_stock, is_active, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [code, d.material_name, d.sku ?? null, d.place ?? null, categoryId, d.unit, opening, d.minimum_stock ?? 0, d.default_filter_stages ?? 0,
+         material_type, minimum_stock, default_filter_stages, purchase_rate, avg_cost, current_stock, is_active, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [code, d.material_name, d.sku ?? null, d.place ?? null, categoryId, d.unit, opening, d.material_type ?? 'RAW', d.minimum_stock ?? 0, d.default_filter_stages ?? 0,
         d.purchase_rate ?? 0, opening > 0 ? (d.purchase_rate ?? 0) : 0, opening, d.is_active === undefined ? 1 : d.is_active, userId]);   // opening stock starts at the purchase rate (= first average cost)
     await saveSpecs(conn, r.insertId, d.specifications);
 
@@ -204,10 +210,10 @@ async function update(idRaw, body, userId, ip) {
     if (d.sku) newCode = d.sku;
     else if (d.sku === null && before.sku) newCode = await nextNumber(conn, 'MATERIAL');
     await conn.query(
-      `UPDATE materials SET material_code=?, material_name=?, sku=?, place=?, category_id=?, unit=?, minimum_stock=?, default_filter_stages=?,
+      `UPDATE materials SET material_code=?, material_name=?, sku=?, place=?, category_id=?, unit=?, material_type=?, minimum_stock=?, default_filter_stages=?,
          purchase_rate=?, is_active=? WHERE id=?`,
       [newCode, d.material_name, d.sku !== undefined ? d.sku : before.sku, d.place !== undefined ? d.place : before.place,
-        d.category_id ?? before.category_id, d.unit || before.unit, d.minimum_stock ?? before.minimum_stock,
+        d.category_id ?? before.category_id, d.unit || before.unit, d.material_type ?? before.material_type ?? 'RAW', d.minimum_stock ?? before.minimum_stock,
         d.default_filter_stages ?? before.default_filter_stages, d.purchase_rate ?? before.purchase_rate, d.is_active === undefined ? before.is_active : d.is_active, id]);
     await saveSpecs(conn, id, d.specifications);
     const after = await getById(id, conn);
