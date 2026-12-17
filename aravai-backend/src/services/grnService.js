@@ -221,6 +221,7 @@ async function create(body, userId, ip) {
         if (l.packs <= 0) throw new AppError(`${l.pl.material_description}: the accepted quantity is less than one packet`);
       }
       if (po.indent_type !== 'RAW_MATERIAL' || !l.pl.material_id || l.accepted <= 0 || free.has(l.pl.material_id) || covers.has(l.pl.material_id)) continue;
+         if (!(await lab.requiresRawTest(conn, l.pl.material_id))) continue;   // no purchase test configured for this material (e.g. Salt): stock posts as before
             const [tests] = await conn.query(
         `SELECT id, test_no, tested_qty - consumed_qty AS free FROM lab_tests
           WHERE po_detail_id = ? AND stage = 'RAW_MATERIAL' AND is_current = 1 AND result = 'PASS' AND tested_qty - consumed_qty > 0
@@ -231,6 +232,7 @@ async function create(body, userId, ip) {
         throw new AppError(`${l.pl.material_description}: the lab test must be PASS before GRN. Passed quantity available ${P.r3(best)} ${l.pl.unit || ''}, accepted ${l.accepted}`, 409);
       }
       l.test = t;
+      await lab.assertPurchaseTestsPassed(conn, t.id);
     }
     const no = await nextNumber(conn, 'GRN');
     const value = P.r2(lines.reduce((s, l) => s + l.accepted * l.pl.unit_cost, 0));

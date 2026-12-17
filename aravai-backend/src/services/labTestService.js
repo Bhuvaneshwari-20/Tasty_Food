@@ -36,8 +36,8 @@ const judge = (actual, min, max) => {
 };
 const dupMsg = (e, text) => { if (e && e.code === 'ER_DUP_ENTRY') throw new AppError(text, 409); throw e; };
 /* =============================== Purchase test selection =============================== */
-const PURCHASE_TESTS = [['MOISTURE', 'Moisture Test'], ['CURCUMIN', 'Curcumin Test'], ['COLOUR', 'Colour Test'],
-  ['SIEVE', 'Sieve Test'], ['HEAT', 'Heat Test'], ['PIPERINE', 'Piperine Test']];
+const PURCHASE_TESTS = [['MOISTURE', 'Moisture'], ['SIEVE', 'Sieve'], ['BULK_DENSITY', 'Bulk Density'], ['COLOUR', 'ASTA Colour'],
+  ['HEAT', 'Heat'], ['CURCUMIN', 'Curcumin'], ['PIPERINE', 'Piperine']];
 const PT_LABEL = Object.fromEntries(PURCHASE_TESTS);
 const PT_CODES = PURCHASE_TESTS.map(([c]) => c);
 const filled = (x) => x !== undefined && x !== null && String(x).trim() !== '';
@@ -51,7 +51,22 @@ async function availableTests(db, materialId) {
   const by = new Map(rows.map((r) => [r.test_code, Number(r.is_default) === 1]));
   return PT_CODES.filter((c) => by.has(c)).map((c) => ({ code: c, label: PT_LABEL[c], default: by.get(c) }));
 }
-const modeFor = async (db, materialId) => ((await availableTests(db, materialId)).length ? 'SELECT' : null);
+const enabledPurchaseTests = async (db, materialId) =>
+  (await availableTests(db, materialId)).map((a) => a.code);
+
+// The Material Master configuration decides the tests of a new purchase test.
+// Selection is saved as a snapshot for this attempt.
+async function applyMode(conn, testId, materialId) {
+  const codes = await enabledPurchaseTests(conn, materialId);
+
+  if (codes.length) {
+    await conn.query(
+      "UPDATE lab_tests SET test_mode = 'SELECT', selected_tests = ? WHERE id = ?",
+      [JSON.stringify(codes), testId]
+    );
+  }
+}
+
 
 // one selected test: same formulas as before (labFormulas.js / labSpecial.js), nothing re-implemented
 function calcComponent(code, x) {
@@ -68,6 +83,14 @@ function calcComponent(code, x) {
       if (!(sampleG > 0)) throw new Error('Sample weight must be more than 0');
       return ok ? { complete: true, results: F.sieve(rows, sampleG) } : { complete: false };
     }
+        if (code === 'BULK_DENSITY') {
+      const rows = Array.isArray(x.rows) ? x.rows : [];
+      const ok = rows.length > 0 && rows.every((r) => filled(r.gross_g) && filled(r.tare_g));
+      const sampleG = filled(x.sample_g) ? Number(x.sample_g) : 500;
+      if (!(sampleG > 0)) throw new Error('Sample weight must be more than 0');
+      return ok ? { complete: true, results: F.bulkDensity(rows, sampleG) } : { complete: false };
+    }
+
     const out = S.evaluate([code], { [code]: x });      // CURCUMIN / COLOUR / HEAT / PIPERINE
     return out.missing.length ? { complete: false } : { complete: true, results: out.results[code] };
   } catch (e) { throw new AppError(`${PT_LABEL[code]}: ${e.message}`); }
@@ -93,7 +116,7 @@ async function setMaterialTests(materialIdRaw, body, userId, ip) {
     if (!PT_CODES.includes(code)) throw new AppError(`${k} is not a purchase lab test`);
     const available = flag(val && val.available, `${code} available`);
     const def = val && val.default !== undefined ? flag(val.default, `${code} default`) : 0;
-    return [code, available, available ? def : 0];        // not available = never a default
+    return [code, available, available];         // not available = never a default
   });
   return withTransaction(async (conn) => {
     const before = await getMaterialTests(materialId, conn);
@@ -108,27 +131,11 @@ async function setMaterialTests(materialIdRaw, body, userId, ip) {
     return after;
   });
 }
-
 // the tester ticks the tests, then presses Start testing. Locked after the first Save (Retest chooses again).
-async function setSelection(idRaw, body, userId, ip) {
-  const id = v.toId(idRaw, 'lab test');
-  const list = Array.isArray(body && body.tests) ? [...new Set(body.tests.map((c) => String(c).toUpperCase()))] : null;
-  if (!list || !list.length) throw new AppError('Select at least one lab test');
-  return withTransaction(async (conn) => {
-    const [[t]] = await conn.query('SELECT * FROM lab_tests WHERE id = ? FOR UPDATE', [id]);
-    if (!t) throw new AppError('Lab test not found', 404);
-    if (t.stage !== 'RAW_MATERIAL' || t.test_mode !== 'SELECT') throw new AppError('Test selection is not used for this test', 409);
-    if (!t.is_current || !['PENDING', 'HOLD'].includes(t.result)) throw new AppError('This test is already finished. Use Retest', 409);
-    const [[c]] = await conn.query('SELECT COUNT(*) AS n FROM lab_test_components WHERE test_id = ?', [id]);
-    if (Number(c.n) > 0) throw new AppError('Results are already saved, so the selection is locked. Use Retest to choose again', 409);
-    const av = new Set((await availableTests(conn, t.material_id)).map((a) => a.code));
-    for (const code of list) if (!av.has(code)) throw new AppError(`${PT_LABEL[code] || code} is not available for this material`);
-    const chosen = PT_CODES.filter((c2) => list.includes(c2));
-    await conn.query('UPDATE lab_tests SET selected_tests = ? WHERE id = ?', [JSON.stringify(chosen), id]);
-    await audit({ userId, action: 'UPDATE', table: 'lab_tests', recordId: id, newValues: { selected_tests: chosen }, ip }, conn);
-    return get(id, conn);
-  });
+async function setSelection() {
+  throw new AppError('The lab tests of a purchase test are decided by the Material Master configuration', 409);
 }
+
 
 // Save the readings of the SELECTED tests. Parent result: any FAIL = FAIL, all selected PASS = PASS, otherwise PENDING.
 async function saveSelected(conn, t, body, userId, ip) {
@@ -214,9 +221,9 @@ async function loadConfig(db, stage, refId) {
 // Raw material needs a pre-GRN test only when its Material Master id is configured (stage RAW_MATERIAL, required, active).
 async function requiresRawTest(db, materialId) {
   if (!materialId) return false;
-    if ((await coverIds(db, [materialId])).size) return false;   // packing covers are never lab tested
   const [[r]] = await db.query(
-    "SELECT COUNT(*) AS n FROM lab_test_configs WHERE stage = 'RAW_MATERIAL' AND ref_id = ? AND is_required = 1 AND is_active = 1", [materialId]);
+    `SELECT (SELECT COUNT(*) FROM lab_material_tests WHERE material_id = ? AND is_available = 1)
+          + (SELECT COUNT(*) FROM lab_test_configs WHERE stage = 'RAW_MATERIAL' AND ref_id = ? AND is_required = 1 AND is_active = 1) AS n`, [materialId, materialId]);
   return Number(r.n) > 0;
 }
 
@@ -407,6 +414,7 @@ const HEAD = `
     LEFT JOIN vendors vn ON vn.id = po.vendor_id
     LEFT JOIN users tu ON tu.id = t.tested_by
     LEFT JOIN users au ON au.id = t.approved_by`;
+
 const shape = (r) => {
   const o = { ...r };
   ['tested_qty', 'consumed_qty', 'sample_weight_g', 'tare_weight_g', 'total_weight_g', 'final_weight_g', 'moisture_pct', 'temperature_c', 'duration_min', 'output_weight', 'qc_approved_qty'].forEach((k) => { o[k] = toNum(r[k]); });
@@ -415,6 +423,7 @@ const shape = (r) => {
   delete o.started_s; delete o.ended_s;
   return o;
 };
+
 
 async function get(idRaw, db = pool) {
   const id = v.toId(idRaw, 'lab test');
@@ -440,25 +449,23 @@ async function get(idRaw, db = pool) {
   }
     if (t.stage === 'RAW_MATERIAL') {
     t.selected_tests = selOf(t.selected_tests);
-    if (t.test_mode === 'SELECT') {
-      t.available_tests = await availableTests(db, t.material_id);
+        if (t.test_mode === 'SELECT') {
       const [comps] = await db.query('SELECT * FROM lab_test_components WHERE test_id = ? ORDER BY id', [id]);
       t.components = comps;
-            const sel = t.selected_tests;                      // already parsed above
-      const codes = PT_CODES.filter((c) => t.available_tests.some((a) => a.code === c) || (sel || []).includes(c));
-      t.test_states = codes.map((c) => ({
-        code: c, label: PT_LABEL[c],
-        state: sel == null ? 'NOT_SELECTED'
-          : sel.includes(c) ? ((comps.find((x) => x.test_code === c) || {}).result || 'PENDING')
-          : 'SKIPPED',
-      }));
+      let sel = t.selected_tests;
+      if (t.is_current && ['PENDING', 'HOLD'].includes(t.result) && comps.length === 0) {   // not saved yet: show the latest configuration
+        const live = await enabledPurchaseTests(db, t.material_id);
+        if (live.length) sel = live;
+      }
+      t.selected_tests = sel;
+      t.test_states = (sel || []).map((c) => ({ code: c, label: PT_LABEL[c], state: (comps.find((x) => x.test_code === c) || {}).result || 'PENDING' }));
       t.computed_result = purchaseParentResult(sel, comps);
-      t.selection_locked = comps.length > 0 || !t.is_current || !['PENDING', 'HOLD'].includes(t.result);
-      t.sieve_rows = t.available_tests.some((a) => a.code === 'SIEVE') ? F.sieveRows(F.MESH_OTHER) : [];
+      t.sieve_rows = (sel || []).some((c) => c === 'SIEVE' || c === 'BULK_DENSITY') ? F.sieveRows(F.MESH_OTHER) : [];
     }
   }
   return t;
 }
+
 
 async function list(q) {
   const { page, limit, offset } = v.paging(q);
@@ -589,8 +596,7 @@ async function createRawMaterial(body, userId, ip) {
       id = r.insertId;
     } catch (e) { dupMsg(e, 'A lab test for this PO item is already open. Finish it (PASS / FAIL) first'); }
     await conn.query('UPDATE lab_tests SET root_test_id = ? WHERE id = ?', [id, id]);
-        const mode = await modeFor(conn, pd.material_id);
-    if (mode) await conn.query('UPDATE lab_tests SET test_mode = ? WHERE id = ?', [mode, id]);
+       await applyMode(conn, id, pd.material_id);
     if (conf) await copyParams(conn, id, conf.params.map((p) => ({ parameter_id: p.id, ...p })));
     await audit({ userId, action: 'CREATE', table: 'lab_tests', recordId: id, newValues: { test_no: no, po_id: po.id, po_detail_id: poDetailId, qty }, ip }, conn);
     return get(id, conn);
@@ -620,8 +626,7 @@ async function createForPo(conn, poId, userId, ip) {
          VALUES (?, 'RAW_MATERIAL', 1, 1, ?,?,?,?,?,?, 'PENDING', ?, ?)`,
         [no, pd.material_id, poId, pd.id, qty, conf ? conf.cfg.sample_weight_g : null, conf ? conf.cfg.temperature_c : null, `RM-${pd.id}`, userId]);
       await conn.query('UPDATE lab_tests SET root_test_id = ? WHERE id = ?', [r.insertId, r.insertId]);
-      const mode = await modeFor(conn, pd.material_id);
-      if (mode) await conn.query('UPDATE lab_tests SET test_mode = ? WHERE id = ?', [mode, r.insertId]);
+       await applyMode(conn, r.insertId, pd.material_id);
       if (conf) await copyParams(conn, r.insertId, conf.params.map((p) => ({ parameter_id: p.id, ...p })));
       await audit({ userId, action: 'CREATE', table: 'lab_tests', recordId: r.insertId, newValues: { test_no: no, po_id: poId, po_detail_id: pd.id, qty, auto: true }, ip }, conn);
       made.push(no);
@@ -830,10 +835,12 @@ async function retest(idRaw, body, userId, ip) {
     if (t.stage !== 'SAMPLE') {
       await copyParams(conn, nid, old);
     }
-        if (t.test_mode) {   // the new attempt starts with the same selection and may still change it before its first Save
-      await conn.query('UPDATE lab_tests SET test_mode = ?, selected_tests = ? WHERE id = ?',
-        [t.test_mode, t.selected_tests == null ? null : JSON.stringify(selOf(t.selected_tests)), nid]);
+       if (t.test_mode) {
+      const live = await enabledPurchaseTests(conn, t.material_id);
+      const keep = live.length ? live : selOf(t.selected_tests);
+      await conn.query('UPDATE lab_tests SET test_mode = ?, selected_tests = ? WHERE id = ?', [t.test_mode, keep == null ? null : JSON.stringify(keep), nid]);
     }
+
     if (t.stage === 'FINISHED_PRODUCT') {
       await conn.query("UPDATE batch_master SET fp_qc_status = 'PENDING', fp_qc_approved_kg = NULL WHERE id = ? AND fp_qc_status IN ('REJECTED','HOLD','PENDING')", [t.batch_id]);
     }
@@ -896,6 +903,15 @@ function purchaseParentResult(selected, components) {
   if (states.every((s) => s === 'PASS')) return 'PASS';
   return 'PENDING';
 }
+// GRN gate for a SELECT-mode purchase test: every test required for it must be PASS (read from the test itself, not from all available tests)
+async function assertPurchaseTestsPassed(conn, testId) {
+  const [[t]] = await conn.query('SELECT test_no, test_mode, selected_tests FROM lab_tests WHERE id = ?', [testId]);
+  if (!t || t.test_mode !== 'SELECT') return;
+  const sel = selOf(t.selected_tests);
+  const [comps] = await conn.query('SELECT test_code, result FROM lab_test_components WHERE test_id = ?', [testId]);
+  if (!sel || !sel.length || purchaseParentResult(sel, comps) !== 'PASS') throw new AppError(`${t.test_no}: every required lab test must be PASS before GRN`, 409);
+}
+
 module.exports = { lookups, listConfigs, getConfig, createConfig, updateConfig, list, get, createRawMaterial, createForBlending, createForFilterOnly,
   saveResults, createForLot, retest, qcApprove, qcReject, requiresRawTest, createForBatchDetail, createForPo,
-  REQ_TYPES, requirementsOf, getRequirements, setRequirements ,getMaterialTests, setMaterialTests, setSelection, PURCHASE_TESTS,purchaseParentResult};
+  REQ_TYPES, requirementsOf, getRequirements, setRequirements ,getMaterialTests, setMaterialTests, setSelection, PURCHASE_TESTS,purchaseParentResult,assertPurchaseTestsPassed};

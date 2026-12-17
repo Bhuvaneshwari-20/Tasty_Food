@@ -2,20 +2,30 @@
 import React, { useEffect, useState } from 'react';
 import { View, Pressable, StyleSheet } from 'react-native';
 import { Text, Button } from 'react-native-paper';
-import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
+
 import api, { errMsg } from '../../api';
 import FormField from '../FormField';
 import FormRow from '../FormRow';
 import DateField from '../DateField';
 import TimeField from '../TimeField';
+
 import Badge from '../Badge';
 import { ErrorBox } from '../FormBits';
 import SpecialTests, { specialInputs } from './SpecialTests';
 import SieveSheet from '../../screens/lab/SieveSheet';
 import { COLORS } from '../../theme';
+const ORDER = ['MOISTURE', 'SIEVE', 'BULK_DENSITY', 'COLOUR', 'HEAT', 'CURCUMIN', 'PIPERINE'];
 
-const ORDER = ['MOISTURE', 'CURCUMIN', 'COLOUR', 'SIEVE', 'HEAT', 'PIPERINE'];
-const LABEL = { MOISTURE: 'Moisture Test', CURCUMIN: 'Curcumin Test', COLOUR: 'Colour Test', SIEVE: 'Sieve Test', HEAT: 'Heat Test', PIPERINE: 'Piperine Test' };
+const LABEL = {
+  MOISTURE: 'Moisture Test',
+  SIEVE: 'Sieve Test',
+  BULK_DENSITY: 'Bulk Density',
+  COLOUR: 'ASTA Colour',
+  HEAT: 'Heat Test',
+  CURCUMIN: 'Curcumin Test',
+  PIPERINE: 'Piperine Test',
+};
+
 const SPECIAL = ['CURCUMIN', 'COLOUR', 'HEAT', 'PIPERINE'];
 const RESULTS = ['PENDING', 'PASS', 'FAIL'];
 const CHIP = { PENDING: [COLORS.warn, COLORS.warnBg], PASS: [COLORS.ok, COLORS.okBg], FAIL: [COLORS.danger, COLORS.dangerBg] };
@@ -35,41 +45,56 @@ const r2 = (x) => Math.round(x * 100) / 100;
 const r3 = (x) => Math.round(x * 1000) / 1000;
 
 export default function PurchaseTests({ t, editable, onUpdated }) {
-  const [sel, setSel] = useState([]);
-  const [changing, setChanging] = useState(false);
+
   const [moist, setMoist] = useState({});
   const [special, setSpecial] = useState({});
   const [sieve, setSieve] = useState({ sample_g: '500', rows: [] });
+  const [bulkDensity, setBulkDensity] = useState({
+  sample_g: '500',
+  rows: t.sieve_rows || [],
+});
   const [res, setRes] = useState({});
   const [obs, setObs] = useState({});
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
-  const available = t.available_tests || [];
-  const started = t.selected_tests != null && !changing;
-  const active = started ? ORDER.filter((c) => t.selected_tests.includes(c)) : [];
+const active = ORDER.filter((c) => (t.selected_tests || []).includes(c));
+const started = active.length > 0;
   const locked = !editable;
 
   useEffect(() => {
     const saved = Object.fromEntries((t.components || []).map((c) => [c.test_code, c]));
     const inputs = (code) => obj(saved[code] && saved[code].inputs_json);
-    setSel(t.selected_tests || available.filter((a) => a.default).map((a) => a.code));
+  
     const st = stamp(new Date());
     setMoist({ temperature_c: '135', started_at: st, ended_at: endOf(st), ...inputs('MOISTURE') });
     setSpecial(specialInputs(SPECIAL, Object.fromEntries(SPECIAL.map((c) => [c, inputs(c)]))));
     const sv = inputs('SIEVE');
     setSieve({ sample_g: sv.sample_g ?? '500', rows: sv.rows || t.sieve_rows || [] });
+    const bd = inputs('BULK_DENSITY');
+setBulkDensity({
+  sample_g: bd.sample_g ?? '500',
+  rows: bd.rows || t.sieve_rows || [],
+});
     setRes(Object.fromEntries(ORDER.map((c) => [c, (saved[c] && saved[c].result) || 'PENDING'])));
     setObs(Object.fromEntries(ORDER.map((c) => [c, (saved[c] && saved[c].observations) || ''])));
-    setChanging(false); setErr('');
+    setErr('');
   }, [t.id, t.selected_tests, t.components]); // eslint-disable-line
 
-  const toggle = (code) => setSel((p) => (p.includes(code) ? p.filter((c) => c !== code) : [...p, code]));
+
   const run = async (fn) => { setBusy(true); setErr(''); try { onUpdated((await fn()).data.data); } catch (e) { setErr(errMsg(e)); } setBusy(false); };
-  const start = () => run(() => api.put(`/lab-tests/${t.id}/selection`, { tests: sel }));
+
   const save = () => run(() => {
     const components = {};
     active.forEach((code) => {
-      components[code] = { inputs: code === 'MOISTURE' ? moist : code === 'SIEVE' ? sieve : special[code], result: res[code], observations: obs[code] || undefined };
+     components[code] = {
+  inputs:
+    code === 'MOISTURE' ? moist :
+    code === 'SIEVE' ? sieve :
+    code === 'BULK_DENSITY' ? bulkDensity :
+    special[code],
+  result: res[code],
+  observations: obs[code] || undefined,
+};
     });
     return api.put(`/lab-tests/${t.id}/results`, { components });
   });
@@ -82,24 +107,7 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
   const setM = (k) => (v) => setMoist((p) => ({ ...p, [k]: v }));
   const setStart = (date, time) => setMoist((p) => { const s = `${date || ''} ${time || ''}`.trim() ? `${date || ''} ${time || ''}` : ''; return { ...p, started_at: s, ended_at: endOf(s) }; });
 
-  const checklist = (
-    <View style={s.box}>
-      <Text style={s.sec}>SELECT REQUIRED LAB TESTS</Text>
-      <View style={{ flexDirection: 'row', marginBottom: 6 }}>
-        <Pressable onPress={() => setSel(available.map((a) => a.code))}><Text style={s.link}>Select all</Text></Pressable>
-        <Pressable onPress={() => setSel([])}><Text style={[s.link, { marginLeft: 16 }]}>Deselect all</Text></Pressable>
-      </View>
-      {available.map((a) => (
-        <Pressable key={a.code} onPress={() => editable && toggle(a.code)} style={s.chk}>
-          <MCI name={sel.includes(a.code) ? 'checkbox-marked' : 'checkbox-blank-outline'} size={24} color={sel.includes(a.code) ? COLORS.primary : COLORS.grey} />
-          <Text style={s.chkT}>{a.label}</Text>
-        </Pressable>
-      ))}
-      <Text style={s.hint}>Defaults come from Lab Test Configuration. Tick or untick before starting. A test you leave unticked is not created.</Text>
-      {editable && <Button mode="contained" icon="play" buttonColor={COLORS.green} disabled={busy || !sel.length} loading={busy} onPress={start} style={{ marginTop: 8 }}>
-        {changing ? 'Update selection' : 'Start testing'}</Button>}
-    </View>
-  );
+
 
   const resultRow = (code) => (
     <View>
@@ -115,20 +123,31 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
 
   return (
     <View>
-      {!started && checklist}
-      {started && (
-        <View style={s.box}>
-          <Text style={s.sec}>SELECTED LAB TESTS</Text>
-                    {(t.test_states || []).some((x) => x.state === 'SKIPPED') && (
-            <Text style={s.hint}>{`Not required for this test: ${(t.test_states || []).filter((x) => x.state === 'SKIPPED').map((x) => x.label).join(', ')}`}</Text>
-          )}
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
-            {active.map((c) => <View key={c} style={{ marginRight: 6, marginBottom: 6 }}><Badge tone={TONE[(t.components || []).find((x) => x.test_code === c)?.result || 'PENDING']} text={LABEL[c]} /></View>)}
-          </View>
-          {editable && !t.selection_locked && <Pressable onPress={() => setChanging(true)}><Text style={s.link}>Change tests</Text></Pressable>}
+   {started && (
+  <View style={s.box}>
+    <Text style={s.sec}>
+      REQUIRED TESTS FOR THIS MATERIAL (FROM MATERIAL MASTER)
+    </Text>
+
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+      {active.map((c) => (
+        <View
+          key={c}
+          style={{ marginRight: 6, marginBottom: 6 }}
+        >
+          <Badge
+            tone={
+              TONE[
+                (t.components || []).find((x) => x.test_code === c)?.result || 'PENDING'
+              ]
+            }
+            text={LABEL[c]}
+          />
         </View>
-      )}
-      {changing && checklist}
+      ))}
+    </View>
+  </View>
+)}
 
       {active.includes('MOISTURE') && (
         <View style={s.card}>
@@ -168,6 +187,38 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
           {resultRow('SIEVE')}
         </View>
       )}
+      {active.includes('BULK_DENSITY') && (
+  <View style={s.card}>
+    <Text style={s.title}>Bulk Density</Text>
+
+    <FormField
+      label="Powder taken for bulk density (g)"
+      numeric
+      value={String(bulkDensity.sample_g ?? '')}
+      onChangeText={(v) =>
+        setBulkDensity((p) => ({ ...p, sample_g: v }))
+      }
+      editable={!locked}
+    />
+
+    <SieveSheet
+      rows={bulkDensity.rows}
+      onRow={(i, k) => (v) =>
+        setBulkDensity((p) => ({
+          ...p,
+          rows: p.rows.map((r, x) =>
+            x === i ? { ...r, [k]: v } : r
+          ),
+        }))
+      }
+      sampleG={bulkDensity.sample_g}
+      locked={locked}
+      mode="BULK_DENSITY"
+    />
+
+    {resultRow('BULK_DENSITY')}
+  </View>
+)}
       <ErrorBox text={err} />
       {started && editable && <Button mode="contained" icon="check" buttonColor={COLORS.green} loading={busy} disabled={busy} onPress={save} style={{ marginTop: 6 }}>Save result</Button>}
     </View>
@@ -177,9 +228,7 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
 const s = StyleSheet.create({
   box: { backgroundColor: COLORS.surface2, borderRadius: 12, borderWidth: 1, borderColor: COLORS.border, padding: 12, marginBottom: 10 },
   sec: { fontSize: 11.5, fontWeight: '700', letterSpacing: 0.8, color: COLORS.grey, marginBottom: 8 },
-  link: { fontSize: 13, fontWeight: '800', color: COLORS.primary },
-  chk: { flexDirection: 'row', alignItems: 'center', minHeight: 44 },
-  chkT: { marginLeft: 10, fontSize: 15.5, fontWeight: '700', color: COLORS.text },
+
   hint: { fontSize: 12.5, fontWeight: '500', color: COLORS.grey, marginTop: 4 },
   card: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 14, backgroundColor: '#fff', padding: 14, marginBottom: 10 },
   title: { fontSize: 14.5, fontWeight: '800', color: COLORS.text, marginBottom: 8 },
