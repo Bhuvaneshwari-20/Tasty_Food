@@ -188,14 +188,7 @@ async function create(body, userId, ip) {
     const packetsKg = h.r3((lot.pcs_per_bundle * lot.weight_grams) / 1000);
     const expectedKg = h.r3(Number(lot.bag_kg) + packetsKg);
 
-    d.bags.forEach((b, i) => {
-      if (b.weight_kg == null) return;   // CHANGED: skip bags with no weight
-      if (b.weight_kg < expectedKg * 0.5 || b.weight_kg > expectedKg * 1.5) {
-        throw new AppError(
-          `Check bag ${i + 1}: ${b.weight_kg} kg entered, should be about ${expectedKg} kg (bag ${lot.bag_kg} + packets ${packetsKg})`
-        );
-      }
-    });
+  
 
     // CHANGED: totals use only the bags that have a weight
     const weighed = d.bags.filter((b) => b.weight_kg != null);
@@ -220,8 +213,8 @@ async function create(body, userId, ip) {
 
     for (const [i, b] of d.bags.entries()) {
       await conn.query('INSERT INTO bundling_bag_weights (bundling_id, bag_no, weight_kg, photo, photo_match, photo_read) VALUES (?,?,?,?,?,?)',
-        [r.insertId, i + 1, b.weight_kg, b.photo, b.photo_match, b.photo_read]);
-    }
+        [r.insertId, i + 1, b.weight_kg, b.photo || '', b.photo_match, b.photo_read]);
+          }
 
     const result = {
       id: r.insertId, batch_no: bl[0].batch_no, sku_code: lot.sku_code, bundle_count: d.bundle_count,
