@@ -10,14 +10,13 @@ export const MENU = [
   M('quotation', 'Quotation', 'QuotationList'),
   M('purchase_order', 'Purchase Order', 'PurchaseOrderList'),
   M('raw_lab_test', 'Raw Material Lab Test', 'RawLabTestList'),   // raw material lab test comes before GRN (follows the Lab Testing right)
-  M('raw_lab_test', 'Raw Material Lab Test', 'RawLabTestList'),
   M('grn', 'Goods Receipt (GRN)', 'GrnList'),
   M('vendor_payment', 'Vendor Payment', 'PaymentList'),
   M('purchase_report', 'Purchase Reports', 'PurchaseReport'),   // follows the GRN right (AuthContext FOLLOWS)
   M('stock', 'Material Stock', 'StockList'),
   M('product', 'Product & MRP', 'ProductList'),
   M('mesh', 'Mesh Size', 'MeshList'),
-    M('terms', 'Terms & Conditions', 'TermsList'),
+  M('terms', 'Terms & Conditions', 'TermsList'),
 
   M('recipe', 'Recipe Management', 'RecipeList'),
   M('filtering', 'Filtering', 'FilteringList'),
@@ -31,13 +30,11 @@ export const MENU = [
   M('bundling', 'Bundling', 'BundlingList'),
   M('job_work', 'Semiya Process', 'JobWorkHub'),
   M('asafoetida_process', 'Asafoetida Process', 'AsafoetidaProcess'),   // follows the job_work right
-  
 
-      M('finished_goods', 'Finished Goods', 'FinishedGoods'),
+  M('finished_goods', 'Finished Goods', 'FinishedGoods'),
   M('lab_config', 'Lab Test Configuration', 'LabConfigList'),
   M('post_grinding_lab_test', 'Post Sensory Process', 'PostGrindingLabTestList'),   // samples + tests after Blending, before Lab Testing & QC / Packing (follows the lab_test right)
-  M('lab_test','Lab Testing & QC','LabTestList'),
-
+  M('lab_test', 'Lab Testing & QC', 'LabTestList'),
 
   M('tracking', 'Batch Tracking', 'TrackingList'),
   M('process_loss', 'Process Yield & Loss', 'ProcessLossList'),
@@ -48,7 +45,8 @@ export const MENU = [
   M('production_request', 'Product Preparation', 'ProductionRequestList'),
   M('sales_invoice', 'Invoices', 'InvoiceList'),
   M('sales_dispatch', 'Dispatch', 'DispatchList'),
-    M('order_dispatch', 'Orders & Dispatch', 'OrderDispatchReport'), 
+  M('order_dispatch', 'Orders & Dispatch', 'OrderDispatchReport'),
+  M('order_tracking', 'Order Tracking', 'OrderTrackingList'),         // follows the Sales Orders right (AuthContext FOLLOWS)
 
   M('sales_return', 'Sales Return', 'ReturnList'),                   // customer returns against an invoice (GST credit note)
   // Stall: company takes finished goods for a stall -> record sales + payments -> unsold packets come back to Finished Goods (Stall Return)
@@ -70,29 +68,18 @@ export const HIDDEN_FROM_MENU = ['lab_test'];
 
 // Order = the business flow: set up -> buy -> make -> sell -> watch -> manage people
 export const GROUPS = [
- {
-  title: 'Masters',
-  icon: 'database-outline',
-  color: '#A8670A',
-  modules: [
-    'material',
-    'recipe',
-    'product',
-    'vendor',
-    'machine',
-    'lab_config',
-    'terms'
-  ]
-},
+  {
+    title: 'Masters',
+    icon: 'database-outline',
+    color: '#A8670A',
+    modules: ['material', 'recipe', 'product', 'vendor', 'machine', 'lab_config', 'terms'],
+  },
   { title: 'Purchase', icon: 'cart-outline', color: '#2459C9', modules: ['indent', 'quotation', 'purchase_order', 'raw_lab_test', 'grn', 'vendor_payment', 'purchase_report'] },
-    { title: 'Production', icon: 'factory', color: '#B8261A', modules: [ 'prebatch', 'qc', 'batching', 'filtering', 'roasting', 'grinding', 'blending', 'post_grinding_lab_test', 'lab_test', 'packing', 'bundling', 'finished_goods'] },
- { title: 'Semiya & Asafoetida', icon: 'package-variant-closed', color: '#0E7490', modules: ['job_work', 'asafoetida_process'] },
-
-  { title: 'Sales', icon: 'storefront-outline', color: '#0F7B63', modules: ['sales_dashboard', 'customer', 'sales_order', 'production_request', 'sales_invoice', 'sales_dispatch', 'sales_return', 'customer_receipt'] },
-    { title: 'Stall', icon: 'store-outline', color: '#C2410C', modules: ['stall_dashboard', 'stall', 'stall_returns', 'stall_reports'] },
-
- { title: 'Stock & Reports', icon: 'chart-box-outline', color: '#6D4FA3', modules: ['factory_dashboard', 'stock', 'tracking', 'process_loss', 'profit_report', 'stock_flow', 'wastage', 'reports'] },
-
+  { title: 'Production', icon: 'factory', color: '#B8261A', modules: ['prebatch', 'qc', 'batching', 'filtering', 'roasting', 'grinding', 'blending', 'post_grinding_lab_test', 'lab_test', 'packing', 'bundling', 'finished_goods'] },
+  { title: 'Semiya & Asafoetida', icon: 'package-variant-closed', color: '#0E7490', modules: ['job_work', 'asafoetida_process'] },
+  { title: 'Sales', icon: 'storefront-outline', color: '#0F7B63', modules: ['sales_dashboard', 'customer', 'sales_order', 'order_tracking', 'production_request', 'sales_invoice', 'sales_dispatch', 'sales_return', 'customer_receipt'] },
+  { title: 'Stall', icon: 'store-outline', color: '#C2410C', modules: ['stall_dashboard', 'stall', 'stall_returns', 'stall_reports'] },
+  { title: 'Stock & Reports', icon: 'chart-box-outline', color: '#6D4FA3', modules: ['factory_dashboard', 'stock', 'tracking', 'process_loss', 'profit_report', 'stock_flow', 'wastage'] },
   { title: 'Admin', icon: 'shield-account-outline', color: '#4A433D', modules: ['users'] },
 ];
 
