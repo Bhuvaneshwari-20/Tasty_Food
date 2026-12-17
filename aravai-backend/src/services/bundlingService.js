@@ -295,8 +295,13 @@ async function batches() {
   const map = new Map();
   rows.map(lotShape).forEach((l) => {
     const b = map.get(l.batch_id) || { batch_id: l.batch_id, batch_no: l.batch_no, product_name: l.product_name,
-      packs: [], packed_pcs: 0, bundled_pcs: 0, max_bundles: 0 };
+      packs: [], lots: [], packed_pcs: 0, bundled_pcs: 0, max_bundles: 0 };
     b.packs.push(l.packing_size_label);
+    b.lots.push({
+      packing_rate_id: l.packing_rate_id, label: l.packing_size_label, sku_code: l.sku_code,
+      pcs_per_bundle: l.pcs_per_bundle, packed_pcs: l.packed_pcs, bundled_pcs: l.bundled_pcs,
+      left_pcs: l.available_pcs, max_bundles: l.max_bundles,
+    });
     b.packed_pcs += l.packed_pcs; b.bundled_pcs += l.bundled_pcs; b.max_bundles += l.max_bundles;
     map.set(l.batch_id, b);
   });

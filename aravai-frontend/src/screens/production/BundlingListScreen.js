@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, RefreshControl, StyleSheet, Pressable } from 'react-native';
+import { View, ScrollView, RefreshControl, StyleSheet, Pressable } from 'react-native';
 import { Text } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
@@ -79,6 +79,70 @@ const FillBadge = ({ it }) => {
   );
 };
 
+
+function BundlingDashboard({ batches, onOpen }) {
+  const sum = (k) => batches.reduce((t, b) => t + (Number(b[k]) || 0), 0);
+  const count = (k) => batches.filter((b) => b.status === k).length;
+  const packed = sum('packed_pcs');
+  const bundled = sum('bundled_pcs');
+  const pct = packed > 0 ? Math.round((bundled / packed) * 100) : 0;
+  const cards = [
+    ['Batches', fmt(batches.length), `${count('READY')} ready to bundle`, 'package-variant', COLORS.primary],
+    ['Packed', `${fmt(packed)} pkts`, 'from Packing', 'package-variant-closed', COLORS.text],
+    ['Bundled', `${fmt(bundled)} pkts`, `${pct}% done`, 'check-circle-outline', COLORS.ok],
+    ['Remaining to bundle', `${fmt(sum('left_pcs'))} pkts`, 'not in a bag yet', 'tray-arrow-down', COLORS.warn],
+    ['Bundling entries', fmt(sum('entries')), 'entries submitted', 'layers-outline', COLORS.text],
+  ];
+  const pending = batches.filter((b) => b.left_pcs > 0);
+  return (
+    <ScrollView style={{ flex: 1 }} contentContainerStyle={d.page}>
+      <View style={d.grid}>
+        {cards.map(([label, value, hint, icon, color]) => (
+          <View key={label} style={d.card}>
+            <View style={d.top}>
+              <Text style={d.label}>{label}</Text>
+              <View style={[d.icon, { backgroundColor: `${color}14` }]}><MCI name={icon} size={18} color={color} /></View>
+            </View>
+            <Text style={d.value}>{value}</Text>
+            <Text style={[d.hint, { color }]}>{hint}</Text>
+          </View>
+        ))}
+      </View>
+
+      <Text style={d.title}>Batches with packets remaining to bundle</Text>
+      {!pending.length && <Text style={s.sub}>No packets are waiting to be bundled.</Text>}
+      <View style={d.grid}>
+        {pending.map((b) => (
+<Pressable key={b.batch_id} onPress={() => onOpen(b)} style={({ hovered }) => [d.card, { flexGrow: 0, flexBasis: 'auto', width: 300, maxWidth: '100%' }, hovered && { borderColor: COLORS.primary }]}>            <View style={d.top}>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={d.batch}>{b.batch_no}</Text>
+                <Text style={s.sub} numberOfLines={1}>{b.product_name}</Text>
+              </View>
+              <Chip st={STATUS[b.status] || STATUS.READY} />
+            </View>
+            <View style={{ marginTop: 10 }}><ProgressBar pct={pctOf(b)} color={COLORS.ok} /></View>
+            <Row icon="package-variant-closed" label="Packed" value={`${fmt(b.packed_pcs)} pkts`} />
+            <Row icon="check-circle-outline" label="Bundled" value={`${fmt(b.bundled_pcs)} pkts`} color={COLORS.ok} />
+            <Row icon="tray-arrow-down" label="Remaining" value={`${fmt(b.left_pcs)} pkts`} color={COLORS.warn} />
+          </Pressable>
+        ))}
+      </View>
+    </ScrollView>
+  );
+}
+
+const d = StyleSheet.create({
+  page: { padding: 16 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -6 },
+  card: { flexGrow: 1, flexBasis: 200, margin: 6, padding: 14, borderRadius: 14, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.surface, ...SHADOW.sm },
+  top: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  icon: { width: 32, height: 32, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
+  label: { fontSize: 12.5, fontWeight: '600', color: COLORS.grey, flex: 1 },
+  value: { fontFamily: FONT.display, fontSize: 24, fontWeight: '800', color: COLORS.text, marginTop: 8 },
+  hint: { fontSize: 12, fontWeight: '600', marginTop: 4 },
+  title: { fontSize: 15, fontWeight: '800', color: COLORS.text, marginTop: 18, marginBottom: 6 },
+  batch: { fontSize: 15, fontWeight: '800', color: COLORS.text },
+});
 /* ------------------------------ one batch on the board ------------------------------ */
 function BatchCard({ b, onOpen }) {
   const st = STATUS[b.status] || STATUS.READY;
@@ -108,7 +172,6 @@ function BatchCard({ b, onOpen }) {
       <Row icon="package-variant-closed" label="Packed" value={`${fmt(b.packed_pcs)} pkts`} />
       <Row icon="check-circle-outline" label="Bundled" value={`${fmt(b.bundled_pcs)} pkts`} />
       <Row icon="tray-arrow-down" label="Left to bundle" value={`${fmt(b.left_pcs)} pkts`} color={b.left_pcs > 0 ? COLORS.warn : COLORS.ok} />
-      <Row icon="bag-personal-outline" label="Full bundles" value={fmt(b.max_bundles)} />
     </Pressable>
   );
 }
@@ -118,19 +181,52 @@ function BatchHeader({ b, onBack }) {
   const st = STATUS[b.status] || STATUS.READY;
   const accent = accentOf(b.status);
   const tint = accent === COLORS.border ? COLORS.primary : accent;
+  const cards = [
+    ['package-variant-closed', 'Packed', `${fmt(b.packed_pcs)} pkts`, COLORS.text],
+    ['check-circle-outline', 'Bundled', `${fmt(b.bundled_pcs)} pkts`, COLORS.ok],
+    ['tray-arrow-down', 'Remaining to bundle', `${fmt(b.left_pcs)} pkts`, b.left_pcs > 0 ? COLORS.warn : COLORS.ok],
+  ];
   return (
-    <View style={[s.bh, { borderLeftColor: tint }]}>
-      <Pressable onPress={onBack} hitSlop={8} accessibilityRole="button" accessibilityLabel="Back to all batches"
-        style={({ hovered }) => [s.bhBack, hovered && { backgroundColor: COLORS.primarySoft }]}>
-        <MCI name="arrow-left" size={20} color={COLORS.primary} />
-      </Pressable>
-      <View style={{ flex: 1, minWidth: 0, marginLeft: 12 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' }}>
-          <Text style={s.bhNo} numberOfLines={1}>{b.batch_no}</Text>
-          <Chip st={st} />
+    <View>
+      <View style={[s.bh, { borderLeftColor: tint }]}>
+        <Pressable onPress={onBack} hitSlop={8} accessibilityRole="button" accessibilityLabel="Back to all batches"
+          style={({ hovered }) => [s.bhBack, hovered && { backgroundColor: COLORS.primarySoft }]}>
+          <MCI name="arrow-left" size={20} color={COLORS.primary} />
+        </Pressable>
+        <View style={{ flex: 1, minWidth: 0, marginLeft: 12 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' }}>
+            <Text style={s.bhNo} numberOfLines={1}>{b.batch_no}</Text>
+            <Chip st={st} />
+          </View>
+          <Text style={s.sub} numberOfLines={1}>{b.product_name}</Text>
+          <View style={{ marginTop: 8 }}><ProgressBar pct={pctOf(b)} color={tint} /></View>
+          <Text style={s.pbText}>{`${fmt(b.bundled_pcs)} of ${fmt(b.packed_pcs)} packets bundled (${pctOf(b)} %)`}</Text>
         </View>
-        <Text style={s.sub} numberOfLines={2}>{b.product_name}  •  {fmt(b.packed_pcs)} packed  •  {fmt(b.bundled_pcs)} bundled  •  {fmt(b.left_pcs)} left</Text>
-        <View style={{ marginTop: 8 }}><ProgressBar pct={pctOf(b)} color={tint} /></View>
+      </View>
+
+      <View style={s.kpis}>
+        {cards.map(([icon, label, value, color]) => (
+          <View key={label} style={s.kpi}>
+            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+              <MCI name={icon} size={16} color={color} />
+              <Text style={s.kpiLabel}>{label}</Text>
+            </View>
+            <Text style={[s.kpiValue, { color }]}>{value}</Text>
+          </View>
+        ))}
+      </View>
+
+      <View style={s.kpis}>
+        {(b.lots || []).map((l) => (
+          <View key={l.packing_rate_id} style={[s.kpi, { flexBasis: 240 }]}>
+            <Text style={s.lotTitle}>{l.label}</Text>
+            <Text style={s.sub}>{l.pcs_per_bundle ? `${fmt(l.pcs_per_bundle)} packets per bag` : 'Bag size not set'}</Text>
+            <View style={{ marginVertical: 8 }}><ProgressBar pct={pctOf(l)} color={tint} /></View>
+            <Row icon="package-variant-closed" label="Packed" value={`${fmt(l.packed_pcs)} pkts`} />
+            <Row icon="check-circle-outline" label="Bundled" value={`${fmt(l.bundled_pcs)} pkts`} color={COLORS.ok} />
+            <Row icon="tray-arrow-down" label="Remaining" value={`${fmt(l.left_pcs)} pkts`} color={l.left_pcs > 0 ? COLORS.warn : COLORS.ok} />
+          </View>
+        ))}
       </View>
     </View>
   );
@@ -204,7 +300,7 @@ export default function BundlingListScreen() {
   const { toast } = useUi();
   const canAct = can('bundling', 'create');
   const grid = useCardCols({ min: 320, phoneMin: 280 });
-  const [tab, setTab] = useState('queue');
+    const [tab, setTab] = useState('dashboard');
   const [status, setStatus] = useState('ALL');
   const [search, setSearch] = useState('');
   const dSearch = useDebounce(search, 400);
@@ -242,7 +338,7 @@ export default function BundlingListScreen() {
     toast('Bundling saved');
   };
   const openBatch = (b) => { setSelBatch(b.batch_id); setStatus('ALL'); };
-  const desc = tab === 'history' ? 'Every bundling entry, newest first'
+  const desc = tab === 'dashboard' ? 'Packed, bundled and remaining packets at a glance'
     : detail ? 'Bundling entries of this batch'
       : `${batchList.length} ${batchList.length === 1 ? 'batch' : 'batches'} · bundle the packed packets into bags`;
 
@@ -259,7 +355,7 @@ export default function BundlingListScreen() {
     </Pressable>
   )}>
         <View style={s.tabs}>
-          {[{ value: 'queue', label: 'Batches', icon: 'package-variant' }, { value: 'history', label: 'History', icon: 'history' }].map((x) => {
+          {[{ value: 'dashboard', label: 'Dashboard', icon: 'view-dashboard-outline' }, { value: 'queue', label: 'Batches', icon: 'package-variant' }].map((x) => {
             const on = tab === x.value;
             return (
               <Pressable key={x.value} onPress={() => { setTab(x.value); if (x.value === 'queue') setSelBatch(null); }} accessibilityRole="tab" accessibilityState={{ selected: on }}
@@ -275,8 +371,7 @@ export default function BundlingListScreen() {
         {tab === 'queue' && !detail && <FilterChips options={chips} value={status} onChange={setStatus} />}
       </PageToolbar>
 
-      {tab === 'history' ? <EntriesTable key={`h${bump}`} search={dSearch} onOpen={setPhotos} emptyMessage="Bundling entries appear here once packets are bundled." />
-        : !batches && !error ? <LoadingView />
+      {tab === 'dashboard' && batches ? <BundlingDashboard batches={searched} onOpen={(b) => { setTab('queue'); openBatch(b); }} />        : !batches && !error ? <LoadingView />
           : error && !batches ? <EmptyView error={error} onRetry={() => load(false)} />
             : detail ? (
               <EntriesTable key={`e${detail.batch_id}-${bump}`} batchId={detail.batch_id} onOpen={setPhotos}
@@ -325,5 +420,11 @@ sizesText: { marginLeft: 6, fontSize: 14, fontWeight: '700', color: COLORS.text 
   bh: { flexDirection: 'row', alignItems: 'flex-start', backgroundColor: COLORS.surface, borderRadius: 14, borderWidth: 1, borderColor: COLORS.border, borderLeftWidth: 4, padding: 14, marginTop: 12, marginBottom: 4 },
   bhBack: { width: 38, height: 38, borderRadius: 10, backgroundColor: COLORS.surface, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: COLORS.border },
   bhNo: { fontFamily: FONT.display, fontSize: 20, fontWeight: '800', color: COLORS.text, marginRight: 4 },
+   kpis: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -5, marginTop: 6 },
+  kpi: { flexGrow: 1, flexBasis: 170, margin: 5, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.surface },
+  kpiLabel: { marginLeft: 7, fontSize: 12, fontWeight: '600', color: COLORS.grey },
+  kpiValue: { marginTop: 6, fontSize: 20, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  lotTitle: { fontSize: 14.5, fontWeight: '800', color: COLORS.text },
+ 
   num: { fontSize: 13.5, fontWeight: '600', color: COLORS.text, fontVariant: ['tabular-nums'], textAlign: 'right' },
 });

@@ -84,6 +84,94 @@ async function looseStock(search) {
   };
 }
 
+/* ---------- bundled stock per pack size (bags made from packed packets) ---------- */
+async function bundledStock(search) {
+  const args = [];
+  let w = 'WHERE r.is_active = 1';
+  if (search) { w += ' AND (p.product_name LIKE ? OR r.sku_code LIKE ?)'; args.push(`%${search}%`, `%${search}%`); }
+  const [rows] = await pool.query(
+    `SELECT r.id AS packing_rate_id, r.sku_code, r.packing_size_label, r.weight_grams, r.pcs_per_bundle, r.bag_kg,
+            p.id AS product_id, p.product_name,
+            COALESCE(pk.packed, 0) AS packed_pcs,
+            COALESCE(bd.bags, 0) AS bags, COALESCE(bd.pcs, 0) AS bundled_pcs, bd.last_date,
+            COALESCE(bw.kg, 0) AS bundled_kg
+       FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id
+       LEFT JOIN (SELECT packing_rate_id, SUM(accepted_bag_count) AS packed
+                    FROM packing_details WHERE status <> 'CANCELLED' GROUP BY packing_rate_id) pk ON pk.packing_rate_id = r.id
+       LEFT JOIN (SELECT packing_rate_id, SUM(bundle_count) AS bags, SUM(total_pcs) AS pcs, DATE_FORMAT(MAX(bundle_date), '%Y-%m-%d') AS last_date
+                    FROM bundling_details WHERE status <> 'CANCELLED' GROUP BY packing_rate_id) bd ON bd.packing_rate_id = r.id
+       LEFT JOIN (SELECT d.packing_rate_id, SUM(w.weight_kg) AS kg
+                    FROM bundling_bag_weights w JOIN bundling_details d ON d.id = w.bundling_id
+                   WHERE d.status <> 'CANCELLED' GROUP BY d.packing_rate_id) bw ON bw.packing_rate_id = r.id
+       ${w} AND (pk.packed IS NOT NULL OR bd.bags IS NOT NULL)
+      ORDER BY p.product_name, r.weight_grams`, args);
+        let ents = [];
+// replace the whole `if (rows.length) { [ents] = ... }` block with:
+if (rows.length) {
+  [ents] = await pool.query(
+    `SELECT d.id, d.packing_rate_id, b.batch_no, DATE_FORMAT(d.bundle_date, '%Y-%m-%d') AS bundle_date, d.bundle_count, d.pcs_per_bundle, d.total_pcs,
+            d.expected_weight_kg, d.difference_kg, d.fill_status, u.full_name AS operator_name,
+            (SELECT GROUP_CONCAT(w.weight_kg ORDER BY w.bag_no SEPARATOR ', ') FROM bundling_bag_weights w WHERE w.bundling_id = d.id) AS bag_weights
+       FROM bundling_details d JOIN batch_master b ON b.id = d.batch_id LEFT JOIN users u ON u.id = d.operator_id
+      WHERE d.status <> 'CANCELLED' AND d.packing_rate_id IN (?) ORDER BY d.id DESC`, [rows.map((r) => r.packing_rate_id)]);
+}
+
+
+  let batchRows = [];
+  if (rows.length) {
+    [batchRows] = await pool.query(
+      `SELECT pk.packing_rate_id, pk.batch_id, b.batch_no, pk.packed,
+              COALESCE(bd.bags, 0) AS bags, COALESCE(bd.pcs, 0) AS bundled
+         FROM (SELECT packing_rate_id, batch_id, SUM(accepted_bag_count) AS packed
+                 FROM packing_details
+                WHERE status <> 'CANCELLED' AND packing_rate_id IN (?)
+                GROUP BY packing_rate_id, batch_id) pk
+         JOIN batch_master b ON b.id = pk.batch_id AND b.status <> 'CANCELLED'
+         LEFT JOIN (SELECT packing_rate_id, batch_id, SUM(bundle_count) AS bags, SUM(total_pcs) AS pcs
+                      FROM bundling_details WHERE status <> 'CANCELLED'
+                     GROUP BY packing_rate_id, batch_id) bd
+                ON bd.packing_rate_id = pk.packing_rate_id AND bd.batch_id = pk.batch_id
+        ORDER BY pk.batch_id DESC`, [rows.map((r) => r.packing_rate_id)]);
+  }
+
+  const items = rows.map((r) => {
+    const packed = Number(r.packed_pcs);
+    const bundled = Number(r.bundled_pcs);
+    const per = r.pcs_per_bundle == null ? null : Number(r.pcs_per_bundle);
+    const left = Math.max(packed - bundled, 0);
+    const maxBundles = per ? Math.floor(left / per) : 0;
+    return {
+      packing_rate_id: r.packing_rate_id, sku_code: r.sku_code, packing_size_label: r.packing_size_label, product_id: r.product_id, product_name: r.product_name,
+      weight_grams: Number(r.weight_grams), pcs_per_bundle: per, bag_kg: r.bag_kg == null ? null : Number(r.bag_kg),
+      packed_pcs: packed, bags: Number(r.bags), bundled_pcs: bundled, left_pcs: left, max_bundles: maxBundles,
+      bundled_kg: S.r3(Number(r.bundled_kg)), last_date: r.last_date || null,
+
+      batches: batchRows.filter((x) => x.packing_rate_id === r.packing_rate_id).map((x) => {
+        const bPacked = Number(x.packed);
+        const bDone = Number(x.bundled);
+        const bLeft = Math.max(bPacked - bDone, 0);
+        return {
+          batch_id: x.batch_id, batch_no: x.batch_no, packed_pcs: bPacked, bundled_pcs: bDone, left_pcs: bLeft, bags: Number(x.bags),
+          status: Number(x.bags) === 0 ? 'READY' : !per || bLeft < per ? 'BUNDLED' : 'BUNDLING',
+        };
+      }),
+      entries: ents.filter((e) => e.packing_rate_id === r.packing_rate_id)
+        .map((e) => ({ ...e, bundle_count: Number(e.bundle_count), pcs_per_bundle: Number(e.pcs_per_bundle), total_pcs: Number(e.total_pcs),
+          expected_weight_kg: Number(e.expected_weight_kg), difference_kg: Number(e.difference_kg) })),
+      status: Number(r.bags) === 0 ? 'READY' : maxBundles === 0 ? 'BUNDLED' : 'BUNDLING',
+    };
+  });
+  return {
+    items,
+    totals: {
+      bags: items.reduce((a, i) => a + i.bags, 0),
+      bundled_pcs: items.reduce((a, i) => a + i.bundled_pcs, 0),
+      left_pcs: items.reduce((a, i) => a + i.left_pcs, 0),
+      bundled_kg: S.r3(items.reduce((a, i) => a + i.bundled_kg, 0)),
+    },
+  };
+}
+
 /* ---------- stock screen ---------- */
 async function list(q = {}) {
   const search = v.clean(q.search);
@@ -128,6 +216,7 @@ async function list(q = {}) {
       available_kg: S.r3(available * S.packKg(s.weight_grams)), stock_value: value, order_demand: need, shortage: Math.max(need - available, 0), lots };
   });
     const loose = await looseStock(search);
+     const bundled = await bundledStock(search);
   return {
     items,
     totals: {
@@ -137,6 +226,7 @@ async function list(q = {}) {
 
     },
     loose,
+        bundled,
   };
 }
 // stock card of one remaining-masala batch: received, then every canteen handover, with running balance (kg)

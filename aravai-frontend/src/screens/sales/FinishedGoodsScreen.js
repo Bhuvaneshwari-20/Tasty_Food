@@ -78,7 +78,56 @@ function LotsModal({ sku, canDelete, onDismiss, onChanged }) {
     </>
   );
 }
-
+function BundleEntriesModal({ row, onDismiss }) {
+  const batches = (row && row.batches) || [];
+  const entries = (row && row.entries) || [];
+  const ST = { READY: ['grey', 'Not bundled'], BUNDLING: ['warn', 'Bundling'], BUNDLED: ['ok', 'Bundled'] };
+  return (
+    <ModalShell visible={!!row} onDismiss={onDismiss} icon="history" maxWidth={720}
+      title={row ? `${row.product_name} · ${row.packing_size_label}` : 'Bundling history'}
+      subtitle={row ? 'Batch-wise bundling history' : ''}>
+      <View>
+        {!!row && !batches.length && <Text style={s.sub}>No packed batches.</Text>}
+        {batches.map((b) => {
+          const list = entries.filter((e) => e.batch_no === b.batch_no);
+          return (
+            <View key={b.batch_id} style={s.bBox}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <Text style={s.lotT}>{b.batch_no}</Text>
+                <Badge tone={ST[b.status][0]} text={ST[b.status][1]} />
+              </View>
+              <View style={s.bStats}>
+                {[
+                  ['Packed', `${fmt(b.packed_pcs)} pkts`, COLORS.text],
+                  ['Bundled', `${fmt(b.bundled_pcs)} pkts`, COLORS.green],
+                  ['Pending', `${fmt(b.left_pcs)} pkts`, b.left_pcs > 0 ? COLORS.danger : COLORS.textSoft],
+                  ['Bags made', fmt(b.bags), COLORS.info],
+                  ['Per bag', row.pcs_per_bundle ? `${fmt(row.pcs_per_bundle)} pkts` : 'Not set', COLORS.text],
+                ].map(([label, value, color]) => (
+                  <View key={label} style={s.bStat}>
+                    <Text style={s.tileL}>{label}</Text>
+                    <Text style={[s.tileV, { color }]}>{value}</Text>
+                  </View>
+                ))}
+              </View>
+              {!list.length && <Text style={s.sub}>No bundling entries yet.</Text>}
+              {list.map((e) => (
+                <View key={e.id} style={s.lot}>
+                  <View style={s.lotIcon}><MCI name="package-variant" size={17} color={COLORS.textSoft} /></View>
+                  <View style={{ flex: 1, marginLeft: 10, minWidth: 0 }}>
+                    <Text style={s.lotT}>{`${dmy(e.bundle_date)} · ${fmt(e.bundle_count)} bag${e.bundle_count === 1 ? '' : 's'} × ${fmt(e.pcs_per_bundle)} packets`}</Text>
+                    <Text style={s.sub} numberOfLines={3}>{`Bag weight ${e.bag_weights ? `${e.bag_weights} kg` : 'not entered'} · expected ${kg3(e.expected_weight_kg)}${e.bag_weights ? ` · difference ${e.difference_kg > 0 ? '+' : ''}${e.difference_kg} kg` : ''} · ${e.operator_name || ''}`}</Text>
+                  </View>
+                  <Text style={s.lotT}>{pktText(e.total_pcs)}</Text>
+                </View>
+              ))}
+            </View>
+          );
+        })}
+      </View>
+    </ModalShell>
+  );
+}
 function Act({ icon, label, onPress, block }) {
   return (
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label}
@@ -281,6 +330,7 @@ export default function FinishedGoodsScreen() {
   const [sell, setSell] = useState(null);       // remaining masala row being given to the canteen
   const [histId, setHistId] = useState(null);   // remaining masala row whose history is shown
   const [card, setCard] = useState(null);       // remaining masala row whose stock card is shown
+    const [bunKey, setBunKey] = useState(null);   // bundling row (batch:pack size) whose entries are open
   // sync = first post any packing entry that is not in stock yet (packing -> finished goods), then read the stock
   const load = useCallback(async (sync = false) => {
     if (sync) { try { await api.post('/sales/finished-goods/sync-packing'); } catch (e) { /* the list below still loads */ } }
@@ -291,12 +341,16 @@ export default function FinishedGoodsScreen() {
   const refresh = async () => { setRefreshing(true); await load(true); setRefreshing(false); };
 
   // Semiya and Asafoetida have their own tabs (stock card only, no batch-wise stock). Everything else stays under Packed.
-  const packTab = tab !== 'loose';
+  const packTab = tab === 'packed' || tab === 'semiya' || tab === 'asafoetida';
+
   const rows = d ? d.items.filter((i) => (i.is_semiya ? 'semiya' : i.is_asafoetida ? 'asafoetida' : 'packed') === tab) : [];
   const loose = (d && d.loose) || { items: [], totals: { balance_kg: 0, sold_amount: 0, pending_amount: 0 } };
-  const histRow = histId ? loose.items.find((x) => x.id === histId) || null : null;
+    const bun = (d && d.bundled) || { items: [], totals: { bags: 0, bundled_pcs: 0, left_pcs: 0, bundled_kg: 0 } };
 
-  /* ---------- packed tab ---------- */
+  const histRow = histId ? loose.items.find((x) => x.id === histId) || null : null;
+  
+  const bunSel = bunKey ? bun.items.find((x) => `${x.batch_id}:${x.packing_rate_id}` === bunKey) || null : null;
+    /* ---------- packed tab ---------- */
   const stateBadge = (it) => (it.shortage > 0 ? <Badge tone="danger" text={`Short ${fmt(it.shortage)}`} />
     : it.available > 0 ? <Badge tone="ok" text="In stock" /> : <Badge tone="grey" text="Empty" />);
   const actions = (it, block) => (
@@ -340,15 +394,42 @@ export default function FinishedGoodsScreen() {
     { key: 'pending_amount', title: 'Pending', flex: 1, align: 'right', mono: true, sort: (it) => it.pending_amount, render: (it) => money(it.pending_amount), color: (it) => (it.pending_amount > 0 ? COLORS.danger : COLORS.textSoft) },
     { key: 'state', title: 'Status', flex: 1, sort: false, render: looseBadge },
     { key: 'actions', title: '', flex: canCreate ? 3.8 : 2.4, align: 'right', sort: false, render: (it) => looseActions(it, false) },  ];
-  const cards = packTab
+   /* ---------- bundling tab ---------- */
+  const BUN = { READY: ['grey', 'Not bundled'], BUNDLING: ['warn', 'Bundling'], BUNDLED: ['ok', 'Bundled'] };
+  const bunBadge = (it) => <Badge tone={BUN[it.status][0]} text={BUN[it.status][1]} />;
+    const bunActions = (it, block) => (
+    <View style={[s.acts, block && { justifyContent: 'flex-start', flexWrap: 'wrap' }]}>
+      <Act icon="history" label={`History (${it.entries.length})`} onPress={() => setBunKey(`${it.batch_id}:${it.packing_rate_id}`)} block={block} />
+            </View>
+  );
+  const bundledColumns = [
+    { key: 'product_name', title: 'Product · pack', flex: 2.4, render: (it) => (
+      <CellMain title={`${it.product_name} · ${it.packing_size_label}`} sub={it.pcs_per_bundle ? `${fmt(it.pcs_per_bundle)} packets per bag` : 'Bag size not set'}
+        letter={it.product_name.trim().charAt(0).toUpperCase()} color={colorFor(it.product_name)} />
+    ) },
+    { key: 'bags', title: 'Bags made', flex: 0.8, align: 'right', mono: true, sort: (it) => it.bags, render: (it) => fmt(it.bags) },
+    { key: 'bundled_pcs', title: 'Packets bundled', flex: 1, align: 'right', mono: true, sort: (it) => it.bundled_pcs, render: (it) => fmt(it.bundled_pcs) },
+    { key: 'state', title: 'Status', flex: 1, sort: false, render: bunBadge },
+        { key: 'actions', title: '', flex: 1.8, align: 'right', sort: false, render: (it) => bunActions(it, false) },
+  ];
+ 
+  const cards = tab === 'bundled'
     ? d && [
-      ['package-variant-closed', '#A8670A', fmt(rows.reduce((a, i) => a + (Number(i.available) || 0), 0)), 'Packets in stock'],
-      ['factory', COLORS.info, fmt(rows.reduce((a, i) => a + (Number(i.produced) || 0), 0)), 'Packets made'],
-      ['cart-arrow-up', COLORS.green, fmt(rows.reduce((a, i) => a + (Number(i.sold) || 0), 0)), 'Packets sold'],
-      ['view-grid-outline', COLORS.info, String(rows.filter((i) => Number(i.available) > 0).length), 'Pack sizes in stock'],
-      ['clipboard-list-outline', '#A8670A', fmt(rows.reduce((a, i) => a + (Number(i.order_demand) || 0), 0)), 'Packets pending to sell'],
+      ['package-variant', '#A8670A', fmt(bun.totals.bags), 'Bags made'],
+      ['package-variant-closed', COLORS.info, fmt(bun.totals.bundled_pcs), 'Packets bundled'],
+      ['tray-arrow-down', COLORS.green, fmt(bun.totals.left_pcs), 'Packets left to bundle'],
+      
+      ['view-grid-outline', COLORS.info, String(bun.items.filter((i) => i.bags > 0).length), 'Pack sizes bundled'],
     ]
-    : null;
+    : packTab
+      ? d && [
+        ['package-variant-closed', '#A8670A', fmt(rows.reduce((a, i) => a + (Number(i.available) || 0), 0)), 'Packets in stock'],
+        ['factory', COLORS.info, fmt(rows.reduce((a, i) => a + (Number(i.produced) || 0), 0)), 'Packets made'],
+        ['cart-arrow-up', COLORS.green, fmt(rows.reduce((a, i) => a + (Number(i.sold) || 0), 0)), 'Packets sold'],
+        ['view-grid-outline', COLORS.info, String(rows.filter((i) => Number(i.available) > 0).length), 'Pack sizes in stock'],
+        ['clipboard-list-outline', '#A8670A', fmt(rows.reduce((a, i) => a + (Number(i.order_demand) || 0), 0)), 'Packets pending to sell'],
+      ]
+      : null;
 
   const kpis = cards && (
     <ScrollView horizontal={isPhone} showsHorizontalScrollIndicator={false} contentContainerStyle={!isPhone && { flex: 1 }} style={{ marginTop: isPhone ? 10 : 18, flexGrow: 0 }}>
@@ -364,7 +445,7 @@ export default function FinishedGoodsScreen() {
 
   const tabs = (
     <View style={s.tabs}>
-      {[{ value: 'packed', label: 'Packed', icon: 'package-variant-closed' }, { value: 'semiya', label: 'Semiya', icon: 'noodles' }, { value: 'asafoetida', label: 'Asafoetida', icon: 'label-outline' }, { value: 'loose', label: 'Remaining masala', icon: 'scale' }].map((x) => {
+      {[{ value: 'packed', label: 'Available packets', icon: 'package-variant-closed' },{ value: 'bundled', label: 'Bundling', icon: 'package-variant' }, { value: 'semiya', label: 'Semiya', icon: 'noodles' }, { value: 'asafoetida', label: 'Asafoetida', icon: 'label-outline' }, { value: 'loose', label: 'Remaining masala', icon: 'scale' }].map((x) => {
         const on = tab === x.value;
         return (
           <Pressable key={x.value} onPress={() => setTab(x.value)} accessibilityRole="tab" accessibilityState={{ selected: on }}
@@ -381,9 +462,10 @@ export default function FinishedGoodsScreen() {
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
       <PageToolbar icon="warehouse" title="Finished Goods"
         desc={tab === 'packed' ? 'Packed stock per pack size. Packing adds to it, invoices take it out (oldest first).'
+          : tab === 'bundled' ? 'Packets bundled into bags, per pack size. Left to bundle = packed minus bundled.'
           : tab === 'semiya' ? 'Semiya packs received from vendors.' : tab === 'asafoetida' ? 'Labelled Asafoetida packs.' : 'Masala left after packing (kg). Note who it is given to, with the amount.'}
-        search={search} onSearch={setSearch} placeholder={packTab ? 'Search product' : 'Search product / batch'}
-        actions={packTab && canCreate ? <View style={{ marginRight: 10 }}><Act icon="plus" label="Opening stock" onPress={() => setOpening({})} /></View> : null}>
+        search={search} onSearch={setSearch} placeholder={packTab || tab === 'bundled' ? 'Search product' : 'Search product / batch'}
+                actions={packTab && canCreate ? <View style={{ marginRight: 10 }}><Act icon="plus" label="Opening stock" onPress={() => setOpening({})} /></View> : null}>
         {tabs}
         {kpis}
       </PageToolbar>
@@ -404,8 +486,23 @@ export default function FinishedGoodsScreen() {
             ],
             badges: [stateBadge(it)],
           })} />
-      ) : (
-        <DataTable columns={looseColumns} data={loose.items} keyExtractor={(it) => String(it.id)} noun="remaining masala entry" nounPlural="remaining masala entries"
+          ) : tab === 'bundled' ? (
+        <DataTable columns={bundledColumns} data={bun.items} keyExtractor={(it) => `${it.batch_id}:${it.packing_rate_id}`} noun="pack size"
+          loading={!d && !error} error={error} onRetry={load} refreshing={refreshing} onRefresh={refresh}
+          emptyIcon="package-variant" emptyTitle="Nothing bundled yet" emptyMessage="Packets appear here once they are packed. Bundle them from Production > Bundling."
+       card={(it) => ({
+  letter: it.product_name.trim().charAt(0).toUpperCase(), color: colorFor(it.product_name),
+  title: `${it.product_name} · ${it.packing_size_label}`,
+  right: `${fmt(it.bags)} bags`, rightSub: `${fmt(it.bundled_pcs)} packets`,
+  meta: [
+    <View key="a" style={{ marginTop: 6 }}>{bunActions(it, true)}</View>,
+  ],
+  badges: [bunBadge(it)],
+})}
+          />
+    
+        ) : (       
+         <DataTable columns={looseColumns} data={loose.items} keyExtractor={(it) => String(it.id)} noun="remaining masala entry" nounPlural="remaining masala entries"
           loading={!d && !error} error={error} onRetry={load} refreshing={refreshing} onRefresh={refresh}
           emptyIcon="scale" emptyTitle="No remaining masala" emptyMessage="Masala left after packing appears here when a batch is completed."
           card={(it) => ({
@@ -431,6 +528,7 @@ export default function FinishedGoodsScreen() {
       <LooseHistoryModal row={histRow} canEdit={canCreate} onDismiss={() => setHistId(null)} onChanged={load} onGive={(r) => { setHistId(null); setSell(r); }} />
     
           <LooseStockCardModal row={card} onDismiss={() => setCard(null)} />
+              <BundleEntriesModal row={bunSel} onDismiss={() => setBunKey(null)} />
     </View>
   );
 }
@@ -460,4 +558,7 @@ const s = StyleSheet.create({
   hCell: { flex: 1, paddingVertical: 10, paddingHorizontal: 12 },
   hCellLine: { borderLeftWidth: 1, borderLeftColor: COLORS.border },
   hVal: { fontSize: 14, fontWeight: '800', marginTop: 3, fontVariant: ['tabular-nums'] },
+    bBox: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, padding: 12, marginBottom: 12, backgroundColor: COLORS.surface },
+  bStats: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 8, marginHorizontal: -4 },
+  bStat: { flexGrow: 1, flexBasis: 110, margin: 4, padding: 10, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.surface2 },
 });
