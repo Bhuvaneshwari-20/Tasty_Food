@@ -57,8 +57,11 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
   const postedGrns = p.grns.filter((g) => g.status === 'POSTED').length;
   const postedPays = p.payments.filter((x) => x.status === 'POSTED').length;
   // raw material PO: Receive Goods works only after a lab test of one of its items is PASS
-  const labBlocked = p.indent_type === 'RAW_MATERIAL' && !p.lines.some((l) => Number(l.lab_passed_free) > 0);
-
+  // raw material PO: Receive Goods works only after a lab test of one of its items is PASS.
+  // Lines that need no lab test (packing covers, Semiya / Asafoetida) never block it.
+  const labBlocked = p.indent_type === 'RAW_MATERIAL'
+    && p.lines.some((l) => l.lab_required)
+    && !p.lines.some((l) => Number(l.lab_passed_free) > 0);
   const decide = (approve) => ask({
     title: approve ? 'Approve purchase order?' : 'Reject purchase order?', message: `${p.po_number} · ${p.vendor_name} · ${money(p.total_amount)}`,
     required: !approve, label: approve ? 'Remarks' : 'Reason', confirmText: approve ? 'Approve' : 'Reject', color: approve ? COLORS.ok : COLORS.danger,

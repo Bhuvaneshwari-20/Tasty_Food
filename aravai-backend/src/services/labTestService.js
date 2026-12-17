@@ -11,7 +11,7 @@ const P = require('../utils/purchaseCommon');
 const S = require('../utils/labSpecial');
 const orders = require('./purchaseOrderService');
 const F = require('../utils/labFormulas');
-
+const { coverIds } = require('../utils/materialKind');
 const STAGES = ['RAW_MATERIAL', 'FINISHED_PRODUCT'];
 const RESULTS = ['PENDING', 'PASS', 'FAIL', 'HOLD', 'RETEST_REQUIRED'];
 const RETESTABLE = ['FAIL', 'HOLD', 'RETEST_REQUIRED'];
@@ -214,6 +214,7 @@ async function loadConfig(db, stage, refId) {
 // Raw material needs a pre-GRN test only when its Material Master id is configured (stage RAW_MATERIAL, required, active).
 async function requiresRawTest(db, materialId) {
   if (!materialId) return false;
+    if ((await coverIds(db, [materialId])).size) return false;   // packing covers are never lab tested
   const [[r]] = await db.query(
     "SELECT COUNT(*) AS n FROM lab_test_configs WHERE stage = 'RAW_MATERIAL' AND ref_id = ? AND is_required = 1 AND is_active = 1", [materialId]);
   return Number(r.n) > 0;
@@ -395,17 +396,17 @@ async function lookups() {
 const HEAD = `
   SELECT t.*, DATE_FORMAT(t.started_at, '%Y-%m-%d %H:%i:%s') AS started_s, DATE_FORMAT(t.ended_at, '%Y-%m-%d %H:%i:%s') AS ended_s,
          m.material_code, m.material_name, p.product_name, b.batch_no, b.fp_qc_status, b.current_stage AS batch_stage,
-         po.po_number, pd.material_description, pd.unit AS po_unit, tu.full_name AS tested_by_name, au.full_name AS approved_by_name         po.po_number, DATE_FORMAT(po.po_date, '%Y-%m-%d') AS po_date, po.vendor_id, vn.vendor_name, pd.ordered_qty AS po_ordered_qty,
-         pd.material_description, pd.unit AS po_unit, tu.full_name AS tested_by_name, au.full_name AS approved_by_nameab_tests t
+         po.po_number, DATE_FORMAT(po.po_date, '%Y-%m-%d') AS po_date, po.vendor_id, vn.vendor_name, pd.ordered_qty AS po_ordered_qty,
+         pd.material_description, pd.unit AS po_unit, tu.full_name AS tested_by_name, au.full_name AS approved_by_name
+    FROM lab_tests t
     LEFT JOIN materials m ON m.id = t.material_id
     LEFT JOIN product_master p ON p.id = t.product_id
     LEFT JOIN batch_master b ON b.id = t.batch_id
     LEFT JOIN purchase_order_master po ON po.id = t.po_id
     LEFT JOIN purchase_order_details pd ON pd.id = t.po_detail_id
-        LEFT JOIN vendors vn ON vn.id = po.vendor_id
+    LEFT JOIN vendors vn ON vn.id = po.vendor_id
     LEFT JOIN users tu ON tu.id = t.tested_by
     LEFT JOIN users au ON au.id = t.approved_by`;
-
 const shape = (r) => {
   const o = { ...r };
   ['tested_qty', 'consumed_qty', 'sample_weight_g', 'tare_weight_g', 'total_weight_g', 'final_weight_g', 'moisture_pct', 'temperature_c', 'duration_min', 'output_weight', 'qc_approved_qty'].forEach((k) => { o[k] = toNum(r[k]); });
@@ -565,6 +566,8 @@ async function createRawMaterial(body, userId, ip) {
     const [[po]] = await conn.query('SELECT p.id, p.po_number, p.status, i.indent_type FROM purchase_order_master p LEFT JOIN indent_master i ON i.id = p.indent_id WHERE p.id = ? FOR UPDATE', [pd.po_id]);
     if (!P.PO_RECEIVABLE.includes(po.status)) throw new AppError(`PO ${po.po_number} is ${po.status.toLowerCase().replace(/_/g, ' ')}. Lab test can be requested only after the PO is approved`);
     if (!pd.material_id) throw new AppError('This PO item has no material from Material Master');
+        if ((await coverIds(conn, [pd.material_id])).size) throw new AppError('Packing covers are not lab tested');
+    
     if (po.indent_type !== 'RAW_MATERIAL') throw new AppError('Lab test is only for raw material purchase orders');
     const lines = await orders.loadLines(conn, po.id);
     const line = lines.find((l) => l.id === poDetailId);

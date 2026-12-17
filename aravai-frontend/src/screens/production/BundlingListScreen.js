@@ -135,7 +135,35 @@ function BatchHeader({ b, onBack }) {
     </View>
   );
 }
-
+// typed weight vs the number read from the bag photo, one line per bag
+// manually entered weight vs the number read from the bag photo, one line per bag
+const WeightCompare = ({ it }) => {
+  const split = (x) => String(x || '').split(',').map((p) => p.trim());
+  const typed = split(it.bag_weights);
+  const read = split(it.photo_reads);
+  if (!it.bag_weights) return <Text style={{ color: COLORS.grey }}>-</Text>;
+  return (
+    <View>
+      {typed.map((t, i) => {
+        const p = read[i] || '';
+        const hasT = t !== '' && t !== '-';
+        let text; let color = COLORS.grey;
+        if (!hasT) text = 'No weight entered';
+        else if (!p) text = `Entered ${t} kg · No photo reading`;
+        else {
+          const same = Math.abs(Number(t) - Number(p)) < 0.0005;
+          color = same ? COLORS.ok : COLORS.danger;
+          text = `Entered ${t} kg · Photo ${p} kg · ${same ? 'Matched ✔' : 'Mismatch ✖'}`;
+        }
+        return (
+          <Text key={i} style={{ fontSize: 12.5, fontWeight: '700', color, marginVertical: 1 }}>
+            {typed.length > 1 ? `Bag ${i + 1}: ` : ''}{text}
+          </Text>
+        );
+      })}
+    </View>
+  );
+};
 /* ------------------------------ bundling entries (one batch, or all = History) ------------------------------ */
 function EntriesTable({ batchId, search, onOpen, emptyMessage }) {
   const list = usePagedList('/bundling', { search: search || undefined, batch_id: batchId || undefined });
@@ -145,9 +173,8 @@ function EntriesTable({ batchId, search, onOpen, emptyMessage }) {
     { key: 'bundle_date', title: 'Date', flex: 1, render: (it) => <CellSub text={dmy(it.bundle_date)} sub={it.operator_name} /> },
     { key: 'bundle_count', title: 'Bundles', flex: 0.8, align: 'right', sort: (it) => Number(it.bundle_count) || 0, render: (it) => <Text style={s.num}>{fmt(it.bundle_count)}</Text> },
     { key: 'total_pcs', title: 'Packets', flex: 0.9, align: 'right', sort: (it) => Number(it.total_pcs) || 0, render: (it) => <Text style={[s.num, { color: COLORS.ok }]}>{fmt(it.total_pcs)}</Text> },
-    { key: 'bag_weights', title: 'Each bag (kg)', flex: 1.5, mono: true, optional: true, render: (it) => it.bag_weights || '-' },
-    { key: 'fill_status', title: 'Status', flex: 0.9, render: (it) => <FillBadge it={it} /> },
-    { key: 'photo_matched', title: 'Photo check', flex: 1.3, optional: true, render: (it) => <PhotoBadge it={it} /> },
+    { key: 'photo_reads', title: 'Status', flex: 2.4, render: (it) => <WeightCompare it={it} /> },
+        { key: 'photo_matched', title: 'Photo check', flex: 1.3, optional: true, render: (it) => <PhotoBadge it={it} /> },
   ];
   return (
     <DataTable columns={columns} data={list.items} noun="bundling entry" nounPlural="bundling entries" total={list.total}
@@ -161,11 +188,12 @@ function EntriesTable({ batchId, search, onOpen, emptyMessage }) {
         right: `${fmt(it.total_pcs)} packets`, rightSub: `${fmt(it.bundle_count)} bundle${Number(it.bundle_count) === 1 ? '' : 's'}`,
         meta: [
           { icon: 'scale', text: `Set bag ${fmt(it.expected_weight_kg)} kg${it.bag_weights ? `  ·  each bag: ${it.bag_weights}` : ''}` },
+          ...(it.bag_weights ? [{ icon: 'camera-outline', text: `Entered ${it.bag_weights}  ·  Photo ${String(it.photo_reads || '').replace(/[,\s]/g, '') ? it.photo_reads : 'not read'}` }] : []),
           ...(batchId ? [] : [{ icon: 'calendar-blank-outline', text: dmy(it.bundle_date) }]),
           { icon: photoOf(it).icon, text: photoOf(it).label, color: photoOf(it).color },
           { icon: 'account-outline', text: [it.operator_name, it.remarks].filter(Boolean).join('  ·  ') },
         ],
-        badges: [],
+                badges: [],
       })} />
   );
 }
@@ -221,8 +249,15 @@ export default function BundlingListScreen() {
   return (
     <View style={s.wrap}>
       <PageToolbar icon="package-variant" title="Bundling" desc={desc}
-        search={search} onSearch={setSearch} placeholder="Search batch / product / pack"
-        addLabel="New Bundling" onAdd={canAct ? () => setForm(true) : null}>
+  search={search} onSearch={setSearch} placeholder="Search batch / product / pack"
+  addLabel="New Bundling" onAdd={canAct ? () => setForm(true) : null}
+  actions={(
+    <Pressable onPress={() => setSizes(true)} accessibilityRole="button" accessibilityLabel="Bundle sizes"
+      style={({ hovered }) => [s.sizesBtn, hovered && { borderColor: COLORS.primary }]}>
+      <MCI name="format-list-numbered" size={18} color={COLORS.text} />
+      <Text style={s.sizesText}>Bundle sizes</Text>
+    </Pressable>
+  )}>
         <View style={s.tabs}>
           {[{ value: 'queue', label: 'Batches', icon: 'package-variant' }, { value: 'history', label: 'History', icon: 'history' }].map((x) => {
             const on = tab === x.value;
@@ -234,12 +269,7 @@ export default function BundlingListScreen() {
               </Pressable>
             );
           })}
-          <View style={{ flex: 1 }} />
-          <Pressable onPress={() => setSizes(true)} accessibilityRole="button" accessibilityLabel="Bundle sizes"
-            style={({ hovered }) => [s.sizesBtn, hovered && { borderColor: COLORS.primary }]}>
-            <MCI name="format-list-numbered" size={16} color={COLORS.text} />
-            <Text style={s.sizesText}>Bundle sizes</Text>
-          </Pressable>
+      
         </View>
         {tab === 'queue' && detail && <BatchHeader b={detail} onBack={() => { setSelBatch(null); setStatus('ALL'); }} />}
         {tab === 'queue' && !detail && <FilterChips options={chips} value={status} onChange={setStatus} />}
@@ -273,8 +303,8 @@ const s = StyleSheet.create({
   tab: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, height: 40, marginBottom: -1, borderBottomWidth: 2, borderBottomColor: 'transparent', borderTopLeftRadius: 8, borderTopRightRadius: 8 },
   tabOn: { borderBottomColor: COLORS.primary },
   tabText: { marginLeft: 7, fontSize: 14, fontWeight: '700', color: COLORS.grey },
-  sizesBtn: { flexDirection: 'row', alignItems: 'center', height: 32, paddingHorizontal: 12, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.surface, marginBottom: 4 },
-  sizesText: { marginLeft: 6, fontSize: 13, fontWeight: '700', color: COLORS.text },
+sizesBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', height: 42, paddingHorizontal: 16, marginLeft: 10, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.surface },
+sizesText: { marginLeft: 6, fontSize: 14, fontWeight: '700', color: COLORS.text },
   head: { flexDirection: 'row', alignItems: 'center' },
   bcard: { backgroundColor: COLORS.surface, borderRadius: 16, borderWidth: 1, borderColor: COLORS.border, borderTopWidth: 3, padding: 16, marginBottom: 4, ...SHADOW.sm },
   bcardHover: { backgroundColor: COLORS.surface2 },
