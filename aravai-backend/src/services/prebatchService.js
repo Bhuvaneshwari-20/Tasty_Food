@@ -26,17 +26,16 @@ const STATE_TEXT = { PENDING: 'Pre Sensory Process pending', PARTIAL: 'Pre Senso
 
 /* ------------------------------ evaluation ------------------------------ */
 // PASS never comes automatically: every plan has its OWN test for every lot (a purchase / earlier plan approval is never reused).
-function labOf(a, t) {
 
-function labOf(a, t, preReq = false) {
+
+// PASS never comes automatically: every plan has its OWN test for every lot (a purchase / earlier plan approval is never reused).
+function labOf(a, t, preReq = true) {
   // Pre Sensory ON: the purchase approval never replaces this lot's own cooking / sensory test
   if (!preReq && Number(a.po_approved) === 1) return { state: 'PASS', basis: 'PO_TEST', test_id: a.po_test_id, test_no: a.po_test_no };
-  
   if (!t) return { state: 'PENDING' };
   const base = { test_id: t.id, test_no: t.test_no, attempt_no: t.attempt_no, result: t.result, sample_weight_g: t.sample_weight_g == null ? null : Number(t.sample_weight_g),
     tare_weight_g: t.tare_weight_g == null ? null : Number(t.tare_weight_g), total_weight_g: t.total_weight_g == null ? null : Number(t.total_weight_g),
-      moisture_pct: t.moisture_pct == null ? null : Number(t.moisture_pct), observations: t.observations,
-    moisture_pct: t.moisture_pct == null ? null : Number(t.moisture_pct),
+    moisture_pct: t.moisture_pct == null ? null : Number(t.moisture_pct), observations: t.observations,
     tested_by: t.tested_by_name, tested_at: t.ended_at || t.started_at, approved_by: t.approved_by_name, approved_at: t.approved_at };
   if (t.result === 'PASS') {
     if (!t.approved_at) return { ...base, state: 'PENDING', awaiting_approval: true };
@@ -87,6 +86,7 @@ async function evaluatePlan(db, planId, lock = false) {
       WHERE s.plan_id = ? ORDER BY s.id`, [planId]);
       const preMap = new Map();
   for (const i of items) if (!preMap.has(i.material_id)) preMap.set(i.material_id, !!(await lab.requirementsOf(db, 'RAW_MATERIAL', i.material_id)).PRE_SENSORY);
+    const rflags = plan.recipe_id ? await recipeLab.flagsOf(db, plan.recipe_id) : {};
   const blockers = [];
   const outItems = items.map((i) => {
     const f = FACTOR[String(i.unit).toUpperCase()] || 1;
@@ -101,7 +101,7 @@ async function evaluatePlan(db, planId, lock = false) {
       const cur = byLot.get(a.lot_id);
       
       const sample = cur ? smp.find((s) => s.lab_test_id === cur.id) : null;
- const sampleStatus = sample ? 'COLLECTED' : 'PENDING';
+      const sampleStatus = sample ? 'COLLECTED' : 'PENDING';
 
       return { id: a.alloc_id, lot_id: a.lot_id, lot_no: a.lot_no, source: a.source, grn_no: a.grn_no, qty: Number(a.qty), sample_stock_qty: Number(a.sample_stock),
         available_qty: effective, remaining_qty: Number(a.remaining_qty), stock_ok: stockOk, lab: lb, sample_status: sampleStatus,
@@ -497,7 +497,7 @@ if (cap != null && stockQty > cap + EPS) {
       newValues: { plan_id: a.plan_id, lot_id: a.lot_id, lab_test_id: t.id, sample_qty: qty, sample_unit: unit, stock_qty: stockQty, stock_txn_id: txn.txn_id }, ip }, conn);
     return { duplicate: false, sample_id: r.insertId, stock_txn_id: txn.txn_id, test_id: t.id, plan_id: a.plan_id };
   };
-}
+
 async function listSamples(idRaw) {
   const id = v.toId(idRaw, 'pre sensory plan');
   const [rows] = await pool.query(
@@ -510,13 +510,8 @@ async function listSamples(idRaw) {
 
 async function requiredMaterials(q) {
   const recipeId = v.toId(q.recipe_id, 'recipe');
-    const f = await recipeLab.flagsOf(pool, recipeId);
-
+  const f = await recipeLab.flagsOf(pool, recipeId);
   const [rows] = await pool.query('SELECT DISTINCT material_id FROM recipe_details WHERE recipe_id = ?', [recipeId]);
-    return { material_ids: f.PRE_SENSORY ? rows.map((r) => r.material_id) : [], pre_sensory: !!f.PRE_SENSORY, pre_sensory_moisture: moistureNeeded(f) };
-
-  const ids = [];
-  for (const r of rows) if ((await lab.requirementsOf(pool, 'RAW_MATERIAL', r.material_id)).PRE_SENSORY) ids.push(r.material_id);
-  return { material_ids: ids };
+  return { material_ids: f.PRE_SENSORY ? rows.map((r) => r.material_id) : [], pre_sensory: !!f.PRE_SENSORY, pre_sensory_moisture: moistureNeeded(f) };
 }
 module.exports = { createPlan, getPlan, listPlans, listLots, reallocate, cancelPlan, approveTest, rejectTest, moistureNeeded, authorizeBatchStart, markUsed, evaluatePlan ,confirmSample, listSamples, requiredMaterials};
