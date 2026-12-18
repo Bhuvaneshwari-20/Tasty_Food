@@ -29,13 +29,13 @@ export default function SalesOrderFormModal({ visible, id, customerId, onDismiss
   useEffect(() => {
     if (!visible) return;
     setErrors({}); setErr(''); setSaving(false);
-    setF({ customer_id: customerId || null, order_date: todayStr(), delivery_date: '', customer_ref: '', delivery_address: '', remarks: '' });
+    setF({ customer_id: customerId || null, order_date: todayStr(), delivery_date: '', customer_ref: '', delivery_address: '', advance_amount: '',remarks: '' });
     setLines([blank()]);
     if (!id) return;
     (async () => {
       try {
         const o = (await api.get(`/sales/orders/${id}`)).data.data;
-        setF({ customer_id: o.customer_id, order_date: o.order_date, delivery_date: o.delivery_date || '', customer_ref: o.customer_ref || '', delivery_address: o.delivery_address || '', remarks: o.remarks || '' });
+        setF({ customer_id: o.customer_id, order_date: o.order_date, delivery_date: o.delivery_date || '', customer_ref: o.customer_ref || '', delivery_address: o.delivery_address || '', advance_amount: Number(o.advance_amount) > 0 ? String(o.advance_amount) : '',remarks: o.remarks || '' });
         setLines(o.lines.map((l) => ({ packing_rate_id: l.packing_rate_id, quantity: String(l.quantity), rate: String(l.rate), disc_percent: l.disc_percent ? String(l.disc_percent) : '', gst_percent: String(l.gst_percent) })));
       } catch (x) { setErr(errMsg(x)); }
     })();
@@ -66,6 +66,8 @@ export default function SalesOrderFormModal({ visible, id, customerId, onDismiss
       if (!(num(l.rate) > 0)) e[`r${i}`] = 'Enter the rate';
     });
     if (f.delivery_date && f.delivery_date < f.order_date) e.delivery_date = 'Before the order date';
+        if (num(f.advance_amount) < 0) e.advance = 'Cannot be negative';
+    else if (num(f.advance_amount) > t.total + 0.001) e.advance = `More than the order total (${money(t.total)})`;
     setErrors(e);
     if (Object.keys(e).length) return;
     setSaving(true); setErr('');
@@ -121,6 +123,12 @@ export default function SalesOrderFormModal({ visible, id, customerId, onDismiss
         })}
         <AddLineButton label="Add product" onPress={() => setLines((ls) => [...ls, blank()])} />
         <TotalsBox rows={[{ label: 'Taxable value', value: t.sub }, { label: 'GST', value: t.gst }, { label: 'Order total', value: t.total, grand: true }]} />
+              <FormRow>
+          <FormField label="Advance payment received (₹)" numeric value={f.advance_amount || ''} onChangeText={set('advance_amount')} error={errors.advance}
+            hint={num(f.advance_amount) > 0 ? `Balance after advance: ${money(Math.max(t.total - num(f.advance_amount), 0))}` : 'Leave blank if no advance'} />
+          <View style={{ flex: 1 }} />
+        </FormRow>
+      
         <FormField label="Remarks" value={f.remarks || ''} onChangeText={set('remarks')} maxLength={255} />
         <ErrorBox text={err} />
       </View>

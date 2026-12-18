@@ -35,7 +35,7 @@ const HEAD_SELECT = `
 const day = (d) => (d ? String(d instanceof Date ? d.toISOString() : d).slice(0, 10) : null);
 const shapeHead = (r) => ({
   ...r, order_date: day(r.order_date), delivery_date: day(r.delivery_date),
-  sub_total: Number(r.sub_total), gst_total: Number(r.gst_total), total_amount: Number(r.total_amount),
+  sub_total: Number(r.sub_total), gst_total: Number(r.gst_total), total_amount: Number(r.total_amount),advance_amount: Number(r.advance_amount || 0),
   invoiced_amount: Number(r.invoiced_amount), received_amount: Number(r.received_amount), credited_amount: Number(r.credited_amount || 0), item_count: Number(r.item_count),
 });
 
@@ -148,6 +148,8 @@ async function cleanInput(db, body) {
     remarks: v.optStr(body.remarks, 'Remarks', 255),
   };
   if (d.delivery_date && d.delivery_date < d.order_date) throw new AppError('Delivery date cannot be before the order date');
+   d.advance_amount = S.r2(Number(body.advance_amount) || 0);
+  if (d.advance_amount < 0) throw new AppError('Advance payment cannot be negative');
   const [[c]] = await db.query('SELECT id, customer_name, is_active FROM customers WHERE id = ?', [d.customer_id]);
   if (!c) throw new AppError('Customer not found', 404);
   if (!c.is_active) throw new AppError(`${c.customer_name} is inactive`);
@@ -175,6 +177,7 @@ async function cleanInput(db, body) {
   d.sub_total = S.r2(d.lines.reduce((a, l) => a + l.pr.taxable, 0));
   d.gst_total = S.r2(d.lines.reduce((a, l) => a + l.pr.gst, 0));
   d.total_amount = S.r2(d.sub_total + d.gst_total);
+    if (d.advance_amount > d.total_amount + 0.001) throw new AppError('Advance payment cannot be more than the order total');
   return d;
 }
 
@@ -192,10 +195,10 @@ async function create(body, userId, ip) {
     const d = await cleanInput(conn, body);
     const no = await nextNumber(conn, 'SALES_ORDER');
     const [r] = await conn.query(
-      `INSERT INTO sales_orders (order_no, order_date, customer_id, customer_ref, delivery_date, delivery_address, status, sub_total, gst_total, total_amount, remarks, created_by)
-       VALUES (?,?,?,?,?,?,'PENDING',?,?,?,?,?)`,
-      [no, d.order_date, d.customer_id, d.customer_ref, d.delivery_date, d.delivery_address, d.sub_total, d.gst_total, d.total_amount, d.remarks, userId]);
-    await insertLines(conn, r.insertId, d.lines);
+      `INSERT INTO sales_orders (order_no, order_date, customer_id, customer_ref, delivery_date, delivery_address, status, sub_total, gst_total, total_amount, advance_amount, remarks, created_by)
+       VALUES (?,?,?,?,?,?,'PENDING',?,?,?,?,?,?)`,
+      [no, d.order_date, d.customer_id, d.customer_ref, d.delivery_date, d.delivery_address, d.sub_total, d.gst_total, d.total_amount, d.advance_amount, d.remarks, userId]);
+          await insertLines(conn, r.insertId, d.lines);
     await audit({ userId, action: 'CREATE', table: 'sales_orders', recordId: r.insertId, newValues: { order_no: no, customer_id: d.customer_id, total: d.total_amount, lines: d.lines.length }, ip }, conn);
     return getById(r.insertId, conn);
   });
@@ -216,10 +219,10 @@ async function update(idRaw, body, userId, ip) {
     if (!['PENDING', 'REJECTED'].includes(o.status)) throw new AppError(`Order ${o.order_no} is ${said(o.status)} and cannot be edited`);
     const d = await cleanInput(conn, body);
     await conn.query(
-      `UPDATE sales_orders SET order_date=?, customer_id=?, customer_ref=?, delivery_date=?, delivery_address=?, sub_total=?, gst_total=?, total_amount=?, remarks=?,
+      `UPDATE sales_orders SET order_date=?, customer_id=?, customer_ref=?, delivery_date=?, delivery_address=?, sub_total=?, gst_total=?, total_amount=?, advance_amount=?, remarks=?,
          status='PENDING', decided_by=NULL, decided_at=NULL, decision_remarks=NULL WHERE id=?`,
-      [d.order_date, d.customer_id, d.customer_ref, d.delivery_date, d.delivery_address, d.sub_total, d.gst_total, d.total_amount, d.remarks, id]);
-    await conn.query('DELETE FROM sales_order_details WHERE order_id = ?', [id]);
+      [d.order_date, d.customer_id, d.customer_ref, d.delivery_date, d.delivery_address, d.sub_total, d.gst_total, d.total_amount, d.advance_amount, d.remarks, id]);
+          await conn.query('DELETE FROM sales_order_details WHERE order_id = ?', [id]);
     await insertLines(conn, id, d.lines);
     await audit({ userId, action: 'UPDATE', table: 'sales_orders', recordId: id, oldValues: { status: o.status, total: Number(o.total_amount) }, newValues: { status: 'PENDING', total: d.total_amount }, ip }, conn);
     return getById(id, conn);
