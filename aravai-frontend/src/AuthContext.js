@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import api, { setToken } from './api';
+import api, { setToken, setUnauthorizedHandler } from './api';
 import { storage } from './storage';
 import { roleCanSee } from './menu';
 import { unregisterPush } from './pushNotifications';
@@ -10,6 +10,7 @@ export const useAuth = () => useContext(Ctx);
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [sessionMsg, setSessionMsg] = useState('');   // shown on the login screen after an automatic sign-out
 
   useEffect(() => {
     (async () => {
@@ -27,11 +28,23 @@ export function AuthProvider({ children }) {
     })();
   }, []);
 
+  // token expired (12h) or account deactivated while the app is open: sign out once, instead of every screen failing
+  useEffect(() => {
+    setUnauthorizedHandler(async (msg) => {
+      setToken(null);
+      try { await storage.del('token'); } catch (e) { /* ignore */ }
+      setSessionMsg(msg && /inactive|deactivated/i.test(msg) ? 'Your account was deactivated. Contact your admin.' : 'Your session has expired. Please log in again.');
+      setUser(null);
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
   const login = async (username, password) => {
     const r = await api.post('/auth/login', { username, password });
     await storage.set('token', r.data.data.token);
     setToken(r.data.data.token);
-    setUser(r.data.data.user);
+    setSessionMsg('');
+    setUser({ ...r.data.data.user, weak_password: !!r.data.data.weak_password });
   };
 
   const logout = async () => {
@@ -54,5 +67,5 @@ export function AuthProvider({ children }) {
     return !!(p && p[`can_${action}`]);
   };
 
-  return <Ctx.Provider value={{ user, loading, login, logout, can }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ user, loading, login, logout, can, sessionMsg }}>{children}</Ctx.Provider>;
 }

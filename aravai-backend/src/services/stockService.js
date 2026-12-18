@@ -11,6 +11,13 @@ const r2 = (n) => Math.round(n * 100) / 100;
 const r3 = (n) => Math.round(n * 1e6) / 1e6;   // 6 decimals: gram samples
 const r4 = (n) => Math.round(n * 10000) / 10000;
 const hasCost = (x) => x !== undefined && x !== null && x !== '';
+// rate_unit = 'KG' means the rate was typed per kg. A material stocked in GRAM keeps its cost per gram, so it is divided by 1000.
+// (Without rate_unit the rate is per stock unit, as before.)
+const RATE_DIV = { GRAM: { KG: 1000 } };
+const perStockUnit = (rate, stockUnit, rateUnit) => {
+  const div = (RATE_DIV[String(stockUnit || '').toUpperCase()] || {})[String(rateUnit || '').toUpperCase()] || 1;
+  return r4(Number(rate) / div);
+};
 
 // Average cost at which a batch took a material out (used when part of it is put back, so the return is valued at the SAME cost).
 async function batchIssueCost(conn, batchId, materialId) {
@@ -143,14 +150,17 @@ async function receipt(body, userId, ip) {
       throw new AppError(`This material is already stocked in ${curUnit}. Its unit cannot be changed`);
     }
 
+    const stockUnit = curUnit || unitIn;
+    const cost = perStockUnit(unitCost, stockUnit, body.rate_unit);
+    if (!(cost > 0)) throw new AppError('Unit cost is too small');
     const res = await postTxn(conn, {
       material_id: materialId, direction: 'IN', txn_type: 'INWARD', qty, txn_date: date,
       vendor_id: vendorId, agency_supplier: ven[0].vendor_name, purpose: `Received from ${ven[0].vendor_name}`,
-      reference_type: 'MANUAL', reference_no: refNo, unit_cost: unitCost, entered_by: userId, remarks,
+      reference_type: 'MANUAL', reference_no: refNo, unit_cost: cost, entered_by: userId, remarks,
     });
     await audit({ userId, action: 'CREATE', table: 'material_stock_transactions', recordId: res.txn_id,
-      newValues: { type: 'INWARD', material_id: materialId, vendor_id: vendorId, reference_no: refNo, qty, unit_cost: unitCost, avg_cost: res.avg_cost, date }, ip }, conn);
-    return { ...res, inward_qty: qty, total_purchase_value: r2(qty * unitCost) };
+      newValues: { type: 'INWARD', material_id: materialId, vendor_id: vendorId, reference_no: refNo, qty, unit_cost: cost, rate_entered: unitCost, rate_unit: body.rate_unit || stockUnit, avg_cost: res.avg_cost, date }, ip }, conn);
+    return { ...res, inward_qty: qty, total_purchase_value: r2(qty * cost) };
   });
 }
 
@@ -158,8 +168,8 @@ async function receipt(body, userId, ip) {
 async function latestReceipt(materialIdRaw) {
   const materialId = v.toId(materialIdRaw, 'material id');
   const [rows] = await pool.query(
-    `SELECT t.id, t.material_id, t.vendor_id, t.reference_no, t.inward_qty AS quantity, t.unit_cost, t.txn_date, t.remarks, t.closing_stock
-     FROM material_stock_transactions t
+    `SELECT t.id, t.material_id, t.vendor_id, t.reference_no, t.inward_qty AS quantity, t.unit_cost, t.txn_date, t.remarks, t.closing_stock, m.unit
+     FROM material_stock_transactions t JOIN materials m ON m.id = t.material_id
      WHERE t.material_id = ? AND t.txn_type = 'INWARD'
      ORDER BY t.txn_date DESC, t.id DESC LIMIT 1`, [materialId]);
   if (!rows.length) return null;
@@ -212,7 +222,7 @@ async function updateReceipt(idRaw, body, userId, ip) {
     const avgNow = Number(m.avg_cost) || 0;
     const effAvg = avgNow > 0 ? avgNow : (Number(m.purchase_rate) || 0);
     const oldCost = old.unit_cost == null ? effAvg : Number(old.unit_cost);   // older receipt without a saved rate: neutral
-    const newCost = costGiven ? newCostIn : oldCost;
+    const newCost = costGiven ? perStockUnit(newCostIn, m.unit, body.rate_unit) : oldCost;
     const costChanged = costGiven && Math.abs(newCost - oldCost) > 0.00005;
     if (delta !== 0) {
       const [later] = await conn.query(
@@ -228,7 +238,7 @@ async function updateReceipt(idRaw, body, userId, ip) {
            SET opening_stock = opening_stock + ?, closing_stock = closing_stock + ?, total_qty = total_qty + ?
            WHERE material_id = ? AND id > ?`, [delta, delta, delta, old.material_id, id]);
       }
-      await require('./stockLotService').onStockMove(conn, { material_id: old.material_id, direction: delta > 0 ? 'IN' : 'OUT', qty: Math.abs(delta), txn_id: id });
+      await require('./stockLotService').adjustReceiptLot(conn, old.material_id, id, delta);   // the receipt's own lot changes, not the oldest lot
       await conn.query('UPDATE materials SET current_stock = ? WHERE id = ?', [newCurrent, old.material_id]);
     }
     if (delta !== 0 || costChanged) {

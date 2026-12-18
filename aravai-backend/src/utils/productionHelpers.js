@@ -50,6 +50,8 @@ async function lockBatch(conn, batchId, stage) {
   if (!rows.length) throw new AppError('Batch not found', 404);
   const b = rows[0];
   if (['COMPLETED', 'CANCELLED'].includes(b.status)) throw new AppError(`Batch ${b.batch_no} is already ${b.status.toLowerCase()}`, 409);
+  // a batch on hold must be resumed first (saving here would otherwise set it back to IN_PROGRESS without anybody resuming it)
+  if (b.status === 'ON_HOLD') throw new AppError(`Batch ${b.batch_no} is on hold${b.hold_reason ? ` (${b.hold_reason})` : ''}. Resume it first`, 409);
   if (b.current_stage !== stage) {
     throw new AppError(`Batch ${b.batch_no} is at the ${b.current_stage} stage. ${stage} can only be entered for batches at the ${stage} stage`, 409);
   }
@@ -124,7 +126,7 @@ async function issueCover(conn, { materialId, pcs, date, batch, userId, purpose,
       txnId = res.txn_id;
     }
   }
-  await conn.query('UPDATE materials SET cover_pcs = cover_pcs - ? WHERE id = ?', [pcs, m.id]);
+  await conn.query('UPDATE materials SET cover_pcs = GREATEST(COALESCE(cover_pcs, 0) - ?, 0) WHERE id = ?', [pcs, m.id]);
   await conn.query(
     `INSERT INTO cover_pcs_ledger (material_id, txn_date, direction, pcs, kg, reference_no, packing_id, batch_id, stock_txn_id, remarks, created_by)
      VALUES (?,?,'OUT',?,?,?,?,?,?,?,?)`, [m.id, date, pcs, kg, batch.batch_no, packingId, batch.id, txnId, purpose, userId]);

@@ -1,4 +1,4 @@
-// One pre sensory plan: every raw material -> its stock lots -> lab test state, with ONE overall approval, retest / change lot / invalidate / cancel.
+// One pre sensory plan: every raw material -> its stock lots -> lab test state, with ONE overall approval, retest / change lot / cancel.
 import React, { useCallback, useEffect, useState } from 'react';
 import { View, StyleSheet } from 'react-native';
 import { Text, Button } from 'react-native-paper';
@@ -16,13 +16,26 @@ import { COLORS, fmt } from '../theme';
 
 const fac = (u) => (String(u || '').toUpperCase() === 'GRAM' ? 1000 : 1);
 
+const TONE = { ok: COLORS.ok, warn: COLORS.warn, danger: COLORS.danger };
+
+function Tile({ label, value, note, done, bad }) {
+  return (
+    <View style={[s.tile, done && { backgroundColor: COLORS.okBg }, bad && { backgroundColor: COLORS.dangerBg }]}>
+      <Text style={s.sub}>{label}</Text>
+      <Text style={s.tileV}>{value}</Text>
+      <Text style={s.sub}>{note}</Text>
+    </View>
+  );
+}
+
+
 export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
   const { can } = useAuth();
   const { toast } = useUi();
   const [p, setP] = useState(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState(null);     // { kind: 'reject' | 'invalidate' | 'cancel', key, testId, lotId }
+  const [form, setForm] = useState(null);     // { kind: 'reject' | 'cancel', key, testId }
   const [reason, setReason] = useState('');
   const [testId, setTestId] = useState(null); // lab test popup
   const [pick, setPick] = useState(null);     // plan item whose lots are being changed
@@ -35,7 +48,7 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
 
   const open = p && p.status === 'OPEN';
   // lots whose test passed and is only waiting for the lab approver
-  const awaiting = open ? (p.items || []).flatMap((it) => it.allocations.filter((a) => a.lab.basis !== 'PO_TEST' && a.lab.awaiting_approval)) : [];
+  const awaiting = open ? (p.items || []).flatMap((it) => it.allocations.filter((a) => a.lab.awaiting_approval)) : [];
   const changed = () => { load(); onChanged && onChanged(); };
   const run = async (fn, msg) => {
     setBusy(true); setErr('');
@@ -55,7 +68,7 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
 
   const reasonBox = (k) => (form && form.key === k ? (
     <View style={s.reason}>
-      <FormField label={form.kind === 'cancel' ? 'Reason for cancelling the plan *' : form.kind === 'invalidate' ? 'Why is this lot no longer good? *' : 'Reason for rejecting *'} value={reason} onChangeText={setReason} maxLength={255} />
+      <FormField label={form.kind === 'cancel' ? 'Reason for cancelling the plan *' : 'Reason for rejecting *'} value={reason} onChangeText={setReason} maxLength={255} />
       <View style={{ flexDirection: 'row' }}>
         <Button mode="contained" buttonColor={COLORS.danger} loading={busy} disabled={busy} onPress={submit} style={{ marginRight: 8 }}>Confirm</Button>
         <Button mode="outlined" disabled={busy} onPress={() => setForm(null)}>Back</Button>
@@ -81,28 +94,48 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
             )}
             {(p.items || []).map((it) => {
               const f = fac(it.unit);
+               const tone = TONE[LAB_TONE[it.state] || 'warn'];
+
               return (
-                <View key={it.id} style={s.item}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+            <View key={it.id} style={[s.item, { borderLeftColor: tone }]}>
+                  <View style={s.head}>
+
                     <View style={{ flex: 1 }}>
                       <Text style={s.name}>{it.material_name}</Text>
-                      <Text style={s.sub}>{`${it.material_code}`}</Text>
+                    <Text style={s.sub}>{it.material_code}</Text>
+
                     </View>
                     <Badge tone={LAB_TONE[it.state] || 'warn'} text={String(it.state).replace(/_/g, ' ')} />
                   </View>
 
                   {it.allocations.map((a) => {
                     const lab = a.lab;
-                    const po = lab.basis === 'PO_TEST';
+                    const po = false;   // every plan has its own test for every lot (no purchase approval reuse)
+                    const taken = a.sample_status === 'COLLECTED';
+                    const smp = (p.samples || []).find((x) => x.lab_test_id === lab.test_id);
+                    const decided = !!lab.approved_at;
+                    const canTake = !po && !!lab.test_id && a.sample_status === 'PENDING' && !decided && open && (can('prebatch', 'create') || can('lab_test', 'create'));
+
                     return (
                       <View key={a.id} style={s.lot}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                          <View style={{ flex: 1 }}>
-                            <Text style={s.lotNo}>{a.lot_no}{a.grn_no ? ` · ${a.grn_no}` : ''}</Text>
-                            <Text style={s.sub}>{`${fmt(a.qty / f)} kg`}</Text>
+                      <Text style={s.lotNo}>{`Lot ${a.lot_no}${a.grn_no ? ` · ${a.grn_no}` : ''}`}</Text>
+                        <Text style={s.sub}>{`${lab.test_no || 'No test yet'}${Number(lab.attempt_no) > 1 ? ` · attempt ${lab.attempt_no}` : ''} · ${String(lab.result || 'PENDING').replace(/_/g, ' ')}`}</Text>
+
+                        {!po && (
+                          <View style={s.tiles}>
+                            <Tile label="Sample" done={taken}
+                              value={smp ? `${fmt(smp.sample_qty)} ${smp.sample_unit === 'GRAM' ? 'g' : 'kg'}` : decided ? 'Not recorded' : `${it.sample_qty ?? '-'} ${it.sample_unit === 'GRAM' ? 'g' : 'kg'}`}
+                              note={taken ? 'Taken' : decided ? '' : 'To take'} />
+                            <Tile label="Cooking" done={!!lab.observations} value={lab.observations ? 'Recorded' : '-'} note={lab.observations ? '' : 'Not recorded'} />
+                            <Tile label="Moisture" done={lab.moisture_pct != null} value={lab.moisture_pct != null ? `${lab.moisture_pct} %` : '-'} note={lab.moisture_pct != null ? 'Checked' : 'Not checked'} />
+                            <Tile label="Approval" done={decided && !lab.rejected} bad={lab.rejected}
+                              value={lab.rejected ? 'Rejected' : decided ? 'Approved' : 'Pending'} note={decided ? (lab.approved_by || '') : (lab.awaiting_approval ? 'Waiting for approver' : '')} />
                           </View>
-                          <LabStateBadge lab={lab} />
-                        </View>
+                        )}
+
+                        {!!lab.observations && <Text style={s.line}>{`Cooking / sensory: ${lab.observations}`}</Text>}
+                        {!!lab.remarks && <Text style={s.bad}>{lab.remarks}</Text>}
+
                         {!a.stock_ok && open && <Text style={s.bad}>{`Only ${fmt(a.remaining_qty / f)} kg left - change lot`}</Text>}
                         {po && <Text style={s.line}>{`Approved at purchase (${lab.test_no || 'PO lab test'})`}</Text>}
                         {!po && !!lab.test_id && (
@@ -121,6 +154,8 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
                         {!po && a.sample_status === 'COLLECTED' && <Text style={s.line}>Sample taken</Text>}
                         {open && (
                           <View style={s.actions}>
+                             {canTake && <Button compact mode="contained" icon="test-tube" buttonColor={COLORS.primary} textColor="#fff" loading={busy} disabled={busy} onPress={() => confirmSample(a)} style={s.btn}>Confirm sample taken</Button>}
+
                             {!po && !!lab.test_id && <Button compact mode="outlined" icon="flask-outline" onPress={() => setTestId(lab.test_id)} style={s.btn}>Open test</Button>}
                             {!po && !!lab.test_id && (['FAIL', 'HOLD'].includes(lab.state)) && can('lab_test', 'edit') && (
                               <Button compact mode="outlined" icon="refresh" disabled={busy} onPress={() => retest(a)} style={s.btn}>Retest</Button>
@@ -135,7 +170,9 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
                     );
                   })}
                   {open && can('prebatch', 'edit') && (
-                    <Button compact mode="text" icon="swap-horizontal" onPress={() => setPick(it)} style={{ alignSelf: 'flex-start', marginTop: 6 }}>Change lot</Button>
+
+                    <Button compact mode="text" icon="swap-horizontal" onPress={() => setPick(it)} style={{ alignSelf: 'flex-end', marginTop: 4 }}>Change lot</Button>
+
                   )}
                 </View>
               );
@@ -156,16 +193,19 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
     </View>
   );
 }
-
 const s = StyleSheet.create({
   sub: { fontSize: 12, fontWeight: '600', color: COLORS.grey },
-  name: { fontSize: 16, fontWeight: '800', color: COLORS.text },
-  line: { fontSize: 12.5, fontWeight: '500', color: COLORS.textSoft, marginTop: 4 },
-  bad: { fontSize: 12.5, fontWeight: '700', color: COLORS.danger, marginTop: 4 },
-  item: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, padding: 12, marginTop: 10, backgroundColor: '#fff' },
-  lot: { backgroundColor: COLORS.surface2, borderRadius: 10, padding: 10, marginTop: 8 },
+  name: { fontSize: 17, fontWeight: '800', color: COLORS.text },
+  line: { fontSize: 12.5, fontWeight: '500', color: COLORS.textSoft, marginTop: 8 },
+  bad: { fontSize: 12.5, fontWeight: '700', color: COLORS.danger, marginTop: 6 },
+  item: { borderWidth: 1, borderLeftWidth: 4, borderColor: COLORS.border, borderRadius: 12, padding: 12, marginTop: 12, backgroundColor: '#fff' },
+  head: { flexDirection: 'row', alignItems: 'center' },
+  lot: { borderTopWidth: 1, borderTopColor: COLORS.line, paddingTop: 10, marginTop: 10 },
   lotNo: { fontSize: 14, fontWeight: '800', color: COLORS.text },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 8 },
-  btn: { marginRight: 6, marginBottom: 4 },
+  tiles: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 8, marginHorizontal: -4 },
+  tile: { flexGrow: 1, flexBasis: 120, margin: 4, borderRadius: 10, padding: 10, backgroundColor: COLORS.surface2 },
+  tileV: { fontSize: 18, fontWeight: '800', color: COLORS.text, marginVertical: 2 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', marginTop: 10 },
+  btn: { marginRight: 8, marginBottom: 4 },
   reason: { marginTop: 8, borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 8 },
 });

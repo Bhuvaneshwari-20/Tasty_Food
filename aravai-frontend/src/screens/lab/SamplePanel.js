@@ -300,6 +300,26 @@ const sieveTest = type === 'SIEVE';
             {pairs(FIELDS[type] || []).map((pr, i) => (
               <FormRow key={i}>{pr.map(([k, label]) => field(k, label))}</FormRow>
             ))}
+            {isCooking && (sample.post_sensory_moisture || f.empty_dish_g) && (() => {
+              // Post-Sensory Moisture (recipe option): moisture of the cooked sample, typed with the cooking test
+              const a = parseFloat(f.empty_dish_g); const b = parseFloat(f.tar_g); const c = parseFloat(f.moisture_g);
+              const ok = b > a && c >= a && c <= b;
+              const pm = ok ? Math.round(((b - c) / (b - a)) * 10000) / 100 : null;
+              return (
+                <View style={{ marginTop: 6 }}>
+                  <Text style={st.stepH}>{`Post-Sensory moisture${sample.post_sensory_moisture ? ' (required by the recipe)' : ''}`}</Text>
+                  <View style={st.sheet}>
+                    <WeighRow label="Empty dish" value={f.empty_dish_g ?? ''} onChange={set('empty_dish_g')} editable={editable} />
+                    <WeighRow label="Dish + sample" hint="before oven" value={f.tar_g ?? ''} onChange={set('tar_g')} editable={editable} />
+                    <WeighRow label="Dish + sample" hint="after oven" value={f.moisture_g ?? ''} onChange={set('moisture_g')} editable={editable} last />
+                  </View>
+                  <View style={[st.moist, pm != null && { backgroundColor: COLORS.okBg, borderColor: COLORS.ok }]}>
+                    <View style={{ flex: 1 }}><Text style={st.moistL}>Moisture</Text><Text style={st.moistF}>(before − after oven) ÷ (before oven − empty dish) × 100</Text></View>
+                    <Text style={[st.moistV, pm == null && { color: COLORS.grey }]}>{pm == null ? '-' : `${pm.toFixed(2)} %`}</Text>
+                  </View>
+                </View>
+              );
+            })()}
             {type === 'COLOUR' && (
               <View style={[st.moist, astaV != null && { backgroundColor: COLORS.okBg, borderColor: COLORS.ok }]}>
                 <View style={{ flex: 1 }}>

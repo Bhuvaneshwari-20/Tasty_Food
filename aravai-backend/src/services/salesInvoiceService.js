@@ -4,7 +4,7 @@
 //   The cost of the packets (material + pouch + packing) is stored with each line, for the profit report.
 //   Cancel: packets go back to stock. Not allowed while receipts are posted against the invoice.
 const { pool, withTransaction } = require('../config/db');
-const { nextNumber } = require('../utils/numbering');
+const { nextNumber, fyStart, fyLabel } = require('../utils/numbering');
 const { audit } = require('../utils/audit');
 const AppError = require('../utils/AppError');
 const v = require('../utils/validate');
@@ -101,10 +101,11 @@ const { hsnSummary } = S;
 async function nextNo() {
   const [[s]] = await pool.query("SELECT prefix, year_scope, last_number, pad_length FROM document_sequences WHERE series_code = 'INVOICE'");
   if (!s) return { invoice_no: null };
-  const year = new Date().getFullYear();
+  // same rule as utils/numbering.nextNumber: financial year (1 April - 31 March), label 2026-27
+  const year = fyStart();
   const next = s.year_scope !== null && Number(s.year_scope) !== year ? 1 : Number(s.last_number) + 1;
   const num = String(next).padStart(Number(s.pad_length), '0');
-  return { invoice_no: s.year_scope !== null ? `${s.prefix}${year}-${num}` : `${s.prefix}${num}`, preview: true };
+  return { invoice_no: s.year_scope !== null ? `${s.prefix}${fyLabel(year)}-${num}` : `${s.prefix}${num}`, preview: true };
 }
 
 async function list(q) {

@@ -8,7 +8,8 @@ const lots = require('./stockLotService');
 const prebatch = require('./prebatchService');
 const productionRequests = require('./productionRequestService'); // New Batch started from a Production Request
 const PREBATCH_REQUIRED = false;
-// A batch can start ONLY from an approved Pre Sensory Process plan. Direct batches are refused. Set BATCH_NEEDS_PREBATCH=false in .env only to switch this off.
+// A material with Pre Sensory ON can go into a batch ONLY through an approved Pre Sensory Process plan (direct batches too).
+// Set BATCH_NEEDS_PREBATCH=false in .env only to switch this off.
 const BATCH_NEEDS_PREBATCH = String(process.env.BATCH_NEEDS_PREBATCH ?? 'true').toLowerCase() !== 'false';
 const BATCH_LAB_REQUIRED = String(process.env.BATCH_LAB_REQUIRED ?? 'true').toLowerCase() !== 'false';
 // Weight photo is OPTIONAL by default. It is mandatory only when .env explicitly says REQUIRE_WEIGHT_PHOTO=true (keep the frontend config.js flag the same).
@@ -35,6 +36,36 @@ const stockQtyOf = async (conn, materialId, kg) => {
   return r3(kg * unitFactor(m[0].unit, m[0].material_name));
 };
 
+// Pre Sensory (lab) gate. When the RECIPE has Pre-Sensory ON (Recipe Management > Lab tests), every material of the batch must come from
+// stock that passed its own pre sensory check (an approved Pre Sensory plan). Switch off with BATCH_NEEDS_PREBATCH=false in .env.
+const recipeLab = require('./recipeLabService');
+// for an existing batch: its own snapshot decides; a batch made before recipe-wise tests keeps the old material flag
+const needsPreSensory = async (conn, materialId, batchId = null) => {
+  const f = batchId ? await recipeLab.batchFlags(conn, batchId) : null;
+  if (f) return !!f.PRE_SENSORY;
+  return !!(await require('./labTestService').requirementsOf(conn, 'RAW_MATERIAL', materialId)).PRE_SENSORY;
+};
+
+// Extra quantity of a material that is already in a batch: taken only from the lab-approved lots this batch already used (FIFO).
+async function picksFromBatchLots(conn, { batchId, materialId, qty, name }) {
+  const [used] = await conn.query(
+    `SELECT u.stock_lot_id, MAX(u.lab_test_id) AS lab_test_id, MAX(u.approval_basis) AS approval_basis, l.remaining_qty, l.status
+       FROM batch_lot_usage u JOIN stock_lots l ON l.id = u.stock_lot_id
+      WHERE u.batch_id = ? AND u.material_id = ? GROUP BY u.stock_lot_id, l.remaining_qty, l.status ORDER BY u.stock_lot_id`, [batchId, materialId]);
+  if (used.length) await conn.query('SELECT id FROM stock_lots WHERE id IN (?) FOR UPDATE', [used.map((u) => u.stock_lot_id)]);
+  let left = r3(qty);
+  const out = [];
+  for (const u of used) {
+    if (left <= 0.0005) break;
+    if (u.status !== 'ACTIVE') continue;
+    const take = Math.min(left, Number(u.remaining_qty));
+    if (take > 0) out.push({ lot_id: u.stock_lot_id, qty: r3(take), basis: u.approval_basis || 'PRE_BATCH', test_id: u.lab_test_id || null });
+    left = r3(left - take);
+  }
+  if (left > 0.0005) throw new AppError(`${name}: only ${r3(qty - left)} more is left in the lab-approved lot(s) of this batch. Create a new Pre Sensory plan for more stock`, 409);
+  return out;
+}
+
 const BATCH_SELECT = `
   SELECT b.*, p.product_code, p.product_name, r.recipe_no, r.version_no, r.base_quantity_kg,
          r.default_filter_stages AS recipe_filter_stages, u.full_name AS created_by_name,
@@ -47,7 +78,11 @@ const BATCH_SELECT = `
   LEFT JOIN machine_master lm ON lm.id = b.weighing_machine_id
   LEFT JOIN prebatch_plans pp ON pp.id = b.prebatch_plan_id`;
 
-const shape = (b) => ({ ...b, is_locked: b.active_lock === 1 });
+const shape = (b) => {
+  const snap = recipeLab.parse(b.lab_snapshot);
+  const flags = snap ? Object.fromEntries(recipeLab.CODES.map((c) => [c, Number(snap[c]) === 1])) : null;
+  return { ...b, is_locked: b.active_lock === 1, lab_snapshot: snap, lab_tests: recipeLab.listOf(flags) };   // lab_tests = null for batches made before recipe-wise tests
+};
 
 async function loadBatch(db, id, forUpdate = false) {
   const [rows] = await db.query(`${BATCH_SELECT} WHERE b.id = ? ${forUpdate ? 'FOR UPDATE' : ''}`, [id]);
@@ -214,8 +249,8 @@ async function start(body, userId, ip) {
   // optional: the batch makes (part of) a Production Request. Without it this is a direct batch (no sales order / request needed).
   const requestId = body.production_request_id ? v.toId(body.production_request_id, 'production request') : null;
    const planId = body.prebatch_plan_id ? v.toId(body.prebatch_plan_id, 'pre sensory plan') : null; 
-  // Direct batch (no Production Request) does not need a Pre Sensory plan
-  if (BATCH_NEEDS_PREBATCH && requestId && !planId) throw new AppError('Batching cannot start without an approved Pre Sensory Process. Create a pre sensory plan, collect the sample, complete the check and get it approved first', 409);
+  // A Pre Sensory plan is needed when any material of the batch has PRE_SENSORY ON (checked below, inside the transaction),
+  // for direct batches and Production Request batches alike.
   // Filtering per material comes from the recipe (recipe rows are never edited after they are saved, so reading them here is safe).
 const [recFlags] = await pool.query('SELECT material_id, needs_filtering, process_type, needs_roasting, needs_grinding, needs_blending, needs_packing FROM recipe_details WHERE recipe_id = ?', [recipeId]);  // processing of each material (Filtering Only / Filtering + Roasting / Roasting Only) is read from the recipe; needs_filtering follows it
   const recipeProc = new Map(recFlags.map((r) => [r.material_id, r.process_type || (Number(r.needs_filtering) === 1 ? 'FILTER_ROAST' : 'ROAST_ONLY')]));
@@ -295,12 +330,17 @@ const [recFlags] = await pool.query('SELECT material_id, needs_filtering, proces
       if (!m) throw new AppError('One of the materials is not part of the recipe');
       unitFactor(m.unit, m.material_name);
     }
+    // the recipe's lab tests at this moment: copied into the batch (lab_snapshot), so later recipe changes never touch this batch
+    const labSnap = await recipeLab.snapshotFor(conn, recipeId);
+    if (BATCH_NEEDS_PREBATCH && labSnap.PRE_SENSORY && !planId) {
+      throw new AppError(`This recipe needs the Pre-Sensory Test. Choose an approved Pre Sensory plan for ${items.map((i) => byId.get(i.material_id).material_name).join(', ')} first`, 409);
+    }
     if (machineId) {
       const [mc] = await conn.query("SELECT id FROM machine_master WHERE id = ? AND machine_type = 'WEIGHING' AND status IN ('ACTIVE','IDLE')", [machineId]);
       if (!mc.length) throw new AppError('Selected weighing machine is not available');
     }
     const gate = planId ? await prebatch.authorizeBatchStart(conn, {
-      plan_id: planId, product_id: productId, recipe_id: recipeId,
+      plan_id: planId, product_id: productId, recipe_id: recipeId, require_all: BATCH_NEEDS_PREBATCH && !!labSnap.PRE_SENSORY,
       items: items.map((i) => ({ material_id: i.material_id, quantity_kg: i.quantity_kg }))
     }) : null;
 
@@ -324,23 +364,26 @@ const [recFlags] = await pool.query('SELECT material_id, needs_filtering, proces
       [batchNo, date, productId, recipeId, total, nextStage, needsFiltering ? 1 : 0, roastingMode, processMode, total, userId, machineId, machineId]);
     const id = r.insertId;
           if (BATCH_LAB_REQUIRED) await conn.query('UPDATE batch_master SET lab_gate = 1 WHERE id = ?', [id]);
+    await conn.query('UPDATE batch_master SET lab_snapshot = ? WHERE id = ?', [JSON.stringify(labSnap), id]);
     // linked before the materials are issued: the request checks the kg and that every ingredient is in stock (409 otherwise) and the whole save is rolled back
     const requestNo = requestId ? await productionRequests.linkBatch(conn, requestId, { id, product_id: productId, planned_kg: total }, userId) : null;
     const alerts = [];
     for (const i of items) {
-      // raw stock goes down here, in the same transaction as the batch
+      // raw stock goes down here, in the same transaction as the batch.
+      // Materials of the plan take their own approved lots (consume below); every other material keeps the lots in step through postTxn (FIFO).
+      const planLots = gate ? gate.byMaterial.get(i.material_id) : null;
       const st = await stock.postTxn(conn, {
         material_id: i.material_id, direction: 'OUT', txn_type: 'ISSUE', qty: r3(i.quantity_kg * unitFactor(byId.get(i.material_id).unit)), txn_date: v.date(),
         issue_type: 'PRODUCTION', purpose: `Batch ${batchNo} - batching`, reference_type: 'BATCH', reference_no: batchNo,
-        batch_id: id, entered_by: userId, skip_lot_sync: !!gate,
+        batch_id: id, entered_by: userId, skip_lot_sync: !!planLots,
       });
       if (st.low_stock_alert) alerts.push(st.low_stock_alert);
       const [bd] = await conn.query(
         `INSERT INTO batching_details (batch_id, entry_date, material_id, no_of_bags, weight_per_bag, weighed_qty, weighing_machine_id, stock_txn_id, done_by, checked_by, needs_filtering, process_type, status)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'COMPLETED')`, [id, date, i.material_id, i.bags, i.perBag, i.quantity_kg, machineId, st.txn_id, doneBy, checkedBy, i.filter ? 1 : 0, i.ptype]);
-      if (gate) {
+      if (planLots) {
         await lots.consume(conn, {
-          allocations: gate.byMaterial.get(i.material_id),
+          allocations: planLots,
           batch_id: id,
           batching_detail_id: bd.insertId,
           material_id: i.material_id,
@@ -435,8 +478,10 @@ async function addBatching(batchIdRaw, body, user, ip) {
     }
     const needStock = r3(weighed * factor);
 
-    const picks = PREBATCH_REQUIRED
-      ? await lots.pickValid(conn, materialId, needStock, ing[0].material_name)
+    // Pre Sensory ON: only stock whose own pre sensory check is approved may be used (no plan here, so the lot's approval decides)
+    const pre = BATCH_NEEDS_PREBATCH && await needsPreSensory(conn, materialId, batchId);
+    const picks = PREBATCH_REQUIRED || pre
+      ? await lots.pickValid(conn, materialId, needStock, ing[0].material_name, { ownTest: pre })
       : null;
     // raw stock goes down here, in the same transaction as the batching row
     const st = await stock.postTxn(conn, {
@@ -536,7 +581,10 @@ async function addExtraMaterial(batchIdRaw, body, user, ip) {
     if (!['BATCHING', 'FILTERING', 'ROASTING'].includes(b.current_stage)) throw new AppError(`Batch ${b.batch_no} is at ${b.current_stage}. Materials can no longer be added`);
     // (an extra material is never ticked for Filtering, so it is simply part of the batch weight; with PARALLEL roasting it can still be added)
     if (b.current_stage === 'ROASTING' && b.roasting_mode !== 'PARALLEL') {
-      const [started] = await conn.query('SELECT id FROM roasting_details WHERE batch_id = ? LIMIT 1', [batchId]);
+      // process_sessions holds running AND finished roasts (roasting_details only gets a row when a roast is completed)
+      const [started] = await conn.query(
+        `SELECT id FROM process_sessions WHERE batch_id = ? AND process_type = 'ROASTING' AND status <> 'CANCELLED'
+         UNION ALL SELECT id FROM roasting_details WHERE batch_id = ? LIMIT 1`, [batchId, batchId]);
       if (started.length) throw new AppError('Roasting has already started for this batch. Materials can no longer be added');
     }
 
@@ -550,8 +598,9 @@ async function addExtraMaterial(batchIdRaw, body, user, ip) {
     // raw stock goes down here, in the same transaction (short stock is rejected by stock.postTxn)
     const needStock = r3(weighed * factor);
 
-    const picks = PREBATCH_REQUIRED
-      ? await lots.pickValid(conn, materialId, needStock, m[0].material_name)
+    const pre = BATCH_NEEDS_PREBATCH && await needsPreSensory(conn, materialId, batchId);
+    const picks = PREBATCH_REQUIRED || pre
+      ? await lots.pickValid(conn, materialId, needStock, m[0].material_name, { ownTest: pre })
       : null;
 
     const st = await stock.postTxn(conn, {
@@ -571,6 +620,8 @@ async function addExtraMaterial(batchIdRaw, body, user, ip) {
     const [r] = await conn.query(
       `INSERT INTO batching_details (batch_id, entry_date, material_id, no_of_bags, weight_per_bag, weighed_qty, weighing_machine_id, stock_txn_id, done_by, checked_by, needs_filtering, status)
        VALUES (?,CURDATE(),?,?,?,?,?,?,?,NULL,0,'COMPLETED')`, [batchId, materialId, bags, perBag, weighed, b.weighing_machine_id || null, st.txn_id, user.id]);
+    // an extra material is not ticked for Filtering: it is roasted with the batch (same as a Roast Only recipe material)
+    await conn.query("UPDATE batching_details SET process_type = 'ROAST_ONLY' WHERE id = ? AND process_type IS NULL", [r.insertId]);
     if (picks) {
       await lots.consume(conn, {
         allocations: picks,
@@ -653,13 +704,16 @@ async function updateMaterial(batchIdRaw, materialIdRaw, body, user, ip) {
         if (!imageId && REQUIRE_WEIGHT_PHOTO) throw new AppError('The quantity changed: take a photo of the weighing machine display and verify the new weight (MATCH needed)');
         const qStock = await stockQtyOf(conn, materialId, Math.abs(delta));
 
-        const picks = delta > 0 && PREBATCH_REQUIRED
-          ? await lots.pickValid(conn, materialId, qStock, bd.material_name)
-          : null;
+        let picks = null;
+        if (delta > 0) {
+          const pre = BATCH_NEEDS_PREBATCH && await needsPreSensory(conn, materialId, batchId);
+          if (pre) picks = await picksFromBatchLots(conn, { batchId, materialId, qty: qStock, name: bd.material_name });
+          else if (PREBATCH_REQUIRED) picks = await lots.pickValid(conn, materialId, qStock, bd.material_name);
+        }
         const st = await stock.postTxn(conn, {
-          material_id: materialId, direction: delta > 0 ? 'OUT' : 'IN', txn_type: delta > 0 ? 'ISSUE' : 'ADJUSTMENT_IN', qty: await stockQtyOf(conn, materialId, Math.abs(delta)), txn_date: v.date(),
+          material_id: materialId, direction: delta > 0 ? 'OUT' : 'IN', txn_type: delta > 0 ? 'ISSUE' : 'ADJUSTMENT_IN', qty: qStock, txn_date: v.date(),
           issue_type: delta > 0 ? 'PRODUCTION' : null, purpose: `Batch ${b.batch_no} - ${bd.material_name} quantity corrected (${old} kg to ${weighed} kg)`,
-          reference_type: 'BATCH', reference_no: b.batch_no, batch_id: batchId, entered_by: user.id, qty: qStock, skip_lot_sync: delta < 0 || !!picks,
+          reference_type: 'BATCH', reference_no: b.batch_no, batch_id: batchId, entered_by: user.id, skip_lot_sync: delta < 0 || !!picks,
         });
         if (picks) {
           await lots.consume(conn, {
@@ -718,9 +772,9 @@ async function removeMaterial(batchIdRaw, materialIdRaw, user, ip) {
     const qStock = await stockQtyOf(conn, materialId, qty);
     // the weighed quantity goes back to stock (one ledger line, so the Material Stock Card still balances)
     await stock.postTxn(conn, {
-      material_id: materialId, direction: 'IN', txn_type: 'ADJUSTMENT_IN', qty: await stockQtyOf(conn, materialId, qty), txn_date: v.date(),
+      material_id: materialId, direction: 'IN', txn_type: 'ADJUSTMENT_IN', qty: qStock, txn_date: v.date(),
       purpose: `Batch ${b.batch_no} - ${bd.material_name} removed from the batch`, reference_type: 'BATCH', reference_no: b.batch_no,
-      batch_id: batchId, entered_by: user.id, qty: qStock, skip_lot_sync: true,
+      batch_id: batchId, entered_by: user.id, skip_lot_sync: true,
     });
     await lots.restoreForBatch(conn, {
       batch_id: batchId,

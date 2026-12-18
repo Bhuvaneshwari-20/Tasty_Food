@@ -12,6 +12,7 @@ import useLayout from '../hooks/useLayout';
 import FadeIn from '../components/FadeIn';
 import Badge from '../components/Badge';
 import { NotificationBell } from '../components/NotificationCenter';
+import ChangePasswordModal from '../components/ChangePasswordModal';
 import AppHeader from '../components/shell/AppHeader';
 import { COLORS, FONT, SHADOW, GRADIENT_INK } from '../theme';
 
@@ -63,6 +64,9 @@ export default function HomeScreen({ navigation, route }) {
   const focused = useIsFocused();
   const { isWide, isPhone, pad, width } = useLayout();
   const [d, setD] = useState({});
+  const [pwOpen, setPwOpen] = useState(false);
+  const [pwDone, setPwDone] = useState(false);
+  const weakPw = !!user.weak_password && !pwDone;
 
   // live numbers; each block fills in as its request finishes, a failed / not permitted one stays hidden or "—"
   useFocusEffect(useCallback(() => {
@@ -129,6 +133,14 @@ export default function HomeScreen({ navigation, route }) {
       {focused && <StatusBar style={isWide ? 'dark' : 'light'} />}
       {isWide && <AppHeader navigation={navigation} route={route} options={{ title: 'Dashboard' }} />}
       <ScrollView contentContainerStyle={{ paddingBottom: 48 }} showsVerticalScrollIndicator={false}>
+        {weakPw && (
+          <Pressable onPress={() => setPwOpen(true)} accessibilityRole="button"
+            style={{ flexDirection: 'row', alignItems: 'center', margin: pad, marginBottom: 0, padding: 14, borderRadius: 14, backgroundColor: '#FFF4E5', borderWidth: 1, borderColor: COLORS.warn }}>
+            <MCI name="shield-alert-outline" size={22} color={COLORS.warn} />
+            <Text style={{ flex: 1, marginLeft: 10, color: COLORS.text }}>Your password is too short / easy to guess. Tap here to set a stronger password.</Text>
+            <MCI name="chevron-right" size={20} color={COLORS.grey} />
+          </Pressable>
+        )}
         {/* ---------- hero ---------- */}
         <LinearGradient colors={GRADIENT_INK} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
           style={[s.hero, isWide ? { margin: pad, marginBottom: 0, borderRadius: 22 } : { paddingTop: insets.top + 12 }]}>
@@ -314,6 +326,8 @@ export default function HomeScreen({ navigation, route }) {
           </View>
         </View>
       </ScrollView>
+      <ChangePasswordModal visible={pwOpen} onDismiss={() => setPwOpen(false)} reason={weakPw ? 'Set a password of at least 6 characters with letters and numbers.' : ''}
+        onSaved={() => { setPwOpen(false); setPwDone(true); }} />
     </View>
   );
 }

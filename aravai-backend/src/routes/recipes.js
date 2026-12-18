@@ -10,4 +10,6 @@ router.delete('/product/:productId', authorize('recipe', 'delete'), c.removeForP
 router.get('/:id', authorize('recipe', 'view'), c.get);
 router.put('/:id', authorize('recipe', 'edit'), c.update);
 router.patch('/:id/status', authorize('recipe', 'edit'), c.setStatus);
+router.get('/:id/lab-tests', authorize('recipe', 'view'), c.labTests);       // production lab tests of this recipe (grouped)
+router.put('/:id/lab-tests', authorize('recipe', 'edit'), c.setLabTests);    // { tests: { PRE_SENSORY: true, ... } } - new batches only
 module.exports = router;

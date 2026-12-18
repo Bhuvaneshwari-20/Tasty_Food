@@ -13,7 +13,18 @@ api.interceptors.request.use((cfg) => {
   return cfg;
 });
 
-api.interceptors.response.use(capture);
+// Session expired / account deactivated: one 401 from a logged-in call signs the user out (AuthContext registers the handler).
+// The login call itself is skipped, so a wrong password still shows its own message.
+let onUnauthorized = null;
+export const setUnauthorizedHandler = (fn) => { onUnauthorized = fn; };
+
+api.interceptors.response.use(capture, (error) => {
+  const url = String(error.config?.url || '');
+  if (error.response?.status === 401 && token && !/\/auth\/login/.test(url) && onUnauthorized) {
+    try { onUnauthorized(error.response?.data?.message); } catch (e) { /* ignore */ }
+  }
+  return Promise.reject(error);
+});
 
 export const errMsg = (e) =>
   e.response?.data?.message ||

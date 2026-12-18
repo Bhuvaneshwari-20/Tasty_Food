@@ -15,7 +15,7 @@ import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import { DetailHeader, InfoCard, ActionBtn, Pill, DETAIL_W } from '../../components/DetailLayout';
 import useLayout from '../../hooks/useLayout';
 import { COLORS, FONT, SHADOW, fmt } from '../../theme';
-import LabRequirements from '../../components/LabRequirements';
+import MaterialLabConfig from '../../components/lab/MaterialLabConfig';
 export default function MaterialDetailScreen({ route }) {
   const { id } = route.params;
   const { can } = useAuth();
@@ -112,7 +112,7 @@ export default function MaterialDetailScreen({ route }) {
         <InfoCard title="Details" rows={rows} />
         <Container maxWidth={DETAIL_W}>
   <View style={{ marginHorizontal: pad }}>
-    <LabRequirements stage="RAW_MATERIAL" refId={id} />
+    <MaterialLabConfig refId={id} />
   </View>
 </Container>
         {!!specs.length && (

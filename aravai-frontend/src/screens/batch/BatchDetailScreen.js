@@ -131,6 +131,22 @@ export default function BatchDetailScreen({ route, navigation }) {
         </Block>
       )}
 
+      {/* lab tests this batch must pass: copied from its recipe when the batch was created (later recipe changes do not apply) */}
+      <Block delay={60} title="Lab tests of this batch" right={<Text style={s.progress}>{`${b.recipe_no || ''}${b.version_no ? ` v${b.version_no}` : ''}`}</Text>}>
+        {b.lab_tests ? (
+          b.lab_tests.length ? (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+              {b.lab_tests.map((x) => (
+                <View key={x.code} style={s.labChip}>
+                  <MCI name={x.group === 'SENSORY' ? 'pot-steam-outline' : x.group === 'MOISTURE' ? 'water-percent' : 'blender'} size={14} color={COLORS.primary} />
+                  <Text style={s.labChipT}>{x.label}</Text>
+                </View>
+              ))}
+            </View>
+          ) : <Text style={s.noteText}>No lab test is required by this batch's recipe.</Text>
+        ) : <Text style={s.noteText}>Batch made before recipe-wise lab tests: the older product / material settings apply.</Text>}
+      </Block>
+
       {!!plan && (
         <Block title="Batching" right={(
           <Text style={s.progress}>{batchingOpen ? `${plan.done_count} of ${plan.ingredients.length} materials weighed  ·  ` : `${plan.done_count} materials  ·  `}{fmt(plan.total_weighed_kg)} kg{plan.total_required_kg != null ? ` of ${fmt(plan.total_required_kg)} kg` : ''}</Text>
@@ -262,6 +278,8 @@ export default function BatchDetailScreen({ route, navigation }) {
 }
 
 const s = StyleSheet.create({
+  labChip: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.primarySoft, borderRadius: 20, paddingHorizontal: 10, paddingVertical: 5, marginRight: 6, marginBottom: 6 },
+  labChipT: { fontSize: 12.5, fontWeight: '800', color: COLORS.primary, marginLeft: 5 },
   wrap: { flex: 1, backgroundColor: COLORS.bg },
   metaChip: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surface2, borderWidth: 1, borderColor: COLORS.line, borderRadius: 7, paddingHorizontal: 9, paddingVertical: 3, marginRight: 6, marginBottom: 4, maxWidth: '100%' },
   metaChipText: { marginLeft: 5, fontSize: 12, fontWeight: '600', color: COLORS.textSoft },

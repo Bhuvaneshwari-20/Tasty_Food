@@ -416,7 +416,8 @@ async function stop(type, body, user, ip, conn0 = null, endAt = null) {   // end
     const [[row]] = await conn.query('SELECT * FROM process_sessions WHERE id = ? FOR UPDATE', [sessionId]);
     if (!row || row.process_type !== type) throw new AppError('Processing record not found', 404);
     if (row.status !== 'RUNNING') throw new AppError('This process is already completed', 409);
-    const [[bm]] = await conn.query('SELECT id, batch_no, current_stage, current_output_kg, process_mode FROM batch_master WHERE id = ? FOR UPDATE', [row.batch_id]);
+    const [[bm]] = await conn.query('SELECT id, batch_no, status, hold_reason, current_stage, current_output_kg, process_mode FROM batch_master WHERE id = ? FOR UPDATE', [row.batch_id]);
+    if (bm && bm.status === 'ON_HOLD') throw new AppError(`Batch ${bm.batch_no} is on hold${bm.hold_reason ? ` (${bm.hold_reason})` : ''}. Resume it first, then complete this process`, 409);
     const input = Number(row.input_weight);
     if (out > input + 0.0005) throw new AppError(`O/P weight cannot be more than I/P weight (${input} kg)`);
     const output = r3(out);

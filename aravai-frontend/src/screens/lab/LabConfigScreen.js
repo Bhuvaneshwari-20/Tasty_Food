@@ -9,6 +9,7 @@ import { useUi } from '../../ui';
 import PageToolbar from '../../components/PageToolbar';
 import FilterChips from '../../components/FilterChips';
 import Badge from '../../components/Badge';
+import { InfoBox } from '../../components/FormBits';
 import ModalShell from '../../components/ModalShell';
 import FormField from '../../components/FormField';
 import FormRow from '../../components/FormRow';
@@ -16,7 +17,7 @@ import SelectField from '../../components/SelectField';
 import { ErrorBox, ModalFooter } from '../../components/FormBits';
 import DataTable, { CellMain } from '../../components/ui/DataTable';
 import { COLORS } from '../../theme';
-import LabRequirements from '../../components/LabRequirements';
+import MaterialLabConfig from '../../components/lab/MaterialLabConfig';
 
 const YESNO = [{ value: 'YES', label: 'Yes' }, { value: 'NO', label: 'No' }];
 const str = (x) => (x === null || x === undefined ? '' : String(x));
@@ -93,8 +94,8 @@ function ConfigModal({ stage, config, options, onDismiss, onSaved }) {
           <FormField label="Test duration (min)" numeric value={f.duration_min || ''} onChangeText={set('duration_min')} />
         </FormRow>
         <FormField label="Notes" multiline value={f.notes || ''} onChangeText={set('notes')} maxLength={255} />
-          {editing && <LabRequirements stage={stage} refId={config.ref_id}
-  onChange={(r) => { if (raw && r.PURCHASE_MOISTURE !== undefined) setF((p) => ({ ...p, required: r.PURCHASE_MOISTURE ? 'YES' : 'NO' })); }} />}
+        {editing && raw && <MaterialLabConfig refId={config.ref_id} />}
+        {!raw && <InfoBox text="Which tests a batch needs (sensory, moisture, sieve, bulk density ...) is chosen per recipe in Recipe Management > Lab tests. Here you only keep the limits (e.g. Moisture max)." />}
         <Text style={s.sec}>TEST PARAMETERS (TARGET AND LIMITS)</Text>
         {params.map((p, i) => (
           <View key={i} style={s.pBox}>

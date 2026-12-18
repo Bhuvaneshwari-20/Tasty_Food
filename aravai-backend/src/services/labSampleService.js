@@ -18,7 +18,11 @@ const PRODUCT_FLAG = { COOKING: 'POST_SENSORY', MOISTURE: 'MOISTURE', SIEVE: 'SI
   HEAT: 'HEAT', CURCUMIN: 'CURCUMIN', PIPERINE: 'PIPERINE' };
 const SPECIFIC = ['HEAT', 'CURCUMIN', 'PIPERINE'];   // product-specific: rejected by the API when the product's flag is off
 const labCfg = () => require('./labTestService');    // lazy: avoids a circular import
-async function requiredBlendTests(db, productId) {
+const recipeLab = require('./recipeLabService');
+// After-blending tests of a batch: the batch's own recipe snapshot (Recipe Management). Old batches without a snapshot: product flags.
+async function requiredBlendTests(db, productId, batchId = null) {
+  const snap = batchId ? await recipeLab.blendTestsOfBatch(db, batchId) : null;
+  if (snap) return snap;
   const req = await labCfg().requirementsOf(db, 'FINISHED_PRODUCT', productId);
   return Object.keys(PRODUCT_FLAG).filter((t) => req[PRODUCT_FLAG[t]]);
 }
@@ -191,15 +195,19 @@ async function listSamples(q) {
   const ids = rows.map((r) => r.id);
   const [tt] = ids.length ? await pool.query('SELECT sample_id, test_type, result, approved_at, qc_approved_qty FROM lab_tests WHERE sample_id IN (?) AND is_current = 1', [ids]) : [[]];
    const blendNeed = new Map();
-  for (const pid of new Set(rows.filter((r) => r.stage === 'POST_BLEND').map((r) => r.product_id))) blendNeed.set(pid, await requiredBlendTests(pool, pid));
+  for (const r of rows.filter((x) => x.stage === 'POST_BLEND')) if (!blendNeed.has(r.batch_id)) blendNeed.set(r.batch_id, await requiredBlendTests(pool, r.product_id, r.batch_id));
   const progress = (r) => {
-    const need = r.stage === 'POST_BLEND' ? (blendNeed.get(r.product_id) || []) : ['MOISTURE'];
+    const need = r.stage === 'POST_BLEND' ? (blendNeed.get(r.batch_id) || []) : ['MOISTURE'];
     const mine = tt.filter((t) => t.sample_id === r.id);
     const ok = (t) => t.result === 'PASS' && t.approved_at && Number(t.qc_approved_qty) > 0;
     const bad = (t) => ['FAIL', 'HOLD'].includes(t.result) || (t.approved_at && !(Number(t.qc_approved_qty) > 0));
     return { required_tests: need, tests_total: need.length, tests_done: need.filter((k) => mine.some((t) => t.test_type === k && ok(t))).length, tests_failed: need.filter((k) => mine.some((t) => t.test_type === k && bad(t))).length };
   };
-  const items = rows.map((r) => ({ ...r, ...progress(r), used_g: r3(Number(r.consumed_kg) * 1000), back_to_blending_g: Math.max(r3(Number(r.sample_qty_g) - Number(r.consumed_kg) * 1000), 0) }));
+  const psm = new Map();
+  for (const bid of new Set(rows.filter((x) => x.stage === 'POST_BLEND' && x.batch_id).map((x) => x.batch_id))) {
+    const fl = await recipeLab.batchFlags(pool, bid); psm.set(bid, !!(fl && fl.POST_SENSORY_MOISTURE));
+  }
+  const items = rows.map((r) => ({ ...r, ...progress(r), post_sensory_moisture: !!psm.get(r.batch_id), used_g: r3(Number(r.consumed_kg) * 1000), back_to_blending_g: Math.max(r3(Number(r.sample_qty_g) - Number(r.consumed_kg) * 1000), 0) }));
   return { items, page, limit, total, total_pages: Math.max(Math.ceil(total / limit), 1) };
 }
 /* ---------------- measurement tests of the POST_BLEND sample (no stock movement, ever) ---------------- */
@@ -218,7 +226,12 @@ const IDLI = /idli|idly/i;
 
 function measureCalc(type, b) {
   switch (type) {
-    case 'COOKING': { const g = Number(b.sample_g ? b.sample_g : 25); if (!(g > 0)) throw new Error('Enter the quantity cooked (grams)'); return { sample_g: g }; }
+    case 'COOKING': {
+      const g = Number(b.sample_g ? b.sample_g : 25); if (!(g > 0)) throw new Error('Enter the quantity cooked (grams)');
+      // Post-Sensory Moisture (recipe option): the moisture weights are typed with the cooking test
+      const has = ['empty_dish_g', 'tar_g', 'moisture_g'].some((k) => b[k] !== undefined && b[k] !== null && String(b[k]).trim() !== '');
+      return has ? { sample_g: g, moisture: F.moisture({ empty_dish_g: b.empty_dish_g, tar_g: b.tar_g, moisture_g: b.moisture_g }) } : { sample_g: g };
+    }
     case 'SIEVE': return F.sieve(Array.isArray(b.rows) ? b.rows : [], b.sample_g ? Number(b.sample_g) : 500);
     case 'BULK_DENSITY': return F.bulkDensity(Array.isArray(b.rows) ? b.rows : [], b.sample_g ? Number(b.sample_g) : 500);
     case 'COLOUR': return F.colour({ absorbance: b.absorbance, sample_g: b.sample_g });
@@ -249,7 +262,7 @@ async function saveMeasure(sampleIdRaw, typeRaw, body, userId, ip) {
     const [[sample]] = await conn.query('SELECT * FROM lab_samples WHERE id = ? FOR UPDATE', [sampleId]);
     if (!sample) throw new AppError('Sample not found', 404);
     if (sample.stage !== 'POST_BLEND') throw new AppError('This test is done only on the after-blending sample', 409);
-    if (!(await requiredBlendTests(conn, sample.product_id)).includes(type)) {
+    if (!(await requiredBlendTests(conn, sample.product_id, sample.batch_id)).includes(type)) {
   throw new AppError(
     `${type.toLowerCase()} test is not required for this product (Product lab configuration)`,
     409
@@ -257,6 +270,21 @@ async function saveMeasure(sampleIdRaw, typeRaw, body, userId, ip) {
 }
     const t = await currentTest(conn, sample, type);
     if (!t.is_current) throw new AppError('This attempt was replaced by a retest. Open the latest attempt', 409);
+    if (type === 'COOKING' && result === 'PASS' && !calc.moisture) {
+      const fl = await recipeLab.batchFlags(conn, sample.batch_id);
+      if (fl && fl.POST_SENSORY_MOISTURE) throw new AppError('This recipe needs the Post-Sensory Moisture: enter the dish weights before marking PASS', 409);
+    }
+    if (type === 'COOKING' && result === 'PASS' && calc.moisture) {
+      const lim = await require('./labTestService').moistureLimit(conn, { stage: 'FINISHED_PRODUCT', product_id: sample.product_id });
+      if (lim != null && calc.moisture.moisture_pct > lim + 1e-9) throw new AppError(`Post-Sensory moisture ${calc.moisture.moisture_pct}% is above the allowed ${lim}%`);
+    }
+    // moisture limit (product lab configuration "Moisture" max, else LAB_MOISTURE_MAX_PCT): a reading above it cannot PASS
+    if (type === 'MOISTURE' && result === 'PASS' && calc && calc.moisture_pct != null) {
+      const pct = Number(calc.moisture_pct);
+      if (!(pct >= 0 && pct <= 100)) throw new AppError(`Moisture works out to ${pct}%. Check the dish / sample / dried weights`);
+      const lim = await require('./labTestService').moistureLimit(conn, { stage: 'FINISHED_PRODUCT', product_id: sample.product_id });
+      if (lim != null && pct > lim + 1e-9) throw new AppError(`Moisture ${pct}% is above the allowed ${lim}%. It cannot be marked PASS (mark FAIL or HOLD)`);
+    }
     if (t.approved_at) throw new AppError('This test is already approved / decided. Use Retest', 409);
     // the powder used by this test leaves the blended stock once per attempt (a retest uses a new portion)
     let consumed = null;
@@ -299,14 +327,18 @@ async function decideTest(idRaw, body, userId, ip, approve) {
 }
 
 async function assertBlendTestsDone(conn, batchId) {
-   const [[b]] = await conn.query('SELECT product_id FROM batch_master WHERE id = ?', [batchId]);
-  const need = await requiredBlendTests(conn, b.product_id);   // only the enabled tests block; optional ones never do
+  const [[b]] = await conn.query('SELECT product_id FROM batch_master WHERE id = ?', [batchId]);
+  const need = await requiredBlendTests(conn, b.product_id, batchId);   // the batch's recipe snapshot: only the selected tests block
   const [rows] = await conn.query(
     `SELECT t.test_type, t.result, t.approved_at, t.qc_approved_qty FROM lab_tests t JOIN lab_samples s ON s.id = t.sample_id
       WHERE s.stage = 'POST_BLEND' AND s.batch_id = ? AND t.is_current = 1 ORDER BY t.id`, [batchId]);
   const latest = new Map(rows.map((r) => [r.test_type, r]));
   const bad = need.filter((k) => { const t = latest.get(k); return !t || t.result !== 'PASS' || !t.approved_at || !(Number(t.qc_approved_qty) > 0); });
-  if (bad.length) throw new AppError(`Complete and approve these tests first: ${bad.join(', ')}`, 409);
+  const NAME = { COOKING: 'Post-Sensory (cooking)', MOISTURE: 'After-Blending Moisture', SIEVE: 'Sieve', BULK_DENSITY: 'Bulk Density', COLOUR: 'ASTA Colour', HEAT: 'Heat', CURCUMIN: 'Curcumin', PIPERINE: 'Piperine' };
+  if (bad.length) {
+    const why = (k) => { const t = latest.get(k); return !t || t.result === 'PENDING' ? 'pending' : t.result !== 'PASS' ? t.result.toLowerCase().replace(/_/g, ' ') : !t.approved_at ? 'waiting for approval' : 'approval rejected'; };
+    throw new AppError(`Required lab tests of this batch are not approved: ${bad.map((k) => `${NAME[k] || k} (${why(k)})`).join(', ')}`, 409);
+  }
 }
 async function sources(stageRaw) {
   const stage = P.enumOf(stageRaw, STAGES, 'Stage');
@@ -314,7 +346,9 @@ async function sources(stageRaw) {
     PURCHASE: `SELECT d.id, CONCAT_WS(' - ', g.grn_no, m.material_name) AS label FROM grn_details d JOIN grn_master g ON g.id = d.grn_id JOIN materials m ON m.id = d.material_id
       WHERE g.status = 'POSTED' AND d.raw_qc_status = 'PENDING' AND NOT EXISTS (SELECT 1 FROM lab_samples s WHERE s.grn_detail_id = d.id)`,
     POST_BATCH: `SELECT d.id, CONCAT_WS(' - ', b.batch_no, m.material_name) AS label FROM batching_details d JOIN batch_master b ON b.id = d.batch_id JOIN materials m ON m.id = d.material_id
-      WHERE b.status IN ('IN_PROGRESS','ON_HOLD') AND b.current_stage IN ('FILTERING','ROASTING')       AND EXISTS (SELECT 1 FROM lab_test_requirements r WHERE r.stage = 'RAW_MATERIAL' AND r.ref_id = d.material_id AND r.test_type = 'POST_BATCH_MOISTURE' AND r.is_required = 1)
+      WHERE b.status IN ('IN_PROGRESS','ON_HOLD') AND b.current_stage IN ('FILTERING','ROASTING')
+      AND ((b.lab_snapshot IS NOT NULL AND JSON_VALUE(b.lab_snapshot, '$.POST_BATCH_MOISTURE') = 1)
+        OR (b.lab_snapshot IS NULL AND EXISTS (SELECT 1 FROM lab_test_requirements r WHERE r.stage = 'RAW_MATERIAL' AND r.ref_id = d.material_id AND r.test_type = 'POST_BATCH_MOISTURE' AND r.is_required = 1)))
       AND NOT EXISTS (SELECT 1 FROM process_sessions x WHERE x.batch_id = d.batch_id AND x.material_id = d.material_id AND x.status <> 'CANCELLED')`,
         POST_BLEND: `SELECT CAST(d.id AS CHAR) AS id, CONCAT_WS(' - ', b.batch_no, p.product_name) AS label FROM blending_details d JOIN batch_master b ON b.id = d.batch_id JOIN product_master p ON p.id = b.product_id
       WHERE d.status = 'COMPLETED' AND b.current_stage = 'LAB_TESTING' AND NOT EXISTS (SELECT 1 FROM lab_samples s WHERE s.blending_id = d.id)
@@ -342,8 +376,9 @@ async function tests(idRaw) {
 // Gate used by Filtering / Roasting. Active only for a material whose POST_BATCH_MOISTURE flag is ON (Material requirements).
 // Salt and any material without the flag are never blocked. The latest sample's moisture test must be PASS and approved.
 async function assertPostBatchApproved(conn, batchId, materialId, materialName) {
-  const req = await labCfg().requirementsOf(conn, 'RAW_MATERIAL', materialId);
-  if (!req.POST_BATCH_MOISTURE) return;
+  const snap = await recipeLab.batchFlags(conn, batchId);   // recipe snapshot of the batch; old batches: the material flag
+  const needed = snap ? snap.POST_BATCH_MOISTURE : (await labCfg().requirementsOf(conn, 'RAW_MATERIAL', materialId)).POST_BATCH_MOISTURE;
+  if (!needed) return;
 
   const [[s]] = await conn.query(
     "SELECT id FROM lab_samples WHERE stage = 'POST_BATCH' AND batch_id = ? AND material_id = ? ORDER BY id DESC LIMIT 1",
@@ -369,9 +404,11 @@ async function assertPostBatchApproved(conn, batchId, materialId, materialName) 
 
 // Tests the screen should offer for one sample (so the frontend needs no product-name rules)
 async function applicableTests(idRaw) {
-  const [[s]] = await pool.query('SELECT id, stage, product_id FROM lab_samples WHERE id = ?', [v.toId(idRaw, 'sample')]);
+  const [[s]] = await pool.query('SELECT id, stage, product_id, batch_id FROM lab_samples WHERE id = ?', [v.toId(idRaw, 'sample')]);
   if (!s) throw new AppError('Sample not found', 404);
-  return { sample_id: s.id, stage: s.stage, tests: s.stage === 'POST_BLEND' ? await requiredBlendTests(pool, s.product_id) : ['MOISTURE'] };
+  const flags = s.batch_id ? await recipeLab.batchFlags(pool, s.batch_id) : null;
+  return { sample_id: s.id, stage: s.stage, tests: s.stage === 'POST_BLEND' ? await requiredBlendTests(pool, s.product_id, s.batch_id) : ['MOISTURE'],
+    post_sensory_moisture: !!(flags && flags.POST_SENSORY_MOISTURE) };
 }
 // Helpers for entry points that do not go through process_sessions (old Filtering / Roasting forms)
 async function assertPostBatchForMaterial(conn, batchId, materialId) {
@@ -385,8 +422,8 @@ async function assertPostBatchForBatch(conn, batchId) {
 }
 
 async function required(idRaw) {
-  const [[s]] = await pool.query('SELECT stage, product_id FROM lab_samples WHERE id = ?', [v.toId(idRaw, 'sample')]);
+  const [[s]] = await pool.query('SELECT stage, product_id, batch_id FROM lab_samples WHERE id = ?', [v.toId(idRaw, 'sample')]);
   if (!s) throw new AppError('Sample not found', 404);
-  return s.stage === 'POST_BLEND' ? requiredBlendTests(pool, s.product_id) : ['MOISTURE'];
+  return s.stage === 'POST_BLEND' ? requiredBlendTests(pool, s.product_id, s.batch_id) : ['MOISTURE'];
 }
 module.exports = { createSample, saveMoisture, listSamples, STAGES ,saveMeasure, sieveDefaults,decideTest,assertBlendTestsDone,sources,tests,assertPostBatchApproved,applicableTests,assertPostBatchForMaterial,assertPostBatchForBatch, requiredBlendTests,required};

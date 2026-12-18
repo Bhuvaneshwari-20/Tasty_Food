@@ -290,7 +290,7 @@ async function create(body, userId, ip) {
         if (m.material_type === 'COVER') {
           l.coverMaterialId = m.id;
           l.coverKg = l.accepted * ({ KG: 1, GRAM: 0.001 }[unit.toUpperCase()] || 1);
-          await conn.query('UPDATE materials SET cover_pcs = cover_pcs + ? WHERE id = ?', [l.coverPcs, m.id]);
+          await conn.query('UPDATE materials SET cover_pcs = COALESCE(cover_pcs, 0) + ? WHERE id = ?', [l.coverPcs, m.id]);
         }
       }
 
@@ -404,7 +404,7 @@ async function cancel(idRaw, body, userId, ip) {
 
       // Pack cover: take the pieces back and write the ledger line
       if (l.cover_pcs) {
-        await conn.query('UPDATE materials SET cover_pcs = cover_pcs - ? WHERE id = ?', [l.cover_pcs, l.material_id]);
+        await conn.query('UPDATE materials SET cover_pcs = GREATEST(COALESCE(cover_pcs, 0) - ?, 0) WHERE id = ?', [l.cover_pcs, l.material_id]);
         await conn.query(
           `INSERT INTO cover_pcs_ledger (material_id, txn_date, direction, pcs, kg, reference_no, grn_detail_id, remarks, created_by)
            VALUES (?,CURDATE(),'OUT',?,?,?,?,?,?)`,

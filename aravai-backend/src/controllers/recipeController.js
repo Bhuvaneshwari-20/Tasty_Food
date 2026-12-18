@@ -9,4 +9,7 @@ exports.setStatus = wrap((req) => svc.setStatus(req.params.id, req.body, req.use
 exports.addableMaterials = wrap((req) => svc.addableMaterials(req.query));
 exports.addMaterial = wrap((req) => svc.addMaterial(req.body, req.user.id, req.ip), 201);
 exports.history = wrap((req) => svc.history(req.params.productId));
+const lab = require('../services/recipeLabService');
+exports.labTests = wrap((req) => lab.get(req.params.id));
+exports.setLabTests = wrap((req) => lab.set(req.params.id, req.body, req.user.id, req.ip));
 exports.removeForProduct = wrap((req) => svc.removeForProduct(req.params.productId, req.user.id, req.ip));

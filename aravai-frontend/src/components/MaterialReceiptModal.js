@@ -36,6 +36,9 @@ export default function MaterialReceiptModal({ visible, materialId, editReceipt,
   const lock = useRef(false); // blocks a double tap from posting the same inward twice
   const unit = materials.find((o) => o.value === f.material_id)?.unit;
   const needsUnit = !!f.material_id && !unit; // material has no unit yet -> the unit is chosen here, with its first stock
+  // A material stocked in GRAM is bought per kg: the rate is typed per KG and the server keeps it per gram (rate_unit: 'KG')
+  const stockUnit = String(unit || f.unit || '').toUpperCase();
+  const ratePerKg = stockUnit === 'GRAM';
   const set = (k) => (v) => setF((p) => ({ ...p, [k]: v }));
 
   useEffect(() => {
@@ -53,7 +56,7 @@ export default function MaterialReceiptModal({ visible, materialId, editReceipt,
         if (!r) setNoReceipt(true);
         else {
           setReceiptId(r.id);
-          setF({ material_id: r.material_id, vendor_id: r.vendor_id, reference_no: r.reference_no || '', quantity: String(r.quantity ?? ''), purchase_rate: txnRate(r) ? String(txnRate(r)) : '', txn_date: r.txn_date || todayStr(), remarks: r.remarks || '' });
+          setF({ material_id: r.material_id, vendor_id: r.vendor_id, reference_no: r.reference_no || '', quantity: String(r.quantity ?? ''), purchase_rate: txnRate(r) ? String(String(r.unit).toUpperCase() === 'GRAM' ? Math.round(txnRate(r) * 1000 * 10000) / 10000 : txnRate(r)) : '', txn_date: r.txn_date || todayStr(), remarks: r.remarks || '' });
         }
       } catch (x) { if (live) setErr(errMsg(x)); }
       if (live) setLoading(false);
@@ -63,7 +66,7 @@ export default function MaterialReceiptModal({ visible, materialId, editReceipt,
 
   const qtyN = Number(f.quantity) || 0;
   const rateN = Number(f.purchase_rate) || 0;
-  const totalValue = Math.round(qtyN * rateN * 100) / 100; // preview only: Quantity x Purchase rate
+  const totalValue = Math.round(((ratePerKg ? qtyN / 1000 : qtyN) * rateN) * 100) / 100; // preview only: Quantity x Purchase rate
 
   const save = async () => {
     if (lock.current) return;
@@ -83,7 +86,7 @@ export default function MaterialReceiptModal({ visible, materialId, editReceipt,
     if (Object.keys(e).length) return;
     lock.current = true; setSaving(true); setErr('');
     try {
-      const body = { ...f, unit: needsUnit ? f.unit : undefined, quantity: Number(f.quantity), purchase_rate: rateN, unit_cost: rateN, reference_no: f.reference_no.trim(), remarks: (f.remarks || '').trim() };
+      const body = { ...f, unit: needsUnit ? f.unit : undefined, quantity: Number(f.quantity), purchase_rate: rateN, unit_cost: rateN, rate_unit: ratePerKg ? 'KG' : undefined, reference_no: f.reference_no.trim(), remarks: (f.remarks || '').trim() };
       const r = receiptId ? await api.put(`/stock/receipts/${receiptId}`, body) : await api.post('/stock/receipts', body);
       setSaving(false); lock.current = false;
       onSaved && onSaved({ ...r.data.data, edited: !!receiptId });
@@ -110,9 +113,9 @@ export default function MaterialReceiptModal({ visible, materialId, editReceipt,
         </FormRow>
         <FormRow>
           <FormField label={`Quantity${(unit || f.unit) ? ` (${unit || f.unit})` : ''} *`} numeric value={f.quantity || ''} onChangeText={set('quantity')} error={errors.quantity} />
-          <FormField label={`Purchase rate per ${(unit || f.unit) || 'unit'} (₹) *`} numeric value={f.purchase_rate || ''} onChangeText={set('purchase_rate')} error={errors.purchase_rate} />
+          <FormField label={`Purchase rate per ${ratePerKg ? 'KG' : ((unit || f.unit) || 'unit')} (₹) *`} numeric value={f.purchase_rate || ''} onChangeText={set('purchase_rate')} error={errors.purchase_rate} />
         </FormRow>
-        <InfoBox tone="ok" text={qtyN > 0 && rateN > 0 ? `Total purchase value: ${money(totalValue)}  (${qtyN} × ${money(rateN)})` : ''} />
+        <InfoBox tone="ok" text={qtyN > 0 && rateN > 0 ? `Total purchase value: ${money(totalValue)}  (${ratePerKg ? `${qtyN} g = ${qtyN / 1000} kg` : qtyN} × ${money(rateN)}${ratePerKg ? ' per kg' : ''})` : ''} />
         <FormField label="Reference no (invoice / challan) *" value={f.reference_no || ''} onChangeText={set('reference_no')} error={errors.reference_no} maxLength={50} />
         <FormField label="Remarks" value={f.remarks || ''} onChangeText={set('remarks')} maxLength={255} />
 

@@ -270,6 +270,15 @@ async function removePack(productIdRaw, packIdRaw, userId, ip) {
       ['packing entry', 'packing entries', 'SELECT COUNT(*) AS c FROM packing_details WHERE packing_rate_id = ?'],
       ['finished stock record', 'finished stock records', 'SELECT COUNT(*) AS c FROM finished_goods_stock WHERE packing_rate_id = ?'],
       ['linked packing item', 'linked packing items', 'SELECT COUNT(*) AS c FROM packing_items WHERE packing_rate_id = ? AND is_active = 1'],
+      // job work / stall / sales / bundling rows keep the pack size id without a foreign key, so they are checked here
+      ['job work issue', 'job work issues', 'SELECT COUNT(*) AS c FROM jw_issue WHERE packing_rate_id = ?'],
+      ['job work receipt', 'job work receipts', 'SELECT COUNT(*) AS c FROM jw_receipt WHERE packing_rate_id = ?'],
+      ['asafoetida request', 'asafoetida requests', 'SELECT COUNT(*) AS c FROM jw_asa_request WHERE packing_rate_id = ?'],
+      ['asafoetida receipt', 'asafoetida receipts', 'SELECT COUNT(*) AS c FROM jw_asa_receipt WHERE packing_rate_id = ?'],
+      ['job work material link', 'job work material links', 'SELECT COUNT(*) AS c FROM jw_asa_material WHERE packing_rate_id = ?'],
+      ['bundling entry', 'bundling entries', 'SELECT COUNT(*) AS c FROM bundling_details WHERE packing_rate_id = ?'],
+      ['sales order line', 'sales order lines', 'SELECT COUNT(*) AS c FROM sales_order_details WHERE packing_rate_id = ?'],
+      ['stall item', 'stall items', 'SELECT COUNT(*) AS c FROM stall_items WHERE rate_id = ?'],
     ];
     for (const [one, many, sql] of uses) {
       let c = 0;
@@ -304,6 +313,17 @@ async function remove(idRaw, userId, ip, withRecipe = false) {
       ['weighing_transactions', 'weighing entry', 'weighing entries', 'SELECT COUNT(*) AS n FROM weighing_transactions WHERE product_id = ?'],
       ['finished_goods_stock', 'finished stock record', 'finished stock records',
         'SELECT COUNT(*) AS n FROM finished_goods_stock WHERE packing_rate_id IN (SELECT id FROM product_packing_rates WHERE product_id = ?)'],
+      ['prebatch_plans', 'pre sensory plan', 'pre sensory plans', 'SELECT COUNT(*) AS n FROM prebatch_plans WHERE product_id = ?'],
+      ['production_requests', 'production request', 'production requests', 'SELECT COUNT(*) AS n FROM production_requests WHERE product_id = ?'],
+      ['sales_order_details', 'sales order line', 'sales order lines', 'SELECT COUNT(*) AS n FROM sales_order_details WHERE product_id = ?'],
+      ['stall_items', 'stall item', 'stall items', 'SELECT COUNT(*) AS n FROM stall_items WHERE product_id = ?'],
+      ['bundling_details', 'bundling entry', 'bundling entries', 'SELECT COUNT(*) AS n FROM bundling_details WHERE product_id = ?'],
+      ['jw_asa_request', 'asafoetida request', 'asafoetida requests', 'SELECT COUNT(*) AS n FROM jw_asa_request WHERE product_id = ?'],
+      ['jw_asa_receipt', 'asafoetida receipt', 'asafoetida receipts', 'SELECT COUNT(*) AS n FROM jw_asa_receipt WHERE product_id = ?'],
+      ['jw_issue', 'job work issue', 'job work issues',
+        'SELECT COUNT(*) AS n FROM jw_issue WHERE packing_rate_id IN (SELECT id FROM product_packing_rates WHERE product_id = ?)'],
+      ['jw_receipt', 'job work receipt', 'job work receipts',
+        'SELECT COUNT(*) AS n FROM jw_receipt WHERE packing_rate_id IN (SELECT id FROM product_packing_rates WHERE product_id = ?)'],
     ];
     for (const [table, one, many, sql] of uses) {
       if (withRecipe && table === 'recipe_master') continue; // the recipe goes together with the product
@@ -336,6 +356,11 @@ async function remove(idRaw, userId, ip, withRecipe = false) {
         if (e.code === 'ER_ROW_IS_REFERENCED_2' || e.code === 'ER_ROW_IS_REFERENCED') throw new AppError(`${rows[0].product_name} pack sizes are used in other records and cannot be deleted`, 409);
         throw e;
       }
+    }
+    // finished-product lab settings of this product go with it (otherwise they stay behind pointing at a missing product)
+    for (const t of ['lab_test_requirements', 'lab_test_configs']) {
+      try { await conn.query(`DELETE FROM ${t} WHERE stage = 'FINISHED_PRODUCT' AND ref_id = ?`, [id]); }
+      catch (e) { if (e.code !== 'ER_NO_SUCH_TABLE') throw e; }
     }
     try { await conn.query('DELETE FROM product_master WHERE id = ?', [id]); }
     catch (e) {

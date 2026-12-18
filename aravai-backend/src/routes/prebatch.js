@@ -10,7 +10,6 @@ router.get('/:id/samples', authorize('prebatch', 'view'), c.samples);
 router.put('/items/:itemId/allocations', authorize('prebatch', 'edit'), c.reallocate);
 router.post('/tests/:testId/approve', authorize('qc', 'approve'), c.approve);
 router.post('/tests/:testId/reject', authorize('qc', 'approve'), c.reject);
-router.post('/lots/:lotId/invalidate', authorize('qc', 'approve'), c.invalidate);
 router.get('/', authorize('prebatch', 'view'), c.list);
 router.post('/', authorize('prebatch', 'create'), c.create);
 router.get('/required-materials', authorize('prebatch', 'view'), c.requiredMaterials);

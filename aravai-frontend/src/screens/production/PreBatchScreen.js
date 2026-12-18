@@ -10,7 +10,6 @@ import usePagedList from '../../hooks/usePagedList';
 import useDebounce from '../../hooks/useDebounce';
 import PageToolbar from '../../components/PageToolbar';
 import PdfButton from '../../components/PdfButton';
-import FilterChips from '../../components/FilterChips';
 import Badge from '../../components/Badge';
 import PreBatchPlanModal from '../../components/PreBatchPlanModal';
 import PreBatchDetailModal from '../../components/PreBatchDetailModal';
@@ -24,12 +23,11 @@ const dt = (x) => (x ? String(x).replace('T', ' ').slice(0, 16) : '-');
 export default function PreBatchScreen() {
   const { can } = useAuth();
   const { toast } = useUi();
-  const [status, setStatus] = useState('OPEN');
   const [search, setSearch] = useState('');
   const dSearch = useDebounce(search, 400);
   const [openId, setOpenId] = useState(null);
   const [newOpen, setNewOpen] = useState(false);
-  const list = usePagedList('/prebatch', { status: status === 'ALL' ? undefined : status, search: dSearch || undefined });
+  const list = usePagedList('/prebatch', { search: dSearch || undefined });
 
   const labBadge = (p) => (p.status === 'OPEN' ? <Badge tone={PLAN_TONE[p.lab_state] || 'warn'} text={PLAN_TEXT[p.lab_state] || p.lab_state} /> : <Badge tone={STATUS_TONE[p.status]} text={p.status} />);
   const columns = [
@@ -44,9 +42,7 @@ export default function PreBatchScreen() {
     <View style={s.wrap}>
  <PageToolbar icon="flask-outline" title="Pre Sensory Process" desc="Cooking / sensory check of raw material samples. Must be approved before Batching starts"
 
-        search={search} onSearch={setSearch} placeholder="Search plan / product">
-        <FilterChips options={['OPEN', 'USED', 'CANCELLED', 'ALL'].map((v) => ({ value: v, label: v === 'ALL' ? 'All' : v.charAt(0) + v.slice(1).toLowerCase() }))} value={status} onChange={setStatus} style={{ marginTop: 12 }} />
-      </PageToolbar>
+        search={search} onSearch={setSearch} placeholder="Search plan / product" />
       {can('prebatch', 'create') && (
         <View style={s.bar}>
           <Button mode="contained" icon="plus" buttonColor={COLORS.primary} onPress={() => setNewOpen(true)}>New Pre Sensory Plan</Button>

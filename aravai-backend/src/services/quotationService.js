@@ -244,6 +244,8 @@ async function create(body, userId, ip) {
       [no, groupNo, d.indent_id, d.vendor_id, d.quotation_date, d.vendor_ref_no, d.valid_until, d.delivery_period, d.delivery_days, d.payment_terms,
         d.additional_charges, d.charges_note, d.totals.sub_total, d.totals.gst_total, d.totals.total_amount, d.remarks, userId]);
     await insertLines(conn, r.insertId, d.lines);
+        await saveExtra(conn, r.insertId, d);
+
      await insertLines(conn, r.insertId, d.lines);
 await saveExtra(conn, r.insertId, d);  // ✅ correct  
     await indents.refreshStatus(conn, d.indent_id);

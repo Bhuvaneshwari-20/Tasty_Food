@@ -88,7 +88,8 @@ async function setBundleSize(rateIdRaw, body = {}, userId, ip) {
   }
   if (body.bag_kg !== undefined) {
     changes.bag_kg = v.clean(body.bag_kg)
-      ? v.num(body.bag_kg, 'Bag in kg', { max: 1000, decimals: 3 }) : null;
+     ? v.num(body.bag_kg, 'Bag in kg', { max: 100, decimals: 3 }) : null;   // weight of the empty sack itself (a few kg), not of the packets
+
     if (changes.bag_kg !== null && changes.bag_kg <= 0) throw new AppError('Bag in kg must be more than 0');
   }
   if (body.hsn_code !== undefined) {

@@ -14,6 +14,7 @@ import ModalShell from '../../components/ModalShell';
 import FormField from '../../components/FormField';
 import ConfirmDialog from '../../components/ConfirmDialog';
 import RecipeHistoryDrawer from '../../components/RecipeHistoryDrawer';
+import RecipeLabTests, { emptyRecipeTests } from '../../components/RecipeLabTests';
 import { filterOf, roastOf, processOf, modeShort } from '../../components/RecipeTimeline';
 import PageToolbar from '../../components/PageToolbar';
 import Badge from '../../components/Badge';
@@ -101,6 +102,9 @@ export default function IngredientListScreen() {
   const [openRow, setOpenRow] = useState(null);    // material whose Processes dropdown is open
   const [errs, setErrs] = useState({});
   const [busy, setBusy] = useState(false);
+  const [labTests, setLabTests] = useState(emptyRecipeTests());   // production lab tests of this recipe
+  const [labOrig, setLabOrig] = useState(null);                    // as saved (null = new recipe)
+  const [labLoading, setLabLoading] = useState(false);
 
   const products = useOptions('/products', { active: 'true' }, (p) => ({ value: p.id, label: p.product_name }), modal);
   const matched = presetProduct ? products.find((p) => p.value === presetProduct) : products.find((p) => same(p.label, pname));
@@ -110,6 +114,7 @@ export default function IngredientListScreen() {
   const open = (p) => {
     setPresetProduct(p ? p.id : null); setPname(p ? p.product_name : '');
     setRec(null); setItems([]); setTxt(''); setErrs({}); setBusy(false); setOpenRow(null);
+    setLabTests(emptyRecipeTests()); setLabOrig(null);
     setModal(true);
   };
   const close = () => { if (!busy) setModal(false); };
@@ -131,7 +136,7 @@ export default function IngredientListScreen() {
 
   // when a product is chosen, load its existing ingredients (with their processing)
   useEffect(() => {
-    setRec(null); setItems([]); setTxt(''); setLoadingRec(false);
+    setRec(null); setItems([]); setTxt(''); setLoadingRec(false); setLabTests(emptyRecipeTests()); setLabOrig(null);
     if (!modal || !productId) return undefined;
     let live = true;
     setLoadingRec(true);
@@ -141,6 +146,13 @@ export default function IngredientListScreen() {
         if (l.length) { // newest version first
           const full = (await api.get(`/recipes/${l[0].id}`)).data.data;
           if (live) {
+            setLabLoading(true);
+            api.get(`/recipes/${full.id}/lab-tests`).then((r) => {
+              if (!live) return;
+              const t = r.data.data.tests || {};
+              const v = { ...emptyRecipeTests(), ...Object.fromEntries(Object.entries(t).map(([k, x]) => [k, !!x])) };
+              setLabTests(v); setLabOrig(v);
+            }).catch(() => {}).finally(() => { if (live) setLabLoading(false); });
             setRec(full);
             setItems(full.ingredients.map((i) => {
               const r = roastOf(i);
@@ -211,14 +223,21 @@ else if (bad) e.list = `Select at least one process for ${bad.name}`;
         quantity_kg: x.qty === '' || x.qty === undefined ? 0 : x.qty,
         roast_type: x.roast,
         needs_blending: !!x.steps.B, needs_roasting: !!x.steps.R, needs_grinding: !!x.steps.G, needs_packing: !!x.steps.P })) };
-      if (rec) await api.put(`/recipes/${rec.id}`, body);
-      else await api.post('/recipes', { product_id: pid, ...body });
-      toast(productId ? 'Ingredients saved' : 'Recipe saved');
+      let savedId = rec ? rec.id : null;
+      let ingChanged = true;
+      try {
+        const r = rec ? await api.put(`/recipes/${rec.id}`, body) : await api.post('/recipes', { product_id: pid, ...body });
+        savedId = r.data.data.id;   // a change makes a new recipe version: the lab tests are saved on that version
+      } catch (x) {
+        if (!(x.response && x.response.status === 409 && /no changes/i.test(errMsg(x)))) throw x;
+        ingChanged = false;
+      }
+      const labChanged = !labOrig || Object.keys(labTests).some((k) => !!labTests[k] !== !!labOrig[k]);
+      if (savedId && labChanged) await api.put(`/recipes/${savedId}/lab-tests`, { tests: labTests });
+      toast(!ingChanged && !labChanged ? 'No changes to save' : !ingChanged ? 'Lab tests saved (new batches use them)' : (productId ? 'Ingredients saved' : 'Recipe saved'));
       setModal(false); list.silentReload(); setRev((x) => x + 1);
     } catch (x) {
-      const m = x.response ? errMsg(x) : x.message;
-      if (x.response && x.response.status === 409 && /no changes/i.test(m)) { toast('No changes to save'); setModal(false); }
-      else setErrs({ top: m });
+      setErrs({ top: x.response ? errMsg(x) : x.message });
     }
     setBusy(false);
   };
@@ -422,6 +441,7 @@ const none = !st.F && !st.R && !st.G && !st.B && !st.P;
                     </View>
                   )}
                   {!!errs.list && <Text style={s.error}>{errs.list}</Text>}
+                  <RecipeLabTests value={labTests} onChange={setLabTests} loading={labLoading} disabled={!(rec ? canEdit : canCreate)} />
 
                   <View style={s.addBox}>
                     <Text style={s.label}>{`SELECT FROM MATERIALS (${total})`}</Text>

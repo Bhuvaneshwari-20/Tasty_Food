@@ -21,7 +21,7 @@ const POINTS = [
 
 // Desktop: split screen (brand story on the spice photo | sign-in panel). Phone: photo header + sign-in sheet.
 export default function LoginScreen() {
-  const { login } = useAuth();
+  const { login, sessionMsg } = useAuth();
   const { width, height } = useWindowDimensions();
   const wide = width >= 960;
   const [username, setUsername] = useState('');
@@ -63,6 +63,12 @@ export default function LoginScreen() {
         right={<TextInput.Icon icon={show ? 'eye-off-outline' : 'eye-outline'} color={COLORS.grey} onPress={() => setShow(!show)} />}
         {...FIELD} style={s.input} onSubmitEditing={submit} />
 
+      {!error && !!sessionMsg && (
+        <View style={s.error}>
+          <MCI name="information-outline" size={17} color={COLORS.danger} />
+          <Text style={s.errorText}>{sessionMsg}</Text>
+        </View>
+      )}
       {!!error && (
         <View style={s.error}>
           <MCI name="alert-circle-outline" size={17} color={COLORS.danger} />

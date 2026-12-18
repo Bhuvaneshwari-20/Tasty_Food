@@ -64,6 +64,25 @@ async function onStockMove(conn, t) {
   } catch (e) { if (!missing(e)) throw e; }
 }
 
+// A manual receipt was edited by `delta` (stock unit). Its own lot (MAN-<txnId>) follows the change first;
+// only what that lot no longer has (already used) comes out of the other lots, oldest first.
+async function adjustReceiptLot(conn, materialId, txnId, delta) {
+  try {
+    const d = r3(delta);
+    if (Math.abs(d) <= EPS) return;
+    if (d > 0) { await addManualLot(conn, materialId, d, txnId); return; }
+    const [[own]] = await conn.query('SELECT id, initial_qty, remaining_qty FROM stock_lots WHERE lot_no = ? AND material_id = ? FOR UPDATE', [`MAN-${txnId}`, materialId]);
+    let left = -d;
+    if (own) {
+      const t = Math.min(left, Number(own.remaining_qty));
+      await conn.query('UPDATE stock_lots SET initial_qty = GREATEST(initial_qty - ?, 0) WHERE id = ?', [left, own.id]);
+      await setRemaining(conn, own.id, r3(Number(own.remaining_qty) - t));
+      left = r3(left - t);
+    }
+    if (left > EPS) await reduceFifo(conn, materialId, left);
+  } catch (e) { if (!missing(e)) throw e; }
+}
+
 // lots may drift when stock is changed outside postTxn: make the lots add up to materials.current_stock again
 async function reconcile(conn, materialId) {
   const [[m]] = await conn.query('SELECT current_stock FROM materials WHERE id = ? FOR UPDATE', [materialId]);
@@ -137,4 +156,4 @@ async function consumeSample(conn, lotId, qty) {
   await setRemaining(conn, l.id, r3(Number(l.remaining_qty) - qty));
 }
 
-module.exports = { EPS, r3, onStockMove, createGrnLot, lotOfGrnLine, reconcile, validTests, pickValid, consume, restoreForBatch, addToOpening, consumeSample };
+module.exports = { EPS, r3, onStockMove, adjustReceiptLot, createGrnLot, lotOfGrnLine, reconcile, validTests, pickValid, consume, restoreForBatch, addToOpening, consumeSample };

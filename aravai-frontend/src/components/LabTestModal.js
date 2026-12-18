@@ -19,6 +19,7 @@ import TimeField from './TimeField';
 import { ErrorBox, ModalFooter } from './FormBits';
 import { COLORS, fmt } from '../theme';
 import PurchaseTests from './lab/PurchaseTests';
+import SegTabs from './ui/SegTabs';
 
 export const RESULT_TONE = { PENDING: 'warn', PASS: 'ok', FAIL: 'danger', HOLD: 'warn', RETEST_REQUIRED: 'warn' };
 export const RESULT_OPTS = ['PENDING', 'PASS', 'FAIL', 'HOLD', 'RETEST_REQUIRED'].map((v) => ({ value: v, label: v.replace(/_/g, ' ') }));
@@ -38,7 +39,7 @@ const endOf = (start) => {
 };
 
 export const qcLabel = (t) => {
-  if (t.stage === 'PRE_BATCH') return t.approved_at ? (Number(t.qc_approved_qty) > 0 ? 'Lab approved' : 'Lab rejected / invalidated') : t.result === 'PASS' ? 'Waiting for lab approval' : '';
+  if (t.stage === 'PRE_BATCH') return t.approved_at ? (Number(t.qc_approved_qty) > 0 ? 'Lab approved' : 'Lab rejected') : t.result === 'PASS' ? 'Waiting for lab approval' : '';
   if (t.stage !== 'FINISHED_PRODUCT') return '';
   return t.approved_at ? (Number(t.qc_approved_qty) > 0 ? `QC approved ${fmt(t.qc_approved_qty)} kg` : 'QC rejected') : t.result === 'PASS' ? 'Waiting for QC' : '';
 };
@@ -99,6 +100,7 @@ export default function LabTestModal({ id, onDismiss, onChanged }) {
   const [qcQty, setQcQty] = useState('');
   const [qcNote, setQcNote] = useState('');
   const [special, setSpecial] = useState({});
+  const [tab, setTab] = useState('cook');   // Pre Sensory: 'cook' | 'moist' (done at the same time, saved together)
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const sampleRef = useRef(null);
@@ -106,7 +108,7 @@ export default function LabTestModal({ id, onDismiss, onChanged }) {
 
   const fill = (x) => {
     setT(x);
-    setF({ sample_weight_g: x.sample_weight_g == null ? '' : String(x.sample_weight_g), tare_weight_g: x.tare_weight_g == null ? '' : String(x.tare_weight_g), final_weight_g: x.final_weight_g == null ? '' : String(x.final_weight_g), temperature_c: x.temperature_c == null ? '' : String(x.temperature_c),
+    setF({ sample_weight_g: x.sample_weight_g == null ? '' : String(x.sample_weight_g), tare_weight_g: x.tare_weight_g == null ? '' : String(x.tare_weight_g), final_weight_g: x.final_weight_g == null ? '' : String(x.final_weight_g), total_weight_g: x.total_weight_g == null ? '' : String(x.total_weight_g), temperature_c: x.temperature_c == null ? '' : String(x.temperature_c),
       started_at: x.started_at ? x.started_at.slice(0, 16) : nowStr(),
       ended_at: x.ended_at ? x.ended_at.slice(0, 16) : (AUTO_END.includes(x.stage) ? endOf(x.started_at ? x.started_at.slice(0, 16) : nowStr()) : ''),
       observations: x.observations || '', result: x.result });
@@ -118,7 +120,7 @@ export default function LabTestModal({ id, onDismiss, onChanged }) {
   const load = useCallback(async () => {
     try { fill((await api.get(`/lab-tests/${id}`)).data.data); setErr(''); } catch (e) { setErr(errMsg(e)); }
   }, [id]);
-  useEffect(() => { if (id) { setT(null); setErr(''); load(); } }, [id, load]);
+  useEffect(() => { if (id) { setT(null); setErr(''); setTab('cook'); load(); } }, [id, load]);
   if (!id) return null;
 
   const set = (k) => (v) => setF((p) => ({ ...p, [k]: v }));
@@ -136,7 +138,7 @@ const autoResult = (p) => p;
   const closeIf = (ok) => { if (ok && onDismiss) onDismiss(); };   // saved / decided -> close the popup
   const save = () => run(async () => {
     const body = { ...f, ...(Object.keys(special).length ? { special } : {}), results: t.results.map((r) => ({ id: r.id, actual_value: actual[r.id] === '' ? null : actual[r.id] })) };
-    ['sample_weight_g', 'tare_weight_g', 'final_weight_g', 'temperature_c', 'ended_at'].forEach((k) => { if (body[k] === '') body[k] = null; });
+    ['sample_weight_g', 'tare_weight_g', 'total_weight_g', 'final_weight_g', 'temperature_c', 'ended_at'].forEach((k) => { if (body[k] === '') body[k] = null; });
     fill((await api.put(`/lab-tests/${id}/results`, body)).data.data);
     return true;
   }, 'Lab result saved').then(closeIf);
@@ -158,12 +160,17 @@ const autoResult = (p) => p;
   // pre-batch moisture check: total = tare (empty dish) + sample, filled in as soon as both are typed
   const tareN = parseFloat(f.tare_weight_g);
   const sampleN = parseFloat(f.sample_weight_g);
-  const totalG = Number.isFinite(tareN) && Number.isFinite(sampleN) ? Math.round((tareN + sampleN) * 1000) / 1000 : null;
+  // Pre Sensory: the sample is the big cooking sample, so dish + moisture sample is weighed and typed separately
+  const isPreTest = !!t && t.stage === 'PRE_BATCH';
+  const typedTotal = parseFloat(f.total_weight_g);
+  const totalG = isPreTest ? (Number.isFinite(typedTotal) ? typedTotal : null)
+    : (Number.isFinite(tareN) && Number.isFinite(sampleN) ? Math.round((tareN + sampleN) * 1000) / 1000 : null);
+  const moistureSampleN = isPreTest ? (totalG != null && Number.isFinite(tareN) ? totalG - tareN : NaN) : sampleN;
   // after the oven: moisture % = (total - final) / sample x 100
   const finalN = parseFloat(f.final_weight_g);
   const finalTooBig = totalG != null && Number.isFinite(finalN) && finalN > totalG;
   const finalTooSmall = Number.isFinite(tareN) && Number.isFinite(finalN) && finalN < tareN;
-  const moistureP = totalG != null && Number.isFinite(finalN) && !finalTooBig && !finalTooSmall && sampleN > 0 ? Math.round(((totalG - finalN) / sampleN) * 10000) / 100 : null;
+  const moistureP = totalG != null && Number.isFinite(finalN) && !finalTooBig && !finalTooSmall && moistureSampleN > 0 ? Math.round(((totalG - finalN) / moistureSampleN) * 10000) / 100 : null;
   const isMoistureRow = (r) => isPre && /moisture/i.test(r.name);
 
   const waitingQc = t && ['FINISHED_PRODUCT', 'PRE_BATCH'].includes(t.stage) && t.is_current && t.result === 'PASS' && !t.approved_at;
@@ -189,7 +196,11 @@ const autoResult = (p) => p;
             {!selectMode && (<>
           {isPre ? (
   <>
-    <Text style={s.stepH}>1 · Cooking / sensory check</Text>
+    <SegTabs value={tab} onChange={setTab} tabs={[
+      { key: 'cook', label: 'Cooking process', icon: 'pot-steam-outline', dot: (f.observations || '').trim() ? 'ok' : 'grey' },
+      { key: 'moist', label: 'Moisture check', icon: 'water-percent', dot: (moistureP != null || t.moisture_pct != null) ? 'ok' : 'grey' },
+    ]} />
+    {tab === 'cook' ? (
     <View style={s.sheet}>
       <CalcRow
         label="Sample taken from the lot"
@@ -197,7 +208,18 @@ const autoResult = (p) => p;
         last
       />
     </View>
-    <Text style={s.stepH}>2 · Observations and result</Text>
+    ) : (
+    <>
+    <View style={s.sheet}>
+      <WeighRow label="Empty dish" value={f.tare_weight_g} onChange={set('tare_weight_g')} editable={!!editable} />
+      <WeighRow label="Dish + sample" hint="Before oven" value={f.total_weight_g} onChange={set('total_weight_g')} editable={!!editable} />
+      <WeighRow label="Dish + sample" hint="After oven" value={f.final_weight_g} onChange={set('final_weight_g')} editable={!!editable} />
+      <CalcRow label="Moisture" value={moistureP != null ? `${moistureP} %` : (t.moisture_pct != null ? `${t.moisture_pct} %` : '-')} last />
+    </View>
+    {finalTooBig && <Text style={s.warnT}>After-oven weight is more than before oven</Text>}
+    {finalTooSmall && <Text style={s.warnT}>After-oven weight is less than the empty dish</Text>}
+    </>
+    )}
   </>
 ) : (
               <>
@@ -240,7 +262,9 @@ const autoResult = (p) => p;
 
             {t.stage === 'RAW_MATERIAL' && <SpecialTests types={specialTypes(t.material_name)} value={special} onChange={setSpecial} editable={!!editable} />}
 
-            <FormField label={isPre ? 'Cooking / sensory observations' : 'Observations'} multiline value={f.observations} onChangeText={set('observations')} maxLength={500} editable={!!editable} />
+            {(!isPre || tab === 'cook') && <FormField label={isPre ? 'Cooking / sensory observations' : 'Observations'} multiline value={f.observations} onChangeText={set('observations')} maxLength={500} editable={!!editable} />}
+            {isPre && <Text style={s.stepH}>Result</Text>}
+            {isPre && editable && <Text style={s.sub}>PASS needs the sample taken and the moisture weights entered. After PASS the lab approver approves it.</Text>}
           {editable && isPre ? (
   <View style={s.chips}>
     {PRE_RESULTS.map((r) => {
@@ -331,5 +355,10 @@ const s = StyleSheet.create({
   chips: { flexDirection: 'row', flexWrap: 'wrap', marginBottom: 8 },
   chip: { paddingHorizontal: 16, paddingVertical: 9, borderRadius: 20, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#fff', marginRight: 8, marginBottom: 6 },
   chipT: { fontSize: 13, fontWeight: '800', color: COLORS.grey },
+  tabs: { flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: COLORS.border, marginBottom: 10 },
+  tab: { flex: 1, alignItems: 'center', paddingVertical: 11, borderBottomWidth: 3, borderBottomColor: 'transparent' },
+  tabOn: { borderBottomColor: COLORS.primary },
+  tabT: { fontSize: 14, fontWeight: '800', color: COLORS.grey },
+  warnT: { fontSize: 12.5, fontWeight: '700', color: COLORS.danger, marginBottom: 8 },
   pName: { fontSize: 14, fontWeight: '700', color: COLORS.text },
 });

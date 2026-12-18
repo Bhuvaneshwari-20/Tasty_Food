@@ -219,6 +219,7 @@ async function saveNewVersion(conn, base, ingredients, userId, ip, extraRemark) 
      VALUES (?,?,?,?,?,1,?,?)`, [recipeNo, productId, versionNo, base.base_quantity_kg || 0, base.default_filter_stages || 0, remarks, userId]);
   await conn.query('INSERT INTO recipe_details (recipe_id, material_id, quantity_kg, percentage, needs_filtering, process_type, roast_type, needs_blending, needs_roasting, needs_grinding, needs_packing) VALUES ?',
     [ingredients.map((i) => { const p = procFrom(i); const fl = flowOf(i); return [r.insertId, i.material_id, i.quantity_kg || 0, i.percentage || 0, p !== 'ROAST_ONLY' ? 1 : 0, p, i.roast_type || null, blendFlag(i) ? 1 : 0, fl.R ? 1 : 0, fl.G ? 1 : 0, fl.P ? 1 : 0]; })]);
+  await require('./recipeLabService').copy(conn, base.id, r.insertId, userId);   // the new version keeps the lab tests of the old one
   const created = await getById(r.insertId, conn);
   await audit({ userId, action: 'CREATE', table: 'recipe_master', recordId: r.insertId, oldValues: base, newValues: { ...created, changes: d }, ip }, conn);
   return created;
@@ -275,6 +276,9 @@ async function create(body, userId, ip) {
        VALUES (?,?,1,0,0,?,?)`, [no, productId, remarks, userId]);
     await conn.query('INSERT INTO recipe_details (recipe_id, material_id, quantity_kg, percentage, needs_filtering, process_type, roast_type, needs_blending, needs_roasting, needs_grinding, needs_packing) VALUES ?',
       [ids.map((id) => { const it = itemOf.get(id); return [r.insertId, id, 0, 0, it.process_type !== 'ROAST_ONLY' ? 1 : 0, it.process_type, it.roast_type || null, it.needs_blending, it.flow.R ? 1 : 0, it.flow.G ? 1 : 0, it.flow.P ? 1 : 0]; })]);
+    // first version: every production lab test starts OFF (choose them in Recipe Management > Lab tests); rows are written so the
+    // start-up seed (old settings) never touches a recipe made after the change
+    await require('./recipeLabService').copy(conn, -1, r.insertId, userId);
     const created = await getById(r.insertId, conn);
     await audit({ userId, action: 'CREATE', table: 'recipe_master', recordId: r.insertId, newValues: created, ip }, conn);
     return created;

@@ -147,6 +147,13 @@ function SheetRow({ item, row, errors, wide, onChange, onLine, onAddLine, onRemo
 }
 
 const t = StyleSheet.create({
+    psBox: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 10, paddingHorizontal: 12, marginTop: 8, backgroundColor: '#fff' },
+  psRow: { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: COLORS.line },
+  factWrap: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 6, marginHorizontal: -3 },
+  fact: { flexGrow: 1, flexBasis: 150, flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surface2, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 6, margin: 3 },
+  factL: { fontSize: 11.5, fontWeight: '700', color: COLORS.grey, marginLeft: 5, marginRight: 6 },
+  factV: { flex: 1, fontSize: 12.5, fontWeight: '800', color: COLORS.text },
+
   head: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.greyBg, borderRadius: 8, paddingVertical: 8, paddingHorizontal: 10, marginBottom: 4 },
   th: { fontSize: 11.5, fontWeight: '900', letterSpacing: 0.6, color: COLORS.grey },
   row: { borderBottomWidth: 1, borderBottomColor: COLORS.border, paddingVertical: 12, paddingHorizontal: 6 },
@@ -175,6 +182,47 @@ const t = StyleSheet.create({
   removed: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', marginTop: 8 },
   undo: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.greyBg, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 4, marginRight: 6, marginTop: 4 },
 });
+
+// what the pre sensory check of the selected plan found, shown while batching: sample grams, moisture %, observations, approver
+function Fact({ icon, label, value, tone }) {
+  return (
+    <View style={t.fact}>
+      <MCI name={icon} size={14} color={tone || COLORS.grey} />
+      <Text style={t.factL}>{label}</Text>
+      <Text style={[t.factV, tone && { color: tone }]} numberOfLines={2}>{value}</Text>
+    </View>
+  );
+}
+function PreSensoryResult({ plan }) {
+  if (!plan) return null;
+  return (
+    <View style={t.psBox}>
+      {plan.items.map((i) => (
+        <View key={i.id} style={t.psRow}>
+          <Text style={t.name}>{i.material_name}</Text>
+          {i.allocations.map((a) => {
+            const l = a.lab;
+            const smp = (plan.samples || []).find((x) => x.lab_test_id === l.test_id);
+            const ok = l.approved_at && !l.rejected;
+            return (
+              <View key={a.id} style={t.factWrap}>
+                <Fact icon="package-variant" label="Lot" value={a.lot_no} />
+                <Fact icon="scale-balance" label="Sample" value={smp ? `${fmt(smp.sample_qty)} ${smp.sample_unit === 'GRAM' ? 'g' : 'kg'}` : 'Not taken'} />
+                <Fact icon="water-percent" label="Moisture" value={l.moisture_pct != null ? `${l.moisture_pct} %` : 'Not checked'} />
+                <Fact icon="pot-steam-outline" label="Cooking" value={l.observations || 'Not recorded'} />
+                <Fact icon={ok ? 'check-decagram' : l.rejected ? 'close-octagon-outline' : 'clock-outline'} label="Approval"
+                  value={l.approved_at ? `${l.rejected ? 'Rejected' : 'Approved'} by ${l.approved_by || '-'}` : `${String(l.result || 'PENDING').replace(/_/g, ' ')} · not approved`}
+                  tone={ok ? COLORS.ok : l.rejected ? COLORS.danger : COLORS.warn} />
+              </View>
+            );
+          })}
+        </View>
+      ))}
+    </View>
+  );
+}
+
+
 
 // latest active recipe version of a product (null when there is none)
 const fetchRecipe = async (productId) => {
@@ -239,6 +287,7 @@ setRemoved({}); setPairs([]);
     (async () => {
       setLoadingRecipe(true); setErr('');
       try {
+        
         const r = await fetchRecipe(productId);
         if (!r) { if (live) setErr('This product has no active recipe. Create the recipe first.'); }
         else if (live) {
@@ -264,8 +313,9 @@ setRemoved({}); setPairs([]);
     let live = true;
     (async () => {
       try {
-        const r = (await api.get('/prebatch', { params: { status: 'OPEN', limit: 50 } })).data.data.items;
-        if (live) setPlans(r.filter((p) => p.product_id === productId));
+         const r = (await api.get('/prebatch', { params: { status: 'OPEN', product_id: productId, limit: 50 } })).data.data.items;
+        if (live) setPlans(r);
+
       } catch (e) { if (live) setErr(errMsg(e)); }
     })();
     return () => { live = false; };
@@ -439,15 +489,18 @@ setRemoved({}); setPairs([]);
           <SelectField label="Product *" value={productId} options={products} onChange={setProductId} error={errors.product} disabled={!!preset} />
           <SelectField label="Weighing machine *" value={machineId} options={machines} onChange={setMachineId} error={errors.machine} />
         </FormRow>
-                {!!productId && needsPlan && (
+      {!!productId && !!recipe && (needsPlan || plans.some((p) => p.recipe_id === recipe.id)) && (
           <View style={{ marginBottom: 6 }}>
-            <SelectField label="Pre Sensory plan (approved Pre Sensory Process) *" value={planId} error={errors.plan}
-              options={plans.filter((p) => !recipe || p.recipe_id === recipe.id).map((p) => ({ value: p.id, label: `${p.plan_no} · ${PLAN_TEXT[p.lab_state] || p.lab_state}` }))}
+            <SelectField label={needsPlan ? 'Pre Sensory plan (approved) *' : 'Pre Sensory plan (optional)'} value={planId} error={errors.plan}
+              options={[...(needsPlan ? [] : [{ value: null, label: 'No plan (direct batch)' }]),
+                ...plans.filter((p) => p.recipe_id === recipe.id).map((p) => ({ value: p.id, label: `${p.plan_no} · ${PLAN_TEXT[p.lab_state] || p.lab_state}` }))]}
               onChange={setPlanId} />
-            {!plans.length && <InfoBox text="No approved Pre Sensory Process for this product yet." />}
+            {needsPlan && !plans.some((p) => p.recipe_id === recipe.id) && <InfoBox text="This recipe needs the Pre-Sensory Test. Create a Pre Sensory plan for its current version first (Production > Pre Sensory Process)." />}
             <PlanStatusBox plan={plan} />
+            <PreSensoryResult plan={plan} />
           </View>
         )}
+
         {!!preset && !!recipe && (
           <InfoBox tone="ok" text={`For production request ${preset.requestNo}: ${fmt(preset.plannedKg)} kg still to make (this batch may be smaller; make the rest in another batch). For ${fmt(preset.plannedKg)} kg the recipe needs: ${active
             .map((i) => `${i.material_name} ${preset.required && preset.required[i.material_id] != null ? fmt(preset.required[i.material_id]) : '-'} kg`).join(', ')}. Weigh and enter the actual quantities below.`} />
