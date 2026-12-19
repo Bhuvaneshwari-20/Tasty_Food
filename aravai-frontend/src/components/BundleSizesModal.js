@@ -13,11 +13,11 @@ const asText = (v) => (v == null ? '' : String(v));
 export default function BundleSizesModal({ visible, onDismiss, canEdit }) {
   const [items, setItems] = useState([]);
   const [draft, setDraft] = useState({});     // "rateId:field" -> text being typed
-  const [busy, setBusy] = useState({});       // "rateId:field" -> saving
   const [rowErr, setRowErr] = useState({});   // "rateId:field" -> error
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
   const [q, setQ] = useState('');
+  const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true); setErr('');
@@ -32,22 +32,45 @@ export default function BundleSizesModal({ visible, onDismiss, canEdit }) {
 
   useEffect(() => { if (visible) { setQ(''); setRowErr({}); load(); } }, [visible, load]);
 
-  const save = async (it, field) => {
-    const k = `${it.id}:${field}`;
-    const text = String(draft[k] || '').trim();
-    if (text === asText(it[field])) return;   // unchanged
-    setBusy((p) => ({ ...p, [k]: true })); setRowErr((p) => ({ ...p, [k]: '' }));
-    try {
-      const r = await api.put(`/bundling/bundle-sizes/${it.id}`, { [field]: text });
-      const val = r.data.data[field];
-      setItems((p) => p.map((x) => {
-        if (x.id !== it.id) return x;
-        const n = { ...x, [field]: val };
-        n.bundle_kg = n.pcs_per_bundle ? Math.round(n.pcs_per_bundle * n.weight_grams) / 1000 : null;
-        return n;
-      }));
-    } catch (e) { setRowErr((p) => ({ ...p, [k]: errMsg(e) })); }
-    setBusy((p) => ({ ...p, [k]: false }));
+  const changedFields = (it) => FIELDS.map(([f]) => f).filter((f) => String(draft[`${it.id}:${f}`] ?? '').trim() !== asText(it[f]));
+
+  const saveAll = async () => {
+    // 1) check only the boxes you changed
+    const errs = {};
+    items.forEach((it) => {
+      changedFields(it).forEach((f) => {
+        const k = `${it.id}:${f}`;
+        const t = String(draft[k] ?? '').trim();
+        if (!t) return;   // blank = clear the value
+        if (f === 'hsn_code') {
+          if (!/^\d{7}$/.test(t)) errs[k] = 'HNS code must be exactly 7 digits';
+          else {
+            const other = items.find((x) => x.id !== it.id && String(draft[`${x.id}:hsn_code`] ?? '').trim() === t);
+            if (other) errs[k] = `HNS code ${t} is already used by ${other.sku_code}`;
+          }
+        }
+        if (f === 'pcs_per_bundle' && !(Number(t) >= 1)) errs[k] = 'Pcs must be 1 or more';
+        if (f === 'bag_kg' && !(Number(t) > 0 && Number(t) <= 100)) errs[k] = 'Bag kg must be more than 0 and up to 100';
+      });
+    });
+    setRowErr(errs);
+    if (Object.keys(errs).length) return;   // stay open, nothing saved
+
+    // 2) save row by row
+    setSaving(true);
+    const serverErrs = {};
+    for (const it of items) {
+      const fs = changedFields(it);
+      if (!fs.length) continue;
+      const body = {};
+      fs.forEach((f) => { body[f] = String(draft[`${it.id}:${f}`] ?? '').trim(); });
+      try { await api.put(`/bundling/bundle-sizes/${it.id}`, body); }
+      catch (e) { serverErrs[`${it.id}:${fs[0]}`] = errMsg(e); }
+    }
+    setSaving(false);
+    if (Object.keys(serverErrs).length) { setRowErr(serverErrs); return; }
+       // stay open, show the errors
+    onDismiss();
   };
 
   const shown = items.filter((x) => !q.trim()
@@ -56,8 +79,15 @@ export default function BundleSizesModal({ visible, onDismiss, canEdit }) {
   return (
     <ModalShell visible={visible} onDismiss={onDismiss} icon="format-list-numbered" maxWidth={680}
       title="Bundle Sizes" subtitle="Packets and kg per bag for each pack size"
-      footer={<Button mode="contained" onPress={onDismiss} buttonColor={COLORS.primary} style={{ borderRadius: 10 }}>Done</Button>}>
-      <TextInput value={q} onChangeText={setQ} placeholder="Search product or pack size" placeholderTextColor={COLORS.grey}
+      footer={(
+        <View style={{ flexDirection: 'row' }}>
+          <Button mode="outlined" onPress={onDismiss} disabled={saving} textColor={COLORS.textSoft} style={{ borderRadius: 10, borderColor: COLORS.border, marginRight: 8 }}>
+            {canEdit ? 'Cancel' : 'Close'}
+          </Button>
+          {!!canEdit && <Button mode="contained" onPress={saveAll} loading={saving} disabled={saving} buttonColor={COLORS.primary} style={{ borderRadius: 10 }}>Save</Button>}
+        </View>
+      )}>
+              <TextInput value={q} onChangeText={setQ} placeholder="Search product or pack size" placeholderTextColor={COLORS.grey}
         style={{ height: 44, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.surface, paddingHorizontal: 12, fontSize: 15, color: COLORS.text, marginBottom: 10 }} />
       {!!err && <Text style={{ color: COLORS.danger, fontWeight: '600', marginBottom: 8 }}>{err}</Text>}
        <View style={{ flexDirection: 'row' }}>
@@ -82,9 +112,8 @@ export default function BundleSizesModal({ visible, onDismiss, canEdit }) {
                   const k = `${it.id}:${field}`;
 const isKg = field === 'bag_kg';
                   return (
-                    <TextInput key={field} value={draft[k] ?? ''} editable={!!canEdit && !busy[k]}
+                    <TextInput key={field} value={draft[k] ?? ''} editable={!!canEdit && !saving}
 keyboardType={isKg ? 'decimal-pad' : 'number-pad'} maxLength={isKg ? 8 : 7}                      onChangeText={(t) => setDraft((p) => ({ ...p, [k]: t.replace(isKg ? /[^0-9.]/g : /[^0-9]/g, '') }))}
-                      onBlur={() => save(it, field)} onSubmitEditing={() => save(it, field)}
                       placeholder={hint} placeholderTextColor={COLORS.grey}
                       style={{ width: field === 'hsn_code' ? 104 : 82, height: 42, marginLeft: 8,
                          borderRadius: 10, borderWidth: 1, borderColor: rowErr[k] ? COLORS.danger : COLORS.border, backgroundColor: COLORS.surface, textAlign: 'center', fontSize: 15, fontWeight: '700', color: COLORS.text }} />

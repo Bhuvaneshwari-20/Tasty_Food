@@ -104,9 +104,18 @@ async function setBundleSize(rateIdRaw, body = {}, userId, ip) {
       'SELECT id, sku_code, pcs_per_bundle, bag_kg, hsn_code FROM product_packing_rates WHERE id = ? FOR UPDATE', [rateId]);
     if (!rows.length) throw new AppError('Pack size not found', 404);
     const old = rows[0];
-
-    await conn.query('UPDATE product_packing_rates SET ? WHERE id = ?', [changes, rateId]);
-    await audit({
+    if (changes.hsn_code) {
+      const [dup] = await conn.query(
+        'SELECT sku_code FROM product_packing_rates WHERE hsn_code = ? AND id <> ? LIMIT 1', [changes.hsn_code, rateId]);
+      if (dup.length) throw new AppError(`HNS code ${changes.hsn_code} is already used by ${dup[0].sku_code}. Each pack size needs its own HNS code`, 409);
+    }
+    try {
+      await conn.query('UPDATE product_packing_rates SET ? WHERE id = ?', [changes, rateId]);
+    } catch (e) {
+      if (e.code === 'ER_DUP_ENTRY') throw new AppError('This HNS code is already used by another pack size', 409);
+      throw e;
+    }
+        await audit({
       userId, action: 'UPDATE', table: 'product_packing_rates', recordId: rateId,
       oldValues: { pcs_per_bundle: old.pcs_per_bundle, bag_kg: old.bag_kg, hsn_code: old.hsn_code },
       newValues: changes, ip
