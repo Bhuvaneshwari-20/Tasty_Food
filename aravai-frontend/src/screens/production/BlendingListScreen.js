@@ -76,6 +76,37 @@ const Stat = ({ label, value, strong, color, wide }) => (
 );
 const StatGrid = ({ children }) => <View style={s.statGrid}>{children}</View>;
 const SectionLabel = ({ children }) => <Text style={s.secLabel}>{children}</Text>;
+const LOSS_ALERT_PCT = 12;
+const lossOf = (ip, op) => {
+  if (ip === null || ip === undefined || ip === '' || op === null || op === undefined || op === '') return null;
+  const a = Number(ip); const b = Number(op);
+  if (!(a > 0) || !(b >= 0) || b > a) return null;
+  return { kg: Math.round((a - b) * 1000) / 1000, pct: Math.round(((a - b) / a) * 10000) / 100 };
+};
+const Result = ({ name, ip, op }) => {
+  const l = lossOf(ip, op);
+  const color = l && l.pct > LOSS_ALERT_PCT ? COLORS.danger : COLORS.ok;
+  return (
+    <View style={s.result}>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={s.statLabel} numberOfLines={1}>{name || 'INPUT → OUTPUT'}</Text>
+        <Text style={s.resultValue} numberOfLines={1}>{fmt(ip)} → {fmt(op)} kg</Text>
+      </View>
+      {!!l && (
+        <View style={[s.lossPill, { backgroundColor: l.pct > LOSS_ALERT_PCT ? COLORS.dangerBg : COLORS.okBg }]}>
+          <Text style={[s.lossText, { color }]}>{l.kg > 0 ? `Loss ${fmt(l.kg)} kg · ${l.pct}%` : 'No loss'}</Text>
+        </View>
+      )}
+    </View>
+  );
+};
+const TimeLine = ({ start, end, took, manual, date }) => (
+  <View style={s.timeLine}>
+    <MCI name="clock-outline" size={15} color={COLORS.grey} />
+    <Text style={s.timeText}>{date ? `${date}  ·  ` : ''}{t12(start)} → {t12(end)}  ·  {durText(took)}</Text>
+    {!!manual && <View style={s.manualTag}><Text style={s.manualText}>Manual {durText(manual)}</Text></View>}
+  </View>
+);
 const ProgressBar = ({ pct, color }) => <View style={s.pbTrack}><View style={[s.pbFill, { width: `${Math.max(Math.min(pct, 100), 0)}%`, backgroundColor: color }]} /></View>;
 
 // the status a card shows right now (RUNNING turns DELAYED once the expected time has passed)
@@ -312,42 +343,41 @@ function StopModal({ g, onDismiss, onDone }) {
   );
 }
 /* ------------------------------ history tab ------------------------------ */
-function HistoryList({ search }) {
+function HistoryList({ search, onOpen }) {
+  const grid = useCardCols({ min: 300, phoneMin: 280 });
   const list = usePagedList('/blending', { search: search || undefined });
-  const [detailId, setDetailId] = useState(null);
-  const columns = [
-    { key: 'batch_no', title: 'Batch', flex: 1.5, render: (i) => <CellMain title={i.batch_no} sub={i.product_name} icon="check-circle-outline" color={COLORS.ok} /> },
-    { key: 'machine_name', title: 'Machine', flex: 1.3 },
-    { key: 'start_time', title: 'Started', flex: 1.1, render: (i) => <CellSub text={t12(i.start_time)} sub={dmy(i.start_time)} /> },
-    { key: 'effective_seconds', title: 'Planned', flex: 0.9, align: 'right', mono: true, sort: (i) => Number(i.effective_seconds) || 0,
-      render: (i) => <CellSub text={durText(i.effective_seconds)} sub={i.manual_seconds ? 'Manual' : (i.effective_seconds ? 'Configured' : '')} /> },
-    { key: 'actual_seconds', title: 'Actual', flex: 0.8, align: 'right', mono: true, sort: (i) => Number(i.actual_seconds) || Number(i.mixing_duration_min) * 60 || 0,
-      render: (i) => (i.actual_seconds != null ? durText(i.actual_seconds) : (i.mixing_duration_min ? `${i.mixing_duration_min} min` : null)) },
-    { key: 'io', title: 'I/P → O/P', flex: 1.3, align: 'right', mono: true, sort: (i) => Number(i.output_weight) || 0, render: (i) => `${fmt(i.total_input_weight)} → ${fmt(i.output_weight)} kg` },
-    { key: 'wastage_weight', title: 'Wastage', flex: 0.9, align: 'right', mono: true, sort: (i) => Number(i.wastage_weight) || 0, render: (i) => `${fmt(i.wastage_weight)} kg` },
-  ];
+  if (list.loading) return <LoadingView />;
+  if (list.error && !list.items.length) return <EmptyView error={list.error} onRetry={list.reload} />;
   return (
-    <>
-      <DataTable columns={columns} data={list.items} noun="blending record" total={list.total}
-        loading={list.loading} error={list.error} onRetry={list.reload}
-        refreshing={list.refreshing} onRefresh={list.refresh} onEndReached={list.loadMore} loadingMore={list.loadingMore} hasMore={list.hasMore}
-        onRowPress={(i) => setDetailId(i.id)}
-        emptyIcon="history" emptyTitle="No history yet" emptyMessage="No completed blending records yet"
-        card={(i) => ({
-          icon: 'check-circle-outline', color: COLORS.ok, title: i.product_name, subtitle: i.batch_no,
-          right: `${fmt(i.output_weight)} kg`, rightSub: `from ${fmt(i.total_input_weight)} kg`,
-          meta: [
-            { icon: 'cog-outline', text: i.machine_name || '–' },
-            { icon: 'clock-outline', text: `${t12(i.start_time)}  ${dmy(i.start_time)}${i.actual_seconds != null ? `  ·  ${durText(i.actual_seconds)}` : (i.mixing_duration_min ? `  ·  ${i.mixing_duration_min} min` : '')}` },
-            ...(i.effective_seconds ? [{ icon: 'timer-outline', text: `${i.manual_seconds ? 'Manual' : 'Configured'} ${durText(i.effective_seconds)}${i.duration_change_reason ? ` · ${i.duration_change_reason}` : ''}` }] : []),
-            { icon: 'delete-variant', text: `Wastage ${fmt(i.wastage_weight)} kg` },
-          ],
-        })} />
-      <BlendingDetailModal visible={detailId !== null} id={detailId} onDismiss={() => setDetailId(null)} />
-    </>
+    <CardList {...grid} data={list.items} keyExtractor={(i) => String(i.id)}
+      refreshControl={<RefreshControl refreshing={list.refreshing} onRefresh={list.refresh} colors={[COLORS.primary]} />}
+      onEndReached={list.loadMore} onEndReachedThreshold={0.4}
+      ListEmptyComponent={<EmptyView icon="history" message="No completed blending records yet" />}
+      ListFooterComponent={list.loadingMore ? <ActivityIndicator style={{ margin: 16 }} color={COLORS.primary} /> : null}
+      renderItem={(i) => (
+        <Pressable onPress={() => onOpen(i.id)} accessibilityRole="button" accessibilityLabel={`View details of ${i.batch_no}`}
+          style={({ hovered }) => [s.card, { borderLeftWidth: 5, borderLeftColor: COLORS.ok }, hovered && s.bcardHover]}>
+          <View style={[s.head, { marginBottom: 6 }]}>
+            <View style={[s.mIcon, { backgroundColor: COLORS.okBg }]}><MCI name="check-circle-outline" size={22} color={COLORS.ok} /></View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={s.mat} numberOfLines={1}>{i.product_name}</Text>
+              <Text style={s.sub} numberOfLines={1}>{i.batch_no}  •  Blending</Text>
+            </View>
+            <Chip st={STATUS.COMPLETED} />
+          </View>
+          <Result ip={i.total_input_weight} op={i.output_weight} />
+          <TimeLine date={dmy(i.start_time)} start={i.start_time} end={i.end_time}
+            took={i.actual_seconds != null ? i.actual_seconds : (Number(i.mixing_duration_min) || 0) * 60} manual={i.manual_seconds} />
+          <Text style={s.byLine} numberOfLines={1}>{i.machine_code ? `${i.machine_code} · ` : ''}{i.machine_name}</Text>
+          <View style={s.hViewLink}>
+            <MCI name="file-document-outline" size={16} color={COLORS.primary} />
+            <Text style={s.hViewText}>View full details</Text>
+            <MCI name="chevron-right" size={18} color={COLORS.primary} />
+          </View>
+        </Pressable>
+      )} />
   );
 }
-
 /* ------------------------------ the board ------------------------------ */
 export default function BlendingListScreen() {
   const { can } = useAuth();
@@ -447,7 +477,7 @@ export default function BlendingListScreen() {
       </PageToolbar>
 
       <Container fill>
-        {tab === 'history' ? <HistoryList search={dSearch} />
+        {tab === 'history' ? <HistoryList search={dSearch} onOpen={setDetailId} />
           : !data && !error ? <LoadingView />
             : error && !data ? <EmptyView error={error} onRetry={() => load(false)} />
               : detail ? (
@@ -549,4 +579,14 @@ const s = StyleSheet.create({
     padding: 14, marginTop: 12, marginBottom: 4 },
   bhBack: { width: 38, height: 38, borderRadius: 10, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: COLORS.border },
   bhNo: { fontFamily: FONT.display, fontSize: 20, fontWeight: '800', color: COLORS.text },
+  result: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surface2, borderRadius: 12, paddingVertical: 10, paddingHorizontal: 12, marginTop: 10 },
+  resultValue: { fontSize: 19, fontWeight: '800', color: COLORS.text, marginTop: 2, fontVariant: ['tabular-nums'] },
+  lossPill: { borderRadius: 8, paddingHorizontal: 9, paddingVertical: 5, marginLeft: 8 },
+  lossText: { fontSize: 12.5, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  timeLine: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', marginTop: 10 },
+  timeText: { marginLeft: 6, marginRight: 8, fontSize: 12.5, fontWeight: '600', color: COLORS.textSoft, fontVariant: ['tabular-nums'] },
+  manualTag: { backgroundColor: COLORS.warnBg, borderRadius: 7, paddingHorizontal: 7, paddingVertical: 2 },
+  manualText: { fontSize: 11.5, fontWeight: '700', color: COLORS.warn },
+  hViewLink: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 10, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: COLORS.primary100 },
+  hViewText: { color: COLORS.primary, fontWeight: '700', fontSize: 13, marginHorizontal: 6 },
 });

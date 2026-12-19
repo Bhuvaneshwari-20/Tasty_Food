@@ -127,7 +127,7 @@ export default function IngredientListScreen() {
     (async () => {
       try {
         const d = (await api.get('/materials', { params: { active: 'true', limit: 100 } })).data.data;
-        if (live) setMaterials((d.items || d).map((m) => ({ id: m.id, name: m.material_name, unit: m.unit, stock: Number(m.current_stock) || 0 })));
+        if (live) setMaterials((d.items || d).filter((m) => String(m.material_type || '').toUpperCase() !== 'COVER').map((m) => ({ id: m.id, name: m.material_name, unit: m.unit, stock: Number(m.current_stock) || 0 })));
       } catch (e) { /* suggestions are optional */ }
       if (live) setMatsLoaded(true);
     })();

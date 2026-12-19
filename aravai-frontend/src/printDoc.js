@@ -8,7 +8,16 @@ const kg = (v) => (v === null || v === undefined || v === '' ? '—' : `${n(v)} 
 const money = (v) => (v === null || v === undefined || v === '' ? '—' : `₹${n(v)}`);
 const when = (t) => (t ? esc(String(t).slice(0, 16)) : '—');
 const status = (s) => esc(String(s || '').replace('_', ' '));
-
+// label/value table: two pairs per row (label | value | label | value). Values are already escaped/HTML by the caller.
+const grid = (pairs) => {
+  const rows = [];
+  for (let i = 0; i < pairs.length; i += 2) {
+    const [k1, v1] = pairs[i];
+    const [k2, v2] = pairs[i + 1] || ['', ''];
+    rows.push(`<tr><td class="l">${esc(k1)}</td><td class="v">${v1 ?? ''}</td><td class="l">${esc(k2)}</td><td class="v">${v2 ?? ''}</td></tr>`);
+  }
+  return `<table>${rows.join('')}</table>`;
+};
 // One template for every PDF: bordered page, letterhead, underlined title, details box, table, signature boxes.
 const CSS = `
   @page { size: A4; margin: 8mm; }
@@ -121,13 +130,11 @@ export function packingHtml(d) {
       ['Packing code', esc(d.packing_code || '—')], ['', ''],
     ])}
     <h3>Packets</h3>
-    <table><tr><th>Total packets</th><th>Accepted packets</th><th>Rejected packets</th></tr>
-    <tr><td><b>${n(d.total_bag_count)}</b></td><td class="ok"><b>${n(d.accepted_bag_count)}</b></td><td class="warn"><b>${n(d.rejected_bag_count)}</b></td></tr></table>
-    <h3>Weight</h3>
+    <table><tr><th>Total packets packed</th></tr>
+    <tr><td><b>${n(d.total_bag_count)}</b></td></tr></table>
+            <h3>Weight</h3>
     ${grid([
       ['Pack size (per packet)', d.bag_size_grams ? `${n(d.bag_size_grams)} g` : '—'], ['Packed (packets × pack size)', kg(d.total_packing_weight)],
-      ['Overall packet weight (entered)', kg(d.overall_weight_kg)], ['Accepted weight', kg(d.accepted_weight)],
-      ['Rejected weight', kg(d.rejected_weight)],
     ])}
     <h3>Price (at the time of packing)</h3>
     ${grid([

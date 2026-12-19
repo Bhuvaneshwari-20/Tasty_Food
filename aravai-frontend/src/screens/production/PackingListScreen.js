@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { View, RefreshControl, StyleSheet, Pressable } from 'react-native';
-import { Text } from 'react-native-paper';
+import { Text, ActivityIndicator } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import api, { errMsg } from '../../api';
@@ -99,7 +99,7 @@ function BatchCard({ g, canAdd, canClose, onOpen, onAdd, onClose }) {
       {g.status === 'COMPLETED'
         ? <Row icon="check-all" label={loose ? 'Remaining masala' : 'Packing'} value={loose ? `${fmt(g.loose_kg)} kg` : 'Done'} color={loose ? COLORS.info : COLORS.ok} />
         : <Row icon="package-down" label="Left to pack" value={`${fmt(g.left_kg)} kg`} color={COLORS.text} />}
-      {g.runs > 0 && <Row icon="package-variant" label="Packets" value={`${fmt(g.accepted_bags)} accepted · ${fmt(g.rejected_bags)} rejected`} color={g.rejected_bags ? COLORS.danger : undefined} />}
+{g.runs > 0 && <Row icon="package-variant" label="Packets packed" value={`${fmt(g.accepted_bags)}`} />}
       {g.runs > 0 && g.cover_wastage > 0 && <Row icon="close-box-outline" label="Empty covers" value={`${fmt(g.cover_wastage)} wasted`} color={COLORS.warn} />}
       {canClose && (
         <View style={s.cardActions}>
@@ -172,8 +172,6 @@ function EntriesTable({ batchId, search, onOpen, emptyMessage }) {
     { key: 'packing_code', title: 'Code', flex: 1, mono: true, render: (it) => it.packing_code || null },
     { key: 'machine_name', title: 'Machine / operator', flex: 1.3, optional: true, render: (it) => <CellSub text={it.machine_name} sub={it.operator_name} /> },
     { key: 'total_bag_count', title: 'Packets', flex: 0.8, align: 'right', sort: (it) => Number(it.total_bag_count) || 0, render: (it) => num(it.total_bag_count) },
-    { key: 'accepted_bag_count', title: 'Accepted', flex: 0.8, align: 'right', sort: (it) => Number(it.accepted_bag_count) || 0, render: (it) => num(it.accepted_bag_count, COLORS.ok) },
-    { key: 'rejected_bag_count', title: 'Rejected', flex: 0.8, align: 'right', optional: true, sort: (it) => Number(it.rejected_bag_count) || 0, render: (it) => num(it.rejected_bag_count, it.rejected_bag_count ? COLORS.danger : undefined) },
     { key: 'cover_wastage_count', title: 'Empty covers', flex: 0.8, align: 'right', optional: true, sort: (it) => Number(it.cover_wastage_count) || 0, render: (it) => num(it.cover_wastage_count, Number(it.cover_wastage_count) ? COLORS.warn : undefined) },
     { key: 'total_packing_weight', title: 'Packed', flex: 0.9, align: 'right', mono: true, sort: (it) => Number(it.total_packing_weight) || 0, render: (it) => `${fmt(it.total_packing_weight)} kg` },
   ];
@@ -188,7 +186,7 @@ function EntriesTable({ batchId, search, onOpen, emptyMessage }) {
         subtitle: batchId ? dmy(it.packing_date) : `${it.product_name} · ${it.packing_size_label}`,
         right: `${fmt(it.total_packing_weight)} kg`, rightSub: `${fmt(it.total_bag_count)} packets`,
         meta: [
-          { icon: 'check-circle-outline', text: `${fmt(it.accepted_bag_count)} accepted  ·  ${fmt(it.rejected_bag_count)} rejected`, color: it.rejected_bag_count ? COLORS.danger : undefined },
+          { icon: 'check-circle-outline', text: `${fmt(it.accepted_bag_count)} accepted` },
           Number(it.cover_wastage_count) > 0 ? { icon: 'close-box-outline', text: `${fmt(it.cover_wastage_count)} empty covers wasted`, color: COLORS.warn } : null,
           ...(batchId ? [] : [{ icon: 'calendar-blank-outline', text: dmy(it.packing_date) }]),
           it.packing_code ? { icon: 'barcode', text: `Code ${it.packing_code}${it.use_by_date ? `  ·  use by ${dmy(it.use_by_date)}` : ''}` } : null,
@@ -196,6 +194,62 @@ function EntriesTable({ batchId, search, onOpen, emptyMessage }) {
         ],
         badges: it.status === 'CANCELLED' ? [<Badge key="c" tone="danger" text="Cancelled" />] : [],
       })} />
+  );
+}
+
+/* ------------------------------ history cards (same look as Grinding / Blending) ------------------------------ */
+const CANCELLED = { label: 'Cancelled', color: COLORS.danger, bg: COLORS.dangerBg, icon: 'close-circle-outline' };
+
+function PackingHistoryList({ batchId, search, onOpen, emptyMessage }) {
+  const grid = useCardCols({ min: 300, phoneMin: 280 });
+  const list = usePagedList('/packing', { search: search || undefined, batch_id: batchId || undefined });
+  if (list.loading) return <LoadingView />;
+  if (list.error && !list.items.length) return <EmptyView error={list.error} onRetry={list.reload} />;
+  return (
+    <CardList {...grid} data={list.items} keyExtractor={(i) => String(i.id)}
+      refreshControl={<RefreshControl refreshing={list.refreshing} onRefresh={list.refresh} colors={[COLORS.primary]} />}
+      onEndReached={list.loadMore} onEndReachedThreshold={0.4}
+      ListEmptyComponent={<EmptyView icon="history" title="No packing entries" message={emptyMessage} />}
+      ListFooterComponent={list.loadingMore ? <ActivityIndicator style={{ margin: 16 }} color={COLORS.primary} /> : null}
+      renderItem={(i) => {
+        const cancelled = i.status === 'CANCELLED';
+        const st = cancelled ? CANCELLED : STATUS.COMPLETED;
+        
+        return (
+          <Pressable onPress={() => onOpen(i.id)} accessibilityRole="button" accessibilityLabel={`View details of ${i.batch_no}`}
+            style={({ hovered }) => [s.hcard, { borderLeftColor: st.color }, hovered && s.bcardHover]}>
+            <View style={s.head}>
+              <View style={[s.hIcon, { backgroundColor: st.bg }]}><MCI name={st.icon} size={22} color={st.color} /></View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={s.hTitle} numberOfLines={1}>{i.product_name}</Text>
+                <Text style={s.sub} numberOfLines={1}>{i.batch_no}  •  {i.packing_size_label}</Text>
+              </View>
+              <Chip st={st} />
+            </View>
+
+                      <View style={s.result}>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={s.resultLabel} numberOfLines={1}>PACKETS PACKED</Text>
+                <Text style={s.resultValue} numberOfLines={1}>{fmt(i.total_bag_count)} packets</Text>
+              </View>
+            </View>
+
+            <View style={s.timeLine}>
+              <MCI name="calendar-blank-outline" size={15} color={COLORS.grey} />
+              <Text style={s.timeText}>{dmy(i.packing_date)}  ·  {fmt(i.total_packing_weight)} kg packed</Text>
+              {Number(i.cover_wastage_count) > 0 && <View style={s.warnTag}><Text style={s.warnTagText}>{fmt(i.cover_wastage_count)} covers wasted</Text></View>}
+            </View>
+            {!!i.packing_code && <Text style={s.byLine} numberOfLines={1}>Code {i.packing_code}{i.use_by_date ? `  ·  use by ${dmy(i.use_by_date)}` : ''}</Text>}
+            <Text style={s.byLine} numberOfLines={1}>{[i.machine_name, i.operator_name].filter(Boolean).join('  ·  ')}</Text>
+
+            <View style={s.hViewLink}>
+              <MCI name="file-document-outline" size={16} color={COLORS.primary} />
+              <Text style={s.hViewText}>View full details</Text>
+              <MCI name="chevron-right" size={18} color={COLORS.primary} />
+            </View>
+          </Pressable>
+        );
+      }} />
   );
 }
 
@@ -286,7 +340,11 @@ export default function PackingListScreen() {
         {tab === 'queue' && !detail && <FilterChips options={chips} value={status} onChange={setStatus} />}
       </PageToolbar>
 
-      {tab === 'history' ? <EntriesTable key={`h${bump}`} search={dSearch} onOpen={setDetailId} emptyMessage="Packing entries appear here once a batch is packed." />
+      {tab === 'history' ? (
+        <Container fill>
+          <PackingHistoryList key={`h${bump}`} search={dSearch} onOpen={setDetailId} emptyMessage="Packing entries appear here once a batch is packed." />
+        </Container>
+      )
         : !data && !error ? <LoadingView />
           : error && !data ? <EmptyView error={error} onRetry={() => load(false)} />
             : detail ? (
@@ -357,4 +415,20 @@ const s = StyleSheet.create({
   bhBack: { width: 38, height: 38, borderRadius: 10, backgroundColor: COLORS.surface, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: COLORS.border },
   bhNo: { fontFamily: FONT.display, fontSize: 20, fontWeight: '800', color: COLORS.text, marginRight: 4 },
   num: { fontSize: 13.5, fontWeight: '600', color: COLORS.text, fontVariant: ['tabular-nums'], textAlign: 'right' },
+  // history cards
+  hcard: { backgroundColor: COLORS.surface, borderRadius: 16, borderWidth: 1, borderColor: COLORS.border, borderLeftWidth: 5, padding: 16, marginBottom: 4, ...SHADOW.sm },
+  hIcon: { width: 42, height: 42, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginRight: 12 },
+  hTitle: { fontFamily: FONT.display, fontSize: 16.5, fontWeight: '800', color: COLORS.text, letterSpacing: -0.2 },
+  result: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surface2, borderRadius: 12, paddingVertical: 10, paddingHorizontal: 12, marginTop: 12 },
+  resultLabel: { fontSize: 10.5, fontWeight: '700', letterSpacing: 0.5, color: COLORS.grey },
+  resultValue: { fontSize: 17, fontWeight: '800', color: COLORS.text, marginTop: 2, fontVariant: ['tabular-nums'] },
+  pill: { borderRadius: 8, paddingHorizontal: 9, paddingVertical: 5, marginLeft: 8 },
+  pillText: { fontSize: 12.5, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  timeLine: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', marginTop: 10 },
+  timeText: { marginLeft: 6, marginRight: 8, fontSize: 12.5, fontWeight: '600', color: COLORS.textSoft, fontVariant: ['tabular-nums'] },
+  warnTag: { backgroundColor: COLORS.warnBg, borderRadius: 7, paddingHorizontal: 7, paddingVertical: 2 },
+  warnTagText: { fontSize: 11.5, fontWeight: '700', color: COLORS.warn },
+  byLine: { fontSize: 11.5, fontWeight: '500', color: COLORS.grey, marginTop: 6, marginLeft: 2 },
+  hViewLink: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 10, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: COLORS.primary100 },
+  hViewText: { color: COLORS.primary, fontWeight: '700', fontSize: 13, marginHorizontal: 6 },
 });
