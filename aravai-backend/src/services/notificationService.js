@@ -2,7 +2,6 @@ const crypto = require('crypto');
 const { pool } = require('../config/db');
 const AppError = require('../utils/AppError');
 const v = require('../utils/validate');
-const { FULL_ACCESS } = require('../utils/roles');
 const tg = require('./telegramService');
 const push = require('./pushService');
 const hub = require('./notificationHub');
@@ -26,12 +25,8 @@ async function recipients({ userIds = [], roles = [], module: mod } = {}) {
     const [r] = await pool.query('SELECT u.id FROM users u JOIN roles r ON r.id = u.role_id WHERE u.is_active = 1 AND r.role_name IN (?)', [roles]);
     r.forEach((x) => ids.add(x.id));
   }
-  if (mod) { // everybody who may open that module (Super Admin / Admin always may)
-    const [r] = await pool.query(
-      `SELECT u.id FROM users u JOIN roles r ON r.id = u.role_id
-         LEFT JOIN role_permissions rp ON rp.role_id = u.role_id AND rp.module = ?
-        WHERE u.is_active = 1 AND (r.role_name IN (?) OR rp.can_view = 1)`, [mod, FULL_ACCESS]);
-    r.forEach((x) => ids.add(x.id));
+  if (mod) { // everybody who may open that module, by the same rules as the API (own access, role, Admin, Super Admin)
+    (await require('../utils/permissionUsers').usersWith(mod, 'view')).forEach((x) => ids.add(x));
   }
   return [...ids];
 }

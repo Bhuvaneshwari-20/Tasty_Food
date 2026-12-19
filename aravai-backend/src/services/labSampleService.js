@@ -19,6 +19,8 @@ const PRODUCT_FLAG = { COOKING: 'POST_SENSORY', MOISTURE: 'MOISTURE', SIEVE: 'SI
 const SPECIFIC = ['HEAT', 'CURCUMIN', 'PIPERINE'];   // product-specific: rejected by the API when the product's flag is off
 const labCfg = () => require('./labTestService');    // lazy: avoids a circular import
 const recipeLab = require('./recipeLabService');
+const labMods = require('../utils/labModules');
+const approvals = () => require('./labApprovalService');   // lazy: avoids a circular import
 // After-blending tests of a batch: the batch's own recipe snapshot (Recipe Management). Old batches without a snapshot: product flags.
 async function requiredBlendTests(db, productId, batchId = null) {
   const snap = batchId ? await recipeLab.blendTestsOfBatch(db, batchId) : null;
@@ -138,9 +140,10 @@ async function currentTest(conn, sample, type) {
   return (await conn.query('SELECT * FROM lab_tests WHERE id = ?', [r.insertId]))[0][0];
 }
 
-async function saveMoisture(sampleIdRaw, body, userId, ip) {
+async function saveMoisture(sampleIdRaw, body, userId, ip, user = null) {
   const sampleId = v.toId(sampleIdRaw, 'sample');
-  const input = { empty_dish_g: body.empty_dish_g, tar_g: body.tar_g, moisture_g: body.moisture_g };
+  // standard form: Tare weight (dish + sample), Raw material weight, After-drying tare weight. Old app builds send empty dish / tar / moisture.
+  const input = F.moistureInput(body);
   let calc;
   try { calc = F.moisture(input); } catch (e) { throw new AppError(e.message); }
   const result = P.enumOf(body.result, ['PASS', 'FAIL', 'HOLD'], 'Result');
@@ -149,12 +152,14 @@ async function saveMoisture(sampleIdRaw, body, userId, ip) {
   if (Date.parse(ended.replace(' ', 'T')) < Date.parse(started.replace(' ', 'T'))) throw new AppError('End time cannot be before the start time');
   const obs = v.optStr(body.observations, 'Observations', 500);
 
-  return withTransaction(async (conn) => {
+  const done = await withTransaction(async (conn) => {
     const [[sample]] = await conn.query('SELECT * FROM lab_samples WHERE id = ? FOR UPDATE', [sampleId]);
     if (!sample) throw new AppError('Sample not found', 404);
     const t = await currentTest(conn, sample, 'MOISTURE');
     if (!t.is_current) throw new AppError('This attempt was replaced by a retest. Open the latest attempt', 409);
     if (t.approved_at || t.result === 'FAIL') throw new AppError('This test is already decided. Use Retest', 409);
+    const LT = await labMods.loadTest(conn, t.id, true);
+    await approvals().assertCanSave(user, LT);
     if (calc.sample_g * 1000 > Number(sample.sample_qty_g) * 1000 + 1) throw new AppError(`The tested portion (${calc.sample_g} g) is more than the sample collected (${sample.sample_qty_g} g)`, 409);
 
     const [[ex]] = await conn.query('SELECT sample_g FROM lab_sample_consumption WHERE lab_test_id = ? FOR UPDATE', [t.id]);
@@ -166,12 +171,17 @@ async function saveMoisture(sampleIdRaw, body, userId, ip) {
     }
     const old = t.inputs_json;
     await conn.query(
-      `UPDATE lab_tests SET inputs_json = ?, results_json = ?, sample_weight_g = ?, temperature_c = ?, started_at = ?, ended_at = ?, duration_min = ?, observations = ?, result = ?, tested_by = ? WHERE id = ?`,
+      `UPDATE lab_tests SET inputs_json = ?, results_json = ?, sample_weight_g = ?, temperature_c = ?, started_at = ?, ended_at = ?, duration_min = ?, observations = ?, result = ?, tested_by = ?,
+              moisture_pct = ?, submit_state = 'DRAFT', submitted_by = NULL, submitted_at = NULL WHERE id = ?`,
       [JSON.stringify({ ...input, temperature_c: body.temperature_c ?? F.DEFAULTS.moisture_temp_c }), JSON.stringify(calc), calc.sample_g, Number(body.temperature_c ?? F.DEFAULTS.moisture_temp_c),
-        started, ended, Math.round((Date.parse(ended.replace(' ', 'T')) - Date.parse(started.replace(' ', 'T'))) / 600) / 100, obs, result, userId, t.id]);
+        started, ended, Math.round((Date.parse(ended.replace(' ', 'T')) - Date.parse(started.replace(' ', 'T'))) / 600) / 100, obs, result, userId, calc.moisture_pct, t.id]);
     await audit({ userId, action: 'UPDATE', table: 'lab_tests', recordId: t.id, oldValues: { inputs: old }, newValues: { type: 'MOISTURE', ...input, ...calc, result, consumed_kg: consumed ? consumed.kg : 0 }, ip }, conn);
-    return { test_id: t.id, test_no: t.test_no, ...calc, result, consumed_kg: consumed ? consumed.kg : null, consumption_status: consumed ? consumed.status : 'ALREADY_CONSUMED' };
+    const toAlert = await approvals().afterSave(conn, user, t.id, { submit: approvals().wantsSubmit(body), wasEntered: !!t.tested_by });
+    return { out: { test_id: t.id, test_no: t.test_no, ...calc, result, consumed_kg: consumed ? consumed.kg : null, consumption_status: consumed ? consumed.status : 'ALREADY_CONSUMED',
+      submitted: !!toAlert }, toAlert };
   });
+  if (done.toAlert) await require('./labNotify').submitted(done.toAlert, userId);
+  return done.out;
 }
 
 async function listSamples(q) {
@@ -229,8 +239,8 @@ function measureCalc(type, b) {
     case 'COOKING': {
       const g = Number(b.sample_g ? b.sample_g : 25); if (!(g > 0)) throw new Error('Enter the quantity cooked (grams)');
       // Post-Sensory Moisture (recipe option): the moisture weights are typed with the cooking test
-      const has = ['empty_dish_g', 'tar_g', 'moisture_g'].some((k) => b[k] !== undefined && b[k] !== null && String(b[k]).trim() !== '');
-      return has ? { sample_g: g, moisture: F.moisture({ empty_dish_g: b.empty_dish_g, tar_g: b.tar_g, moisture_g: b.moisture_g }) } : { sample_g: g };
+      const has = ['tare_g', 'raw_g', 'dried_g', 'empty_dish_g', 'tar_g', 'moisture_g'].some((k) => b[k] !== undefined && b[k] !== null && String(b[k]).trim() !== '');
+      return has ? { sample_g: g, moisture: F.moisture(b) } : { sample_g: g };
     }
     case 'SIEVE': return F.sieve(Array.isArray(b.rows) ? b.rows : [], b.sample_g ? Number(b.sample_g) : 500);
     case 'BULK_DENSITY': return F.bulkDensity(Array.isArray(b.rows) ? b.rows : [], b.sample_g ? Number(b.sample_g) : 500);
@@ -249,7 +259,7 @@ async function sieveDefaults(productIdRaw) {
   return { sample_g: 500, rows: F.sieveRows(idli ? F.MESH_IDLI : F.MESH_OTHER, idli ? 'RECURSIVE' : undefined) };   // Idli podi sheet: d = (previous d + opening) / 2 (1.18, 1.01, 0.86 ...); other products keep the default rule
 }
 
-async function saveMeasure(sampleIdRaw, typeRaw, body, userId, ip) {
+async function saveMeasure(sampleIdRaw, typeRaw, body, userId, ip, user = null) {
   const type = String(typeRaw || '').toUpperCase();
   if (!MEASURES.includes(type)) throw new AppError('Unknown test type', 404);
   const sampleId = v.toId(sampleIdRaw, 'sample');
@@ -258,7 +268,7 @@ async function saveMeasure(sampleIdRaw, typeRaw, body, userId, ip) {
   try { calc = measureCalc(type, body); } catch (e) { throw new AppError(e.message); }
   const obs = v.optStr(body.observations, 'Observations', 500);
 
-  return withTransaction(async (conn) => {
+  const done = await withTransaction(async (conn) => {
     const [[sample]] = await conn.query('SELECT * FROM lab_samples WHERE id = ? FOR UPDATE', [sampleId]);
     if (!sample) throw new AppError('Sample not found', 404);
     if (sample.stage !== 'POST_BLEND') throw new AppError('This test is done only on the after-blending sample', 409);
@@ -270,6 +280,8 @@ async function saveMeasure(sampleIdRaw, typeRaw, body, userId, ip) {
 }
     const t = await currentTest(conn, sample, type);
     if (!t.is_current) throw new AppError('This attempt was replaced by a retest. Open the latest attempt', 409);
+    const LT = await labMods.loadTest(conn, t.id, true);
+    await approvals().assertCanSave(user, LT);
     if (type === 'COOKING' && result === 'PASS' && !calc.moisture) {
       const fl = await recipeLab.batchFlags(conn, sample.batch_id);
       if (fl && fl.POST_SENSORY_MOISTURE) throw new AppError('This recipe needs the Post-Sensory Moisture: enter the dish weights before marking PASS', 409);
@@ -299,32 +311,20 @@ async function saveMeasure(sampleIdRaw, typeRaw, body, userId, ip) {
       }
     }
     const { rows, ...rest } = body; const inputs = JSON.stringify(body);   // every manual reading is kept as entered
-    // Cooking has no separate approval step in the screen: a PASS is saved and approved in the same save (the batch gate in assertBlendTestsDone still checks approved_at).
-    const autoApprove = type === 'COOKING' && result === 'PASS';
+    // Every test (Cooking included) is approved by an authorised person after Submit for Approval - never on save.
     await conn.query(
-      `UPDATE lab_tests SET inputs_json = ?, results_json = ?, observations = ?, result = ?, tested_by = ?${autoApprove ? ", approved_by = ?, approved_at = NOW(), qc_approved_qty = 1, qc_remarks = 'Auto-approved on save (cooking)'" : ''} WHERE id = ?`,
-      [inputs, JSON.stringify(calc), obs, result, userId, ...(autoApprove ? [userId] : []), t.id]);
+      `UPDATE lab_tests SET inputs_json = ?, results_json = ?, observations = ?, result = ?, tested_by = ?,
+              submit_state = 'DRAFT', submitted_by = NULL, submitted_at = NULL WHERE id = ?`,
+      [inputs, JSON.stringify(calc), obs, result, userId, t.id]);
     await audit({ userId, action: 'UPDATE', table: 'lab_tests', recordId: t.id, oldValues: { inputs: t.inputs_json, results: t.results_json },
-      newValues: { type, result, results: calc, auto_approved: autoApprove }, ip }, conn);
-    return { test_id: t.id, test_no: t.test_no, test_type: type, result, ...calc, used_g: consumed ? r3(consumed.kg * 1000) : null };
+      newValues: { type, result, results: calc }, ip }, conn);
+    const toAlert = await approvals().afterSave(conn, user, t.id, { submit: approvals().wantsSubmit(body), wasEntered: !!t.tested_by });
+    return { out: { test_id: t.id, test_no: t.test_no, test_type: type, result, ...calc, used_g: consumed ? r3(consumed.kg * 1000) : null, submitted: !!toAlert }, toAlert };
   });
+  if (done.toAlert) await require('./labNotify').submitted(done.toAlert, userId);
+  return done.out;
 }
-/* ---------------- lab approval of a sample test ---------------- */
-async function decideTest(idRaw, body, userId, ip, approve) {
-  const id = v.toId(idRaw, 'lab test');
-  const remarks = v.optStr(body.remarks, 'Remarks', 255);
-  if (!approve && !remarks) throw new AppError('Give the reason for rejecting');
-  return withTransaction(async (conn) => {
-    const [[t]] = await conn.query('SELECT * FROM lab_tests WHERE id = ? FOR UPDATE', [id]);
-    if (!t || t.stage !== 'SAMPLE') throw new AppError('Sample test not found', 404);
-    if (!t.is_current) throw new AppError('This attempt was replaced by a retest', 409);
-    if (t.result !== 'PASS') throw new AppError(`Approval is possible only after the result is PASS (now ${String(t.result).replace(/_/g, ' ')})`, 409);
-   if (t.approved_at || t.result === 'FAIL') throw new AppError('This test is already decided. Use Retest', 409);
-    await conn.query('UPDATE lab_tests SET approved_by = ?, approved_at = NOW(), qc_approved_qty = ?, qc_remarks = ? WHERE id = ?', [userId, approve ? 1 : 0, remarks, id]);
-    await audit({ userId, action: approve ? 'APPROVE' : 'REJECT', table: 'lab_tests', recordId: id, newValues: { test_type: t.test_type, remarks }, ip }, conn);
-    return { id, approved: approve };
-  });
-}
+/* Approve / Reject of a sample test: services/labApprovalService.js (right of the test's own module, never the person who entered it) */
 
 async function assertBlendTestsDone(conn, batchId) {
   const [[b]] = await conn.query('SELECT product_id FROM batch_master WHERE id = ?', [batchId]);
@@ -362,7 +362,7 @@ async function sources(stageRaw) {
 }
 async function tests(idRaw) {
   const [rows] = await pool.query(
-    `SELECT id, test_type, result, approved_at, qc_approved_qty, inputs_json, results_json, observations,
+    `SELECT id, test_no, attempt_no, test_type, result, submit_state, submitted_at, approved_at, qc_approved_qty, qc_remarks, inputs_json, results_json, observations,
       DATE_FORMAT(started_at, '%Y-%m-%d %H:%i') AS started_at, DATE_FORMAT(ended_at, '%Y-%m-%d %H:%i') AS ended_at
       FROM lab_tests WHERE sample_id = ? AND is_current = 1`, [v.toId(idRaw, 'sample')]);
   return rows;
@@ -426,4 +426,4 @@ async function required(idRaw) {
   if (!s) throw new AppError('Sample not found', 404);
   return s.stage === 'POST_BLEND' ? requiredBlendTests(pool, s.product_id, s.batch_id) : ['MOISTURE'];
 }
-module.exports = { createSample, saveMoisture, listSamples, STAGES ,saveMeasure, sieveDefaults,decideTest,assertBlendTestsDone,sources,tests,assertPostBatchApproved,applicableTests,assertPostBatchForMaterial,assertPostBatchForBatch, requiredBlendTests,required};
+module.exports = { createSample, saveMoisture, listSamples, STAGES ,saveMeasure, sieveDefaults,assertBlendTestsDone,sources,tests,assertPostBatchApproved,applicableTests,assertPostBatchForMaterial,assertPostBatchForBatch, requiredBlendTests,required};

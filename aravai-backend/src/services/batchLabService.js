@@ -9,13 +9,14 @@ const P = require('../utils/purchaseCommon');
 const labSample = require('./labSampleService');
 
 const r3 = P.r3;
-const TEXT = { SAMPLE_PENDING: 'sample not collected', PENDING: 'moisture test pending', AWAITING_APPROVAL: 'PASS, waiting for approval', FAIL: 'moisture test FAIL',
+const TEXT = { SAMPLE_PENDING: 'sample not collected', PENDING: 'moisture test pending', NOT_SUBMITTED: 'PASS saved, not submitted for approval', AWAITING_APPROVAL: 'PASS, waiting for approval', FAIL: 'moisture test FAIL',
   HOLD: 'moisture test on hold', REJECTED: 'approval rejected', PASS: 'PASS' };
 
 function stateOf(sample, t) {
   if (!sample) return 'SAMPLE_PENDING';
   if (!t || t.result === 'PENDING') return 'PENDING';
   if (t.result === 'PASS') {
+    if (!t.approved_at && t.submit_state === 'DRAFT') return 'NOT_SUBMITTED';   // saved, the lab has not pressed Submit for Approval yet
     if (!t.approved_at) return 'AWAITING_APPROVAL';
     return Number(t.qc_approved_qty) > 0 ? 'PASS' : 'REJECTED';
   }
@@ -33,7 +34,7 @@ async function status(batchId, db = pool) {
     `SELECT s.*, u.full_name AS collected_by_name FROM lab_samples s JOIN users u ON u.id = s.collected_by
       WHERE s.stage = 'POST_BATCH' AND s.batch_id = ? ORDER BY s.id`, [batchId]);
   const [tests] = await db.query(
-    `SELECT t.id, t.test_no, t.sample_id, t.result, t.attempt_no, t.approved_at, t.qc_approved_qty, t.qc_remarks, tu.full_name AS tested_by_name, au.full_name AS approved_by_name
+    `SELECT t.id, t.test_no, t.sample_id, t.result, t.submit_state, t.attempt_no, t.approved_at, t.qc_approved_qty, t.qc_remarks, tu.full_name AS tested_by_name, au.full_name AS approved_by_name
        FROM lab_tests t LEFT JOIN users tu ON tu.id = t.tested_by LEFT JOIN users au ON au.id = t.approved_by
       WHERE t.stage = 'SAMPLE' AND t.test_type = 'MOISTURE' AND t.is_current = 1 AND t.batch_id = ?`, [batchId]);
   const [used] = await db.query(
@@ -57,7 +58,7 @@ async function status(batchId, db = pool) {
   });
   const ready = items.length > 0 && items.every((i) => i.state === 'PASS');
   const lab_state = ready ? 'APPROVED' : items.some((i) => ['FAIL', 'HOLD', 'REJECTED'].includes(i.state)) ? 'FAILED'
-    : items.some((i) => ['PASS', 'AWAITING_APPROVAL', 'PENDING'].includes(i.state)) ? 'PARTIAL' : 'PENDING';
+    : items.some((i) => ['PASS', 'AWAITING_APPROVAL', 'NOT_SUBMITTED', 'PENDING'].includes(i.state)) ? 'PARTIAL' : 'PENDING';
   return { batch: b, lab_gate: Number(b.lab_gate) === 1, items, ready, lab_state };
 }
 

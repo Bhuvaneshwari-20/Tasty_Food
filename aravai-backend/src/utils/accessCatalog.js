@@ -4,9 +4,12 @@
 //   labels  : what a right means for that module, in plain words
 //   also    : read-only screens that come with VIEW of the module
 // Super Admin always has everything. "users" (account management) is Super Admin only and is not listed.
-const V = 'view', C = 'create', E = 'edit', D = 'delete', P = 'approve';
-const ACTIONS = [V, C, E, D, P];
-const ACTION_LABEL = { view: 'View', create: 'Add', edit: 'Edit', delete: 'Delete', approve: 'Approve' };
+const V = 'view', C = 'create', E = 'edit', D = 'delete', P = 'approve', R = 'reject';
+const ACTIONS = [V, C, E, D, P, R];
+const ACTION_LABEL = { view: 'View', create: 'Add', edit: 'Edit', delete: 'Delete', approve: 'Approve', reject: 'Reject' };
+// Lab test modules: one per test stage, each with its own Enter / Edit / Approve / Reject rights (utils/labModules.js maps a test to its module).
+const LAB = (module, label, extra = {}) => ({ module, label, actions: [V, C, E, P, R], needs: ['material', 'product'],
+  labels: { create: 'Enter test / submit for approval', edit: 'Correct a saved test, retest', approve: 'Approve this test', reject: 'Reject this test (reason required)' }, ...extra });
 
 const GROUPS = [
   { key: 'masters', title: 'Masters', icon: 'database', modules: [
@@ -28,6 +31,7 @@ const GROUPS = [
     { module: 'vendor_payment', label: 'Vendor Payment', actions: [V, C, E], needs: ['vendor'], labels: { edit: 'Cancel payment' } },
   ] },
   { key: 'production', title: 'Production', icon: 'factory', modules: [
+    { module: 'prebatch', label: 'Pre Sensory Process (plans)', actions: [V, C, E], needs: ['material', 'product', 'recipe'], labels: { create: 'Create plan, take sample', edit: 'Change lots / cancel plan' } },
     { module: 'batching', label: 'Batching', actions: [V, C, E, D, P], needs: ['material', 'product', 'recipe', 'gram'], also: 'Batch Tracking, Process Yield & Loss',
       labels: { delete: 'Delete batch (stock goes back)', approve: 'Hold / resume batch, approve weight photos, change roasting pairs' } },
     { module: 'filtering', label: 'Filtering', actions: [V, C] },
@@ -40,6 +44,15 @@ const GROUPS = [
       labels: { create: 'Create test request / record results', edit: 'Retest / hold' } },
     { module: 'qc', label: 'QC Approval', actions: [V, P], needs: ['lab_test'], labels: { approve: 'Approve / reject tested quantity (QC)' } },
     { module: 'weighing_review', label: 'Weighing Review (all weighing photos)', actions: [V] },
+  ] },
+  { key: 'lab', title: 'Lab Tests & Approvals', icon: 'flask-outline', modules: [
+    LAB('lab_raw', 'Raw Material Lab Test'),
+    LAB('lab_pre_cooking', 'Pre-Sensory Cooking'),
+    LAB('lab_pre_moisture', 'Pre-Sensory Moisture'),
+    LAB('lab_post_batch_moisture', 'Post-Batch Moisture'),
+    LAB('lab_post_sensory', 'Post-Sensory (Cooking after blending)'),
+    LAB('lab_post_sensory_moisture', 'Post-Sensory Moisture (after blending)'),
+    LAB('lab_after_blend', 'After-Blending Tests (Sieve, Bulk Density, Colour, Heat, Curcumin, Piperine)'),
   ] },
   { key: 'sales', title: 'Sales', icon: 'storefront-outline', modules: [
     { module: 'customer', label: 'Customers', actions: [V, C, E] },
@@ -61,6 +74,7 @@ const GROUPS = [
 const MODULES = GROUPS.flatMap((g) => g.modules.map((m) => ({ ...m, group: g.key, needs: m.needs || [], labels: m.labels || {} })));
 const BY_MODULE = Object.fromEntries(MODULES.map((m) => [m.module, m]));
 const APPROVALS = MODULES.filter((m) => m.actions.includes(P)).map((m) => ({ module: m.module, label: m.label, text: m.labels.approve || 'Approve' }));
+const LAB_MODULES = MODULES.filter((m) => m.group === 'lab').map((m) => m.module);
 
 // {module: {view, create, ...}} from anything the UI sends. Unknown modules / actions are dropped,
 // any right gives VIEW, and VIEW of the modules it needs is added.
@@ -83,4 +97,4 @@ function clean(input) {
   return out;
 }
 
-module.exports = { ACTIONS, ACTION_LABEL, GROUPS, MODULES, BY_MODULE, APPROVALS, clean };
+module.exports = { ACTIONS, ACTION_LABEL, GROUPS, MODULES, BY_MODULE, APPROVALS, LAB_MODULES, clean };

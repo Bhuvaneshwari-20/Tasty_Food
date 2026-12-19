@@ -3,7 +3,8 @@ const r2 = (n) => Math.round(Number(n) * 100) / 100;
 const r3 = (n) => Math.round(Number(n) * 1000) / 1000;
 const num = (x, label) => { const n = Number(x); if (!Number.isFinite(n)) throw new Error(`${label} must be a number`); return n; };
 const DEFAULTS = {
-  moisture_min_sample_g: null, moisture_max_sample_g: null,   // no default limit; set in Admin settings only if wanted moisture_temp_c: 135, moisture_hours: 2,
+  moisture_min_sample_g: null, moisture_max_sample_g: null,   // no default limit; set in Admin settings only if wanted
+  moisture_temp_c: 135, moisture_hours: 2,
   asta_factor: 16.4, asta_sample_g: 0.3,
   heat_factor: 2500, heat_k248: 314, heat_k296: 127, heat_weight_g: 20, heat_divisor: 6.6,
   curcumin_dilution: 250, curcumin_e1: 1658, curcumin_sample_g: 0.3,
@@ -11,18 +12,38 @@ const DEFAULTS = {
 };
 const S = (s) => ({ ...DEFAULTS, ...(s || {}) });
 
-// dish = empty dish, tar = dish + sample before drying, moisture_g = dish + sample after drying
-function moisture({ empty_dish_g, tar_g, moisture_g }, s) {
+// ONE moisture calculation for every stage (purchase, pre-sensory, post-batch, post-sensory, after blending).
+// The lab types exactly three weights (grams):
+//   tare_g   Tare Weight                   = empty dish + raw material, before drying
+//   raw_g    Raw Material Weight           = the sample alone (no default: never assumed to be 5 g)
+//   dried_g  After Moisture / Drying Tare  = empty dish + dried material
+// Moisture loss = tare - dried            Moisture % = loss / raw x 100
+// Old records / old app builds sent empty_dish_g, tar_g, moisture_g: they are read as tare = tar, raw = tar - empty dish, dried = moisture.
+const given = (x) => x !== undefined && x !== null && String(x).trim() !== '';
+function moistureInput(b) {
+  const o = b || {};
+  if (['tare_g', 'raw_g', 'dried_g'].some((k) => given(o[k]))) return { tare_g: o.tare_g, raw_g: o.raw_g, dried_g: o.dried_g };
+  if (['empty_dish_g', 'tar_g', 'moisture_g'].some((k) => given(o[k]))) {
+    const ok = given(o.tar_g) && given(o.empty_dish_g);
+    return { tare_g: o.tar_g, raw_g: ok ? r3(Number(o.tar_g) - Number(o.empty_dish_g)) : undefined, dried_g: o.moisture_g };
+  }
+  return { tare_g: undefined, raw_g: undefined, dried_g: undefined };
+}
+function moisture(x, s) {
   const c = S(s);
-  const d = num(empty_dish_g, 'Empty dish weight'), t = num(tar_g, 'Tar weight'), m = num(moisture_g, 'Moisture weight');
-  const sample = r3(t - d);
-  if (!(d > 0)) throw new Error('Enter the empty dish weight');
-  if (!(sample > 0)) throw new Error('Tar weight must be more than the empty dish weight');
-    if (c.moisture_min_sample_g != null && sample < Number(c.moisture_min_sample_g) - 1e-9) throw new Error(`Sample weight (${sample} g) must be at least ${c.moisture_min_sample_g} g`);
-  if (c.moisture_max_sample_g != null && sample > Number(c.moisture_max_sample_g) + 1e-9) throw new Error(`Sample weight (${sample} g) must be at most ${c.moisture_max_sample_g} g`);
-  if (m > t) throw new Error('Moisture weight (after drying) cannot be more than the tar weight');
-  if (m < d) throw new Error('Moisture weight cannot be less than the empty dish weight');
-  return { sample_g: sample, moisture_loss_g: r3(t - m), moisture_pct: r2(((t - m) / sample) * 100) };
+  const inp = moistureInput(x);
+  if (!given(inp.tare_g)) throw new Error('Enter the Tare Weight (dish + raw material)');
+  if (!given(inp.raw_g)) throw new Error('Enter the Raw Material Weight');
+  if (!given(inp.dried_g)) throw new Error('Enter the After Drying Tare Weight (dish + dried material)');
+  const tare = num(inp.tare_g, 'Tare weight'), raw = num(inp.raw_g, 'Raw material weight'), dried = num(inp.dried_g, 'After drying tare weight');
+  if (!(tare > 0) || !(raw > 0) || !(dried > 0)) throw new Error('All three weights must be more than 0');
+  if (!(raw < tare)) throw new Error('Raw Material Weight must be less than the Tare Weight (the tare includes the dish)');
+  if (dried > tare + 1e-9) throw new Error('After Drying Tare Weight cannot be more than the Tare Weight');
+  if (dried < tare - raw - 1e-9) throw new Error(`After Drying Tare Weight (${dried} g) cannot be less than the empty dish (${r3(tare - raw)} g = tare - raw material). Check the three weights`);
+  if (c.moisture_min_sample_g != null && raw < Number(c.moisture_min_sample_g) - 1e-9) throw new Error(`Raw material weight (${raw} g) must be at least ${c.moisture_min_sample_g} g`);
+  if (c.moisture_max_sample_g != null && raw > Number(c.moisture_max_sample_g) + 1e-9) throw new Error(`Raw material weight (${raw} g) must be at most ${c.moisture_max_sample_g} g`);
+  const loss = r3(tare - dried);
+  return { tare_g: r3(tare), raw_g: r3(raw), dried_g: r3(dried), sample_g: r3(raw), empty_dish_g: r3(tare - raw), moisture_loss_g: loss, moisture_pct: r2((loss / raw) * 100) };
 }
 
 // ASTA colour = absorbance x 16.4 / sample weight
@@ -104,4 +125,4 @@ const sieve = (rows, sampleG = 500) => sieveCore(rows.map((r) => ({ ...r, retain
 const bulkDensity = (rows, sampleG = 500) =>
   sieveCore(rows.map((r) => ({ ...r, retained_g: r2(num(r.gross_g, 'Gross') - num(r.tare_g, 'Tare')) })), sampleG);
 
-module.exports = { DEFAULTS, moisture, colour, heat, curcumin, piperineStandard, piperine, sieve, bulkDensity, sieveRows, MESH_IDLI, MESH_OTHER};
+module.exports = { DEFAULTS, moisture, moistureInput, colour, heat, curcumin, piperineStandard, piperine, sieve, bulkDensity, sieveRows, MESH_IDLI, MESH_OTHER};

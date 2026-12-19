@@ -1,31 +1,9 @@
 // Bell / push / phone alerts of the Purchase module (Indent -> Quotation -> PO -> GRN).
 // Always called AFTER the transaction has committed, and never throws: an alert problem must not fail the save.
 const { pool } = require('../config/db');
-const { SUPER, ADMIN, adminAllows } = require('../utils/roles');
 const notifications = require('./notificationService');
 
-const ACTIONS = ['view', 'create', 'edit', 'delete', 'approve'];
-
-/**
- * Active users who may do `action` on `module` (same rules as utils/access.js and notificationService.recipients):
- *   Super Admin always; Admin (following the role) by ADMIN_ACCESS; other role-followers (custom_access = 0) by role_permissions;
- *   people with their own access (custom_access = 1) by user_permissions.
- */
-async function usersWith(module, action = 'view') {
-  if (!ACTIONS.includes(action)) throw new Error(`Bad action ${action}`);
-  const col = `can_${action}`;
-  const [rows] = await pool.query(
-    `SELECT u.id FROM users u JOIN roles r ON r.id = u.role_id
-       LEFT JOIN role_permissions rp ON rp.role_id = u.role_id AND rp.module = ?
-       LEFT JOIN user_permissions up ON up.user_id = u.id AND up.module = ?
-      WHERE u.is_active = 1 AND (
-            r.role_name = ?
-         OR (u.custom_access = 0 AND r.role_name = ? AND ?)
-         OR (u.custom_access = 0 AND r.role_name NOT IN (?, ?) AND rp.${col} = 1)
-         OR (u.custom_access = 1 AND up.${col} = 1))`,
-    [module, module, SUPER, ADMIN, adminAllows(module, action) ? 1 : 0, SUPER, ADMIN]);
-  return rows.map((r) => r.id);
-}
+const { usersWith } = require('../utils/permissionUsers');   // shared: same rules as utils/access.js
 const approverIds = (module) => usersWith(module, 'approve');
 
 const uniq = (ids, except) => [...new Set(ids.map(Number).filter((n) => Number.isInteger(n) && n > 0 && n !== Number(except)))];

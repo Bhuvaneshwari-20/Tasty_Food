@@ -3,7 +3,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { View, StyleSheet, TextInput, Pressable } from 'react-native';
 import { Text, Button } from 'react-native-paper';
 import api, { errMsg } from '../../api';
-import { useAuth } from '../../AuthContext';
+import { useAuth, LAB_MODULES } from '../../AuthContext';
+import { moistureCalc, moistureFields, STATUS_TONE, STATUS_TEXT } from '../../components/lab/labStatus';
 import FilterChips from '../../components/FilterChips';
 import Badge from '../../components/Badge';
 import ModalShell from '../../components/ModalShell';
@@ -49,7 +50,6 @@ const p2 = (n) => String(n).padStart(2, '0');
 const stamp = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`; };
 const XL = { minHeight: 64, fontSize: 20 };          // XL input look for every field in this popup
 const r3 = (n) => Math.round(n * 1000) / 1000;
-const MOIST_MIN = 5.02, MOIST_MAX = 5.09;           // same sample-weight limits the server checks
 const TEST_HOURS = 2;                               // moisture oven time, end = start + 2 hours
 const endOf = (st) => {
   const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/.exec(String(st || '').trim());
@@ -162,7 +162,7 @@ useEffect(() => {
   const meshTest = ['SIEVE', 'BULK_DENSITY'].includes(type);
 const sieveTest = type === 'SIEVE';
   const isMoist = type === 'MOISTURE';
-  const isCooking = type === 'COOKING';   // cooking has only Save: a PASS is saved and approved in one step (server side)
+  const isCooking = type === 'COOKING';   // every test (Cooking too) is submitted and then approved by an authorised person in Lab Approvals
 
   const load = useCallback(async () => {
     try { setTests((await api.get(`/lab-samples/${sample.id}/tests`)).data.data); } catch (e) { setErr(errMsg(e)); }
@@ -177,8 +177,11 @@ const sieveTest = type === 'SIEVE';
       ...saved, result: test && test.result !== 'PENDING' ? test.result : null,
       observations: (test && test.observations) || '',
       ...(test && test.started_at ? { started_at: String(test.started_at).replace('T', ' ').slice(0, 16), ended_at: String(test.ended_at).replace('T', ' ').slice(0, 16) } : {}) };
-    // moisture: the sample weight (raw material) = dish + sample minus empty dish
-    if (isMoist && Number.isFinite(parseFloat(saved.tar_g)) && Number.isFinite(parseFloat(saved.empty_dish_g))) base.raw_g = String(r3(parseFloat(saved.tar_g) - parseFloat(saved.empty_dish_g)));
+    // moisture: the three standard weights (old saved readings are converted: tare = dish + sample, raw = tare - empty dish)
+    if (isMoist || (isCooking && (saved.tare_g != null || saved.tar_g != null))) {
+      ['empty_dish_g', 'tar_g', 'moisture_g'].forEach((k) => { delete base[k]; });
+      Object.assign(base, moistureFields(saved));
+    }
     setF(base);
     const old = type === 'PIPERINE' ? saved.standard : saved.rows;
     setRows(old || (type === 'PIPERINE' ? [2, 3, 4, 5, 6].map((ml) => ({ ml: String(ml), absorbance: '' })) : []));
@@ -190,38 +193,33 @@ const sieveTest = type === 'SIEVE';
   }, [type, test && test.id, test && test.result]); // eslint-disable-line
 
   const set = (k) => (v) => setF((p) => ({ ...p, [k]: v }));
-  // moisture weights: tar (dish + sample) is always worked out from empty dish + raw material, so only 2 numbers are typed
-  const setW = (k) => (v) => setF((p) => {
-    const n = { ...p, [k]: v };
-    const d = parseFloat(n.empty_dish_g), r = parseFloat(n.raw_g);
-    n.tar_g = Number.isFinite(d) && Number.isFinite(r) ? String(r3(d + r)) : '';
-    return n;
-  });
+  // moisture: exactly three typed weights (Tare = dish + raw material, Raw material, After drying tare = dish + dried material)
+  const setW = (k) => (v) => setF((p) => ({ ...p, [k]: v }));
   const setStart = (date, time) => setF((p) => { const s = `${date || ''} ${time || ''}`.trim() === '' ? '' : `${date || ''} ${time || ''}`; return { ...p, started_at: s, ended_at: endOf(s) }; });
   const patch = useCallback((x) => setF((p) => ({ ...p, ...x })), []);
   const setRow = (i, k) => (v) => setRows((p) => p.map((r, n) => (n === i ? { ...r, [k]: v } : r)));
+  // one save at a time; on error nothing is cleared and the server's message is shown
   const run = async (fn) => {
+    if (busy) return;
     setBusy(true); setErr('');
     try { await fn(); await load(); onChanged && onChanged(); } catch (e) { setErr(errMsg(e)); }
     setBusy(false);
   };
-  const save = () => run(() => {
+  const save = (submit) => run(() => {
     const body = clean(f);
+    if (isMoist || isCooking) ['empty_dish_g', 'tar_g', 'moisture_g'].forEach((k) => { delete body[k]; });
+    if (submit) body.submit = true;
     if (type === 'PIPERINE') body.standard = rows.filter((r) => r.absorbance);
     if (meshTest) body.rows = rows;
     const url = isMoist ? `/lab-samples/${sample.id}/moisture` : `/lab-samples/${sample.id}/tests/${type}`;
     return api.post(url, body);
   });
-  const decide = (what) => () => run(() => api.post(`/lab-samples/tests/${test.id}/${what}`, { remarks: f.remarks || undefined }));
+  const submitOnly = () => run(() => api.post(`/lab-approvals/${test.id}/submit`));
   const retest = () => run(() => api.post(`/lab-tests/${test.id}/retest`, {}));
 
-  // moisture sheet maths: total = empty dish + raw material, moisture % = (total - after oven) / raw material x 100
-  const dishN = parseFloat(f.empty_dish_g), rawN = parseFloat(f.raw_g), afterN = parseFloat(f.moisture_g);
-  const totalG = Number.isFinite(dishN) && Number.isFinite(rawN) ? r3(dishN + rawN) : null;
-  const rawBad = Number.isFinite(rawN) && (rawN < MOIST_MIN - 1e-9 || rawN > MOIST_MAX + 1e-9);
-  const afterTooBig = totalG != null && Number.isFinite(afterN) && afterN > totalG;
-  const afterTooSmall = Number.isFinite(dishN) && Number.isFinite(afterN) && afterN < dishN;
-  const moistureP = totalG != null && Number.isFinite(afterN) && !afterTooBig && !afterTooSmall && rawN > 0 ? Math.round(((totalG - afterN) / rawN) * 10000) / 100 : null;
+  // moisture sheet maths (same as the server): loss = tare - after drying tare, moisture % = loss / raw material x 100
+  const mc = moistureCalc(f);
+  const moistureP = mc.result ? mc.result.moisture_pct : null;
 
   const results = asObj(test && test.results_json);
   // ASTA colour = (absorbance x 16.4) / 0.3 g, cut to 2 decimals like the notebook (1.986 -> 108.56)
@@ -233,8 +231,11 @@ const sieveTest = type === 'SIEVE';
   const moistSaved = mt ? asObj(mt.results_json).moisture_pct ?? null : null;
   const field = (k, label) => <FormField key={k} label={label} numeric value={String(f[k] ?? '')} onChangeText={set(k)} editable={!locked} style={XL} />;
   const editable = !locked;
-  const showSave = !locked && can('lab_test', 'create');
-  const showApprove = !isCooking && !!test && !test.approved_at && can('qc', 'approve');
+  const canEnter = can('lab_test', 'create') || LAB_MODULES.some((m) => can(m, 'create'));   // the API checks this test's own right
+  const showSave = !locked && canEnter;
+  const status = !test ? 'PENDING' : test.approved_at ? (Number(test.qc_approved_qty) > 0 ? 'APPROVED' : 'REJECTED')
+    : (test.submit_state === 'SUBMITTED' || (test.submit_state == null && test.result === 'PASS')) ? 'WAITING_APPROVAL' : 'PENDING';
+  const canSubmitOnly = !!test && status === 'PENDING' && test.result === 'PASS' && canEnter;
 
   return (
     <ModalShell visible onDismiss={onClose} busy={busy} icon="flask-outline" maxWidth={1040}
@@ -246,18 +247,21 @@ const sieveTest = type === 'SIEVE';
           </Text>
         )}
         {types.length > 1 && <TabChips options={types.map((k) => ({ value: k, label: NAMES[k] }))} value={type} onChange={setType} />}
-        {!!test && <View style={{ alignSelf: 'flex-start', marginBottom: 8 }}><Badge tone={test.approved_at ? (Number(test.qc_approved_qty) > 0 ? 'ok' : 'danger') : 'warn'}
-          text={test.approved_at ? (Number(test.qc_approved_qty) > 0 ? 'Approved' : 'Rejected') : test.result} /></View>}
+        {!!test && (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 8 }}>
+            <Badge tone={STATUS_TONE[status]} text={STATUS_TEXT[status]} />
+            {test.result !== 'PENDING' && <Badge tone={test.result === 'PASS' ? 'ok' : test.result === 'FAIL' ? 'danger' : 'warn'} text={`Result: ${test.result}`} style={{ marginLeft: 8 }} />}
+            {!!test.qc_remarks && status === 'REJECTED' && <Text style={{ color: COLORS.danger, fontWeight: '700', marginLeft: 8 }}>{test.qc_remarks}</Text>}
+          </View>
+        )}
 
         {isMoist ? (
           <>
-            <Text style={st.stepH}>1 · Weigh the sample</Text>
+            <Text style={st.stepH}>1 · Weigh the sample (before drying)</Text>
             <View style={st.sheet}>
-              <WeighRow label="Empty dish" hint="tare weight" value={f.empty_dish_g ?? ''} onChange={setW('empty_dish_g')} editable={editable} autoFocus={editable && !f.empty_dish_g} onNext={() => rawRef.current && rawRef.current.focus()} />
-              <WeighRow sign="+" label="Raw material" hint={`sample weight, ${MOIST_MIN} to ${MOIST_MAX} g`} value={f.raw_g ?? ''} onChange={setW('raw_g')} editable={editable} inputRef={rawRef} onNext={() => afterRef.current && afterRef.current.focus()} />
-              <CalcRow sign="=" label="Total (dish + sample)" value={totalG == null ? '-' : `${totalG.toFixed(3)} g`} last />
+              <WeighRow label="Tare Weight" hint="empty dish + raw material" value={f.tare_g ?? ''} onChange={setW('tare_g')} editable={editable} autoFocus={editable && !f.tare_g} onNext={() => rawRef.current && rawRef.current.focus()} />
+              <WeighRow label="Raw Material Weight" hint="the sample alone" value={f.raw_g ?? ''} onChange={setW('raw_g')} editable={editable} inputRef={rawRef} onNext={() => afterRef.current && afterRef.current.focus()} last />
             </View>
-            {rawBad && <Text style={st.warn}>{`Raw material must be ${MOIST_MIN} to ${MOIST_MAX} g`}</Text>}
 
             <Text style={st.stepH}>2 · After 2 hours in the oven</Text>
             <View style={st.sheet}>
@@ -270,13 +274,13 @@ const sieveTest = type === 'SIEVE';
                 </View>
               ) : <CalcRow label="Start" value={f.started_at || '-'} />}
               <CalcRow label={editable ? 'Ready at' : 'End'} value={editable ? `${(f.ended_at || '').slice(11, 16) || '-'}${leftText(f.ended_at) ? `  ·  ${leftText(f.ended_at)}` : ''}` : (f.ended_at || '-')} />
-              <WeighRow label="Weight after oven" hint="dish + dried material" value={f.moisture_g ?? ''} onChange={setW('moisture_g')} editable={editable} inputRef={afterRef} />
+              <WeighRow label="After Drying Tare Weight" hint="empty dish + dried material" value={f.dried_g ?? ''} onChange={setW('dried_g')} editable={editable} inputRef={afterRef} />
               <WeighRow label="Oven temperature" unit="°C" value={f.temperature_c ?? ''} onChange={set('temperature_c')} editable={editable} last />
             </View>
             <View style={[st.moist, moistureP != null && { backgroundColor: COLORS.okBg, borderColor: COLORS.ok }]}>
               <View style={{ flex: 1 }}>
                 <Text style={st.moistL}>Moisture</Text>
-                <Text style={st.moistF}>{afterTooBig ? 'Weight after oven is more than total' : afterTooSmall ? 'Weight after oven is less than the empty dish' : '(total − after oven) ÷ raw material × 100'}</Text>
+                <Text style={st.moistF}>{mc.error || `(Tare − After drying tare) ÷ Raw material × 100${mc.result ? `  ·  loss ${mc.result.moisture_loss_g} g` : ''}`}</Text>
               </View>
               <Text style={[st.moistV, moistureP == null && { color: COLORS.grey }]}>{moistureP == null ? '-' : `${moistureP.toFixed(2)} %`}</Text>
             </View>
@@ -300,21 +304,20 @@ const sieveTest = type === 'SIEVE';
             {pairs(FIELDS[type] || []).map((pr, i) => (
               <FormRow key={i}>{pr.map(([k, label]) => field(k, label))}</FormRow>
             ))}
-            {isCooking && (sample.post_sensory_moisture || f.empty_dish_g) && (() => {
+            {isCooking && (sample.post_sensory_moisture || f.tare_g) && (() => {
               // Post-Sensory Moisture (recipe option): moisture of the cooked sample, typed with the cooking test
-              const a = parseFloat(f.empty_dish_g); const b = parseFloat(f.tar_g); const c = parseFloat(f.moisture_g);
-              const ok = b > a && c >= a && c <= b;
-              const pm = ok ? Math.round(((b - c) / (b - a)) * 10000) / 100 : null;
+              const pmc = moistureCalc(f);
+              const pm = pmc.result ? pmc.result.moisture_pct : null;
               return (
                 <View style={{ marginTop: 6 }}>
                   <Text style={st.stepH}>{`Post-Sensory moisture${sample.post_sensory_moisture ? ' (required by the recipe)' : ''}`}</Text>
                   <View style={st.sheet}>
-                    <WeighRow label="Empty dish" value={f.empty_dish_g ?? ''} onChange={set('empty_dish_g')} editable={editable} />
-                    <WeighRow label="Dish + sample" hint="before oven" value={f.tar_g ?? ''} onChange={set('tar_g')} editable={editable} />
-                    <WeighRow label="Dish + sample" hint="after oven" value={f.moisture_g ?? ''} onChange={set('moisture_g')} editable={editable} last />
+                    <WeighRow label="Tare Weight" hint="empty dish + raw material" value={f.tare_g ?? ''} onChange={set('tare_g')} editable={editable} />
+                    <WeighRow label="Raw Material Weight" hint="the sample alone" value={f.raw_g ?? ''} onChange={set('raw_g')} editable={editable} />
+                    <WeighRow label="After Drying Tare Weight" hint="empty dish + dried material" value={f.dried_g ?? ''} onChange={set('dried_g')} editable={editable} last />
                   </View>
                   <View style={[st.moist, pm != null && { backgroundColor: COLORS.okBg, borderColor: COLORS.ok }]}>
-                    <View style={{ flex: 1 }}><Text style={st.moistL}>Moisture</Text><Text style={st.moistF}>(before − after oven) ÷ (before oven − empty dish) × 100</Text></View>
+                    <View style={{ flex: 1 }}><Text style={st.moistL}>Moisture</Text><Text style={st.moistF}>{pmc.error || '(Tare − After drying tare) ÷ Raw material × 100'}</Text></View>
                     <Text style={[st.moistV, pm == null && { color: COLORS.grey }]}>{pm == null ? '-' : `${pm.toFixed(2)} %`}</Text>
                   </View>
                 </View>
@@ -355,15 +358,11 @@ const sieveTest = type === 'SIEVE';
         </View>
         <FormField label={isMoist ? 'Note (optional)' : 'Observations'} value={f.observations || ''} onChangeText={set('observations')} editable={!locked} maxLength={500} style={XL} />
         <ErrorBox text={err} />
-        {showSave && <Button mode="contained" loading={busy} disabled={busy} onPress={save} style={st.bigBtn} contentStyle={st.bigBtnC} labelStyle={st.bigBtnL}>Save result</Button>}
-        {showApprove && (
-          <View style={st.approve}>
-            <FormField label="Approval remarks (needed to reject)" value={f.remarks || ''} onChangeText={set('remarks')} maxLength={255} style={XL} />
-            {test.result === 'PASS' && <Button mode="contained" buttonColor={COLORS.green} disabled={busy} onPress={decide('approve')} style={st.bigBtn} contentStyle={st.bigBtnC} labelStyle={st.bigBtnL}>Approve saved result</Button>}
-            {test.result === 'PASS' && <Button textColor={COLORS.danger} disabled={busy || !f.remarks} onPress={decide('reject')} style={{ marginTop: 6 }} contentStyle={st.bigBtnC} labelStyle={{ fontSize: 16, fontWeight: '800' }}>Reject</Button>}
-          </View>
-        )}
-        {!!test && (['FAIL', 'HOLD'].includes(test.result) || (test.approved_at && !Number(test.qc_approved_qty))) && can('lab_test', 'edit')
+        {showSave && <Button mode="contained" loading={busy} disabled={busy} onPress={() => save(false)} style={st.bigBtn} contentStyle={st.bigBtnC} labelStyle={st.bigBtnL}>Save result</Button>}
+        {showSave && f.result === 'PASS' && <Button mode="contained" buttonColor={COLORS.green} loading={busy} disabled={busy} onPress={() => save(true)} style={st.bigBtn} contentStyle={st.bigBtnC} labelStyle={st.bigBtnL}>Save & Submit for Approval</Button>}
+        {!showSave && canSubmitOnly && <Button mode="contained" buttonColor={COLORS.green} loading={busy} disabled={busy} onPress={submitOnly} style={st.bigBtn} contentStyle={st.bigBtnC} labelStyle={st.bigBtnL}>Submit for Approval</Button>}
+        {status === 'WAITING_APPROVAL' && <Text style={{ fontSize: 14, fontWeight: '700', color: COLORS.info, marginTop: 8 }}>Waiting for approval in Lab Approvals (decided by an authorised approver, not the person who entered it).</Text>}
+        {!!test && (['FAIL', 'HOLD'].includes(test.result) || (test.approved_at && !Number(test.qc_approved_qty))) && (can('lab_test', 'edit') || LAB_MODULES.some((m) => can(m, 'edit')))
           && <Button icon="refresh" disabled={busy} onPress={retest} contentStyle={st.bigBtnC} labelStyle={{ fontSize: 16, fontWeight: '800' }}>Retest</Button>}
         {sample.stage === 'POST_BLEND' && <FinalCard sample={sample} onFinal={onFinal} />}
       </View>

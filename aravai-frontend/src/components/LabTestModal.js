@@ -6,7 +6,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { View, StyleSheet, TextInput, Pressable } from 'react-native';
 import { Text, Button } from 'react-native-paper';
 import api, { errMsg } from '../api';
-import { useAuth } from '../AuthContext';
+import { useAuth, LAB_MODULES } from '../AuthContext';
 import { useUi } from '../ui';
 import Badge from './Badge';
 import ModalShell from './ModalShell';
@@ -130,7 +130,7 @@ const autoResult = (p) => p;
   const setW = (k) => (v) => setF((p) => autoResult({ ...p, [k]: v }));
   const setStart = (date, time) => setF((p) => { const st = `${date || ''} ${time || ''}`.trim() === '' ? '' : `${date || ''} ${time || ''}`; return { ...p, started_at: st, ended_at: endOf(st) }; });
   // a pre-batch test that passed but is not yet approved can still be corrected (tare / final weight typed late)
-  const editable = t && t.is_current && (['PENDING', 'HOLD'].includes(t.result) || (t.stage === 'PRE_BATCH' && t.result === 'PASS' && !t.approved_at)) && can('lab_test', 'create');
+  const editable = t && t.is_current && (['PENDING', 'HOLD'].includes(t.result) || (t.stage === 'PRE_BATCH' && t.result === 'PASS' && !t.approved_at)) && (can('lab_test', 'create') || LAB_MODULES.some((m) => can(m, 'create')));   // the API checks the test's own right
   const run = async (fn, msg) => {
     setBusy(true); setErr('');
     try { const r = await fn(); onChanged && onChanged(); if (msg) toast(msg); return r; } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); }
@@ -147,12 +147,10 @@ const autoResult = (p) => p;
   const isPre = !!t && t.stage === 'PRE_BATCH';
     const selectMode = !!t && t.stage === 'RAW_MATERIAL' && t.test_mode === 'SELECT';
   const approve = () => run(async () => {
-    if (isPre) { await api.post(`/prebatch/tests/${id}/approve`, { remarks: qcNote || undefined }); await load(); return true; }
     fill((await api.post(`/lab-tests/${id}/qc-approve`, { approved_qty: qcQty, remarks: qcNote || undefined })).data.data);
     return true;
   }, isPre ? 'Lab approved' : 'QC approved').then(closeIf);
   const reject = () => run(async () => {
-    if (isPre) { await api.post(`/prebatch/tests/${id}/reject`, { remarks: qcNote }); await load(); return true; }
     fill((await api.post(`/lab-tests/${id}/qc-reject`, { remarks: qcNote })).data.data);
     return true;
   }, isPre ? 'Lab rejected - retest or change the stock lot' : 'QC rejected').then(closeIf);
@@ -301,7 +299,8 @@ const autoResult = (p) => p;
 )}
 </>)}
 
-            {waitingQc && can('qc', 'approve') && (
+            {waitingQc && isPre && <Text style={[s.sub, { marginTop: 10 }]}>Waiting for approval. An authorised approver decides it in Lab Approvals (not the person who entered it).</Text>}
+            {waitingQc && !isPre && can('qc', 'approve') && (
               <View style={s.box}>
                 <Text style={s.sec}>{isPre ? 'LAB APPROVAL' : 'QC DECISION'}</Text>
                 {!isPre && <FormField label={`Approved quantity (kg, max ${fmt(t.output_weight)})`} numeric value={qcQty} onChangeText={setQcQty} />}

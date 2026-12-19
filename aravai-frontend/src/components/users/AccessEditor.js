@@ -6,7 +6,7 @@ import useLayout from '../../hooks/useLayout';
 import { COLORS, FONT } from '../../theme';
 
 const GOLD = COLORS.accentDeep;
-const ACTION_ICON = { view: 'eye-outline', create: 'plus', edit: 'pencil-outline', delete: 'delete-outline', approve: 'check-decagram' };
+const ACTION_ICON = { view: 'eye-outline', create: 'plus', edit: 'pencil-outline', delete: 'delete-outline', approve: 'check-decagram', reject: 'close-octagon-outline' };
 
 // ---------- matrix helpers: {module: {view, create, edit, delete, approve}} ----------
 export const modulesOf = (catalog) => catalog.groups.flatMap((g) => g.modules);
@@ -160,14 +160,14 @@ export default function AccessEditor({ catalog, value, onChange, readOnly, roles
                     {m.actions.map((a) => {
                       const onA = !!p[a];
                       const isAp = a === 'approve';
-                      const color = isAp ? GOLD : COLORS.green;
+                      const color = isAp ? GOLD : a === 'reject' ? COLORS.danger : COLORS.green;
                       const locked = a === 'view' && onA && !!need;
                       return (
                         <Pressable key={a} disabled={readOnly} onPress={() => toggle(m, a)} accessibilityRole="switch" accessibilityState={{ checked: onA }}
                           accessibilityLabel={`${m.label} ${a}`}
                           style={({ hovered }) => [s.pill, onA ? { backgroundColor: color, borderColor: color } : null, hovered && !readOnly && !onA && { borderColor: color }]}>
                           <MCI name={locked ? 'lock' : onA ? 'check' : ACTION_ICON[a]} size={14} color={onA ? '#fff' : COLORS.grey} />
-                          <Text style={[s.pillText, onA && { color: '#fff' }]}>{catalog.actions.find((x) => x.key === a)?.label || a}</Text>
+                          <Text style={[s.pillText, onA && { color: '#fff' }]}>{(catalog.action_labels && catalog.action_labels[a]) || a}</Text>
                         </Pressable>
                       );
                     })}

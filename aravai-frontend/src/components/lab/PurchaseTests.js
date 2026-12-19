@@ -6,6 +6,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { View, Pressable, StyleSheet } from 'react-native';
 import { Text, Button } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
+import { moistureCalc, moistureFields } from './labStatus';
 import api, { errMsg } from '../../api';
 import FormField from '../FormField';
 import FormRow from '../FormRow';
@@ -86,7 +87,9 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
   useEffect(() => {
     const inputs = (code) => obj(saved[code] && saved[code].inputs_json);
     const st = stamp(new Date());
-    setMoist({ temperature_c: '135', started_at: st, ended_at: endOf(st), ...inputs('MOISTURE') });
+    const mi = inputs('MOISTURE');   // old saved readings (empty dish / dish + sample / after) are shown as the three standard weights
+    const { empty_dish_g, tar_g, moisture_g, ...restM } = mi;   // eslint-disable-line no-unused-vars
+    setMoist({ temperature_c: '135', started_at: st, ended_at: endOf(st), ...restM, ...moistureFields(mi) });
     setSpecial(specialInputs(SPECIAL, Object.fromEntries(SPECIAL.map((c) => [c, inputs(c)]))));
     const sv = sieveInfo.sieve || {}; const b = sieveInfo.bulk_density || {};
     setSieve({ sample_g: sv.sample_g == null ? '' : String(sv.sample_g), rows: withRows(sv.rows, t.sieve_rows) });
@@ -110,10 +113,9 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
   const saveSection = (section) => saveOne('SIEVE', { section, inputs: section === 'SIEVE' ? { sieve } : { bulk_density: bd } }, section === 'SIEVE' ? 'SIEVE:S' : 'SIEVE:B');
 
   // live moisture preview (the server recalculates on Save)
-  const d = n(moist.empty_dish_g); const tar = n(moist.tar_g); const aft = n(moist.moisture_g);
-  const sample = Number.isFinite(d) && Number.isFinite(tar) ? r3(tar - d) : null;
-  const loss = Number.isFinite(tar) && Number.isFinite(aft) ? r3(tar - aft) : null;
-  const pct = sample > 0 && loss != null && aft >= d && aft <= tar ? r2((loss / sample) * 100) : null;
+  const mcalc = moistureCalc(moist);
+  const loss = mcalc.result ? mcalc.result.moisture_loss_g : null;
+  const pct = mcalc.result ? mcalc.result.moisture_pct : null;
   const setM = (k) => (v) => setMoist((p) => ({ ...p, [k]: v }));
   const setStart = (date, time) => setMoist((p) => { const x = `${date || ''} ${time || ''}`.trim() ? `${date || ''} ${time || ''}` : ''; return { ...p, started_at: x, ended_at: endOf(x) }; });
   const rowSetter = (set) => (i, k) => (v) => set((p) => ({ ...p, rows: p.rows.map((r, x) => (x === i ? { ...r, [k]: v } : r)) }));
@@ -167,11 +169,11 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
       {tab === 'MOISTURE' && (
         <View style={s.card}>
           <FormRow>
-            <FormField label="Empty dish weight (g)" numeric value={String(moist.empty_dish_g ?? '')} onChangeText={setM('empty_dish_g')} editable={!locked} />
-            <FormField label="Dish + raw material (g)" numeric value={String(moist.tar_g ?? '')} onChangeText={setM('tar_g')} editable={!locked} />
+            <FormField label="Tare Weight (g) *" hint="Empty dish + raw material, before drying" numeric value={String(moist.tare_g ?? '')} onChangeText={setM('tare_g')} editable={!locked} />
+            <FormField label="Raw Material Weight (g) *" hint="The sample alone" numeric value={String(moist.raw_g ?? '')} onChangeText={setM('raw_g')} editable={!locked} />
           </FormRow>
           <FormRow>
-            <FormField label="After drying: dish + dried material (g)" numeric value={String(moist.moisture_g ?? '')} onChangeText={setM('moisture_g')} editable={!locked} />
+            <FormField label="After Drying Tare Weight (g) *" hint="Empty dish + dried material" numeric value={String(moist.dried_g ?? '')} onChangeText={setM('dried_g')} editable={!locked} />
             <FormField label="Drying temperature (°C)" numeric value={String(moist.temperature_c ?? '')} onChangeText={setM('temperature_c')} editable={!locked} />
           </FormRow>
           {!locked && (
@@ -184,7 +186,7 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
           <View style={[s.big, pct != null && { backgroundColor: COLORS.okBg, borderColor: '#BFE6D2' }]}>
             <View style={{ flex: 1 }}>
               <Text style={s.bigL}>Moisture</Text>
-              <Text style={s.bigF}>{`Sample ${sample == null ? '-' : sample.toFixed(3)} g · loss ${loss == null ? '-' : loss.toFixed(3)} g`}</Text>
+              <Text style={s.bigF}>{mcalc.error || `Loss ${loss == null ? '-' : loss.toFixed(3)} g = Tare - After drying tare · Moisture % = Loss / Raw material x 100`}</Text>
             </View>
             <Text style={[s.bigV, pct == null && { color: COLORS.grey }]}>{pct == null ? '-' : `${pct.toFixed(2)} %`}</Text>
           </View>

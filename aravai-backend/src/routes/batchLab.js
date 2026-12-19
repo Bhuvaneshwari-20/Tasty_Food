@@ -4,6 +4,6 @@ const c = require('../controllers/batchLabController');
 const { authenticate, authorizeAny } = require('../middleware/auth');
 
 router.use(authenticate);
-router.get('/batch/:batchId', authorizeAny(['lab_test', 'batching', 'qc'], 'view'), c.status);
-router.post('/details/:detailId/sample', authorizeAny(['lab_test', 'batching'], 'create'), c.sample);
+router.get('/batch/:batchId', authorizeAny(['lab_test', 'batching', 'qc', 'lab_post_batch_moisture'], 'view'), c.status);
+router.post('/details/:detailId/sample', authorizeAny(['lab_test', 'batching', 'lab_post_batch_moisture'], 'create'), c.sample);
 module.exports = router;

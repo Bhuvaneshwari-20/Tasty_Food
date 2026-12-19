@@ -21,6 +21,7 @@ export const MENU = [
   M('recipe', 'Recipe Management', 'RecipeList'),
   M('filtering', 'Filtering', 'FilteringList'),
   M('prebatch', 'Pre Sensory Process', 'PreBatchList'),          // before Batching (screens/production/PreBatchScreen.js)
+  M('lab_approvals', 'Lab Approvals', 'LabApprovals'),            // approval queue of every lab test (screens/lab/LabApprovalsScreen.js)
   M('moisture_test', 'Moisture Test', 'MoistureTestList'), 
   M('batching', 'Batching', 'BatchList'),
   M('roasting', 'Roasting', 'RoastingList'),
@@ -105,6 +106,7 @@ export const GROUPS = [
     color: '#B8261A',
     modules: [
       'prebatch',
+      'lab_approvals',
       'qc',
       'batching',
       'moisture_test',

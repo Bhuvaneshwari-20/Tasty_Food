@@ -12,6 +12,7 @@ import { ErrorBox } from './FormBits';
 import { LabStateBadge, LAB_TONE, PlanStatusBox } from './LabStateBadge';
 import LabTestModal from './LabTestModal';
 import LotPickerModal from './LotPickerModal';
+import PreSensoryTabs from './lab/PreSensoryTabs';
 import { COLORS, fmt } from '../theme';
 
 const fac = (u) => (String(u || '').toUpperCase() === 'GRAM' ? 1000 : 1);
@@ -29,7 +30,7 @@ function Tile({ label, value, note, done, bad }) {
 }
 
 
-export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
+export default function PreBatchDetailModal({ id, onDismiss, onChanged, navigation }) {
   const { can } = useAuth();
   const { toast } = useUi();
   const [p, setP] = useState(null);
@@ -54,14 +55,13 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
     setBusy(true); setErr('');
     try { await fn(); await load(); onChanged && onChanged(); if (msg) toast(msg); setForm(null); setReason(''); } catch (e) { setErr(errMsg(e)); toast(errMsg(e)); } finally { setBusy(false); }
   };
-  const approveAll = () => run(async () => { for (const a of awaiting) await api.post(`/prebatch/tests/${a.lab.test_id}/approve`, {}); }, 'Approved - this plan can now be used in Batching');
+
   const retest = (a) => run(() => api.post(`/lab-tests/${a.lab.test_id}/retest`, {}), 'Retest created (previous attempt kept in history)');
     const confirmSample = (a) => run(() => api.post(`/prebatch/allocations/${a.id}/sample`, {}), 'Sample taken - deducted from the lot');
   const ask = (f) => { setForm(f); setReason(''); setErr(''); };
   const submit = () => {
     const r = reason.trim();
     if (!r) { setErr('Enter the reason'); return; }
-    if (form.kind === 'reject') return run(() => api.post(`/prebatch/tests/${form.testId}/reject`, { remarks: r }), 'Rejected - retest or change the stock lot');
     if (form.kind === 'invalidate') return run(() => api.post(`/prebatch/lots/${form.lotId}/invalidate`, { reason: r }), 'Lot approval withdrawn - a new test is needed');
     return run(() => api.post(`/prebatch/${id}/cancel`, { reason: r }), 'Plan cancelled');
   };
@@ -87,12 +87,14 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
         {!!p && (
           <>
             <PlanStatusBox plan={p} compact style={{ marginTop: 0 }} />
-            {awaiting.length > 0 && can('qc', 'approve') && (
-              <Button mode="contained" icon="check-circle-outline" buttonColor={COLORS.green} loading={busy} disabled={busy} onPress={approveAll} style={{ alignSelf: 'flex-start', marginTop: 10 }}>
-                Approve
+            {p.lab_mode === 'SPLIT' && <PreSensoryTabs plan={p} onChanged={changed} navigation={navigation} />}
+            {/* old plans (one combined test per lot): approval moved to Lab Approvals, decided by the Pre-Sensory Cooking approvers */}
+            {p.lab_mode !== 'SPLIT' && awaiting.length > 0 && navigation && (can('lab_pre_cooking', 'approve') || can('lab_pre_cooking', 'reject')) && (
+              <Button mode="contained" icon="clipboard-check-outline" buttonColor={COLORS.green} onPress={() => navigation.navigate('LabApprovals', { module: 'lab_pre_cooking' })} style={{ alignSelf: 'flex-start', marginTop: 10 }}>
+                {`Open Lab Approvals (${awaiting.length} waiting)`}
               </Button>
             )}
-            {(p.items || []).map((it) => {
+            {p.lab_mode !== 'SPLIT' && (p.items || []).map((it) => {
               const f = fac(it.unit);
                const tone = TONE[LAB_TONE[it.state] || 'warn'];
 
@@ -114,7 +116,7 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
                     const taken = a.sample_status === 'COLLECTED';
                     const smp = (p.samples || []).find((x) => x.lab_test_id === lab.test_id);
                     const decided = !!lab.approved_at;
-                    const canTake = !po && !!lab.test_id && a.sample_status === 'PENDING' && !decided && open && (can('prebatch', 'create') || can('lab_test', 'create'));
+                    const canTake = !po && !!lab.test_id && a.sample_status === 'PENDING' && !decided && open && (can('prebatch', 'create') || can('lab_pre_cooking', 'create'));
 
                     return (
                       <View key={a.id} style={s.lot}>
@@ -157,11 +159,8 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged }) {
                              {canTake && <Button compact mode="contained" icon="test-tube" buttonColor={COLORS.primary} textColor="#fff" loading={busy} disabled={busy} onPress={() => confirmSample(a)} style={s.btn}>Confirm sample taken</Button>}
 
                             {!po && !!lab.test_id && <Button compact mode="outlined" icon="flask-outline" onPress={() => setTestId(lab.test_id)} style={s.btn}>Open test</Button>}
-                            {!po && !!lab.test_id && (['FAIL', 'HOLD'].includes(lab.state)) && can('lab_test', 'edit') && (
+                            {!po && !!lab.test_id && (['FAIL', 'HOLD'].includes(lab.state) || lab.rejected) && (can('lab_pre_cooking', 'edit') || can('lab_test', 'edit')) && (
                               <Button compact mode="outlined" icon="refresh" disabled={busy} onPress={() => retest(a)} style={s.btn}>Retest</Button>
-                            )}
-                            {can('qc', 'approve') && (
-                              <Button compact mode="text" textColor={COLORS.danger} disabled={busy} onPress={() => ask({ kind: 'invalidate', key: a.id, lotId: a.lot_id })} style={s.btn}>Invalidate lot</Button>
                             )}
                           </View>
                         )}

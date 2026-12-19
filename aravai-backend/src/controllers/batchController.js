@@ -7,7 +7,14 @@ exports.staff = wrap(() => svc.staff());
 exports.weighingMachines = wrap(() => svc.weighingMachines());
 exports.verifyMachine = wrap((req) => svc.verifyMachine(req.body));
 exports.get = wrap((req) => svc.getById(req.params.id));
-exports.start = wrap((req) => svc.start(req.body, req.user.id, req.ip), 201);
+exports.start = wrap(async (req) => {
+  try { return await svc.start(req.body, req.user.id, req.ip); }
+  catch (e) {
+    // Pre-Sensory approval still pending: tell the approvers (after the rollback; never changes the error the user sees)
+    if (e && e.labBlock && e.labBlock.pending.length) await require('../services/labNotify').productionBlocked(e.labBlock.plan, e.labBlock.pending, req.user.id);
+    throw e;
+  }
+}, 201);
 exports.addBatching = wrap((req) => svc.addBatching(req.params.id, req.body, req.user, req.ip), 201);
 exports.addExtraMaterial = wrap((req) => svc.addExtraMaterial(req.params.id, req.body, req.user, req.ip), 201);
 exports.updateMaterial = wrap((req) => svc.updateMaterial(req.params.id, req.params.materialId, req.body, req.user, req.ip));

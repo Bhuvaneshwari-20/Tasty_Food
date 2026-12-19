@@ -27,7 +27,7 @@ async function allowedAny(user, modules, action = 'view') {
 }
 const allowed = (user, module, action = 'view') => allowedAny(user, [module], action);
 
-const ROW_COLS = 'module, can_view, can_create, can_edit, can_delete, can_approve';
+const ROW_COLS = 'module, can_view, can_create, can_edit, can_delete, can_approve, can_reject';
 
 // What the app gets at login (/auth/me): 'ALL' or permission rows
 async function permissionRows(user) {

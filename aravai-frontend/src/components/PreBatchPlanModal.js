@@ -9,6 +9,7 @@ import { View, TextInput, Pressable, StyleSheet } from 'react-native';
 import { Text, ActivityIndicator } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import api, { errMsg } from '../api';
+import { moistureCalc } from './lab/labStatus';
 import ModalShell from './ModalShell';
 import SelectField from './SelectField';
 import FormField from './FormField';
@@ -24,18 +25,9 @@ const fetchRecipe = async (productId) => {
   if (!l.length) return null;
   return (await api.get(`/recipes/${l[0].id}`)).data.data;
 };
-// moisture % = (before oven - after oven) / (before oven - empty dish) x 100
-export const moistPct = (m = {}) => {
-  const [a, b, c] = [m.tare, m.total, m.final].map((x) => (x === '' || x == null ? NaN : Number(x)));
-  return b > a && c >= a && c <= b ? Math.round(((b - c) / (b - a)) * 10000) / 100 : null;
-};
-const moistError = (m = {}) => {
-  const [a, b, c] = [m.tare, m.total, m.final].map((x) => (x === '' || x == null ? NaN : Number(x)));
-  if (Number.isFinite(a) && Number.isFinite(b) && b <= a) return 'Dish + sample must be more than the empty dish';
-  if (Number.isFinite(b) && Number.isFinite(c) && c > b) return 'After-oven weight cannot be more than before oven';
-  if (Number.isFinite(a) && Number.isFinite(c) && c < a) return 'After-oven weight cannot be less than the empty dish';
-  return '';
-};
+// the standard Moisture Test (same as every other stage): Tare (dish + raw material), Raw material weight, After drying tare (dish + dried material)
+export const moistPct = (m = {}) => { const c = moistureCalc(m); return c.result ? c.result.moisture_pct : null; };
+const moistError = (m = {}) => moistureCalc(m).error || '';
 
 function Weigh({ label, hint, value, onChange }) {
   return (
@@ -58,7 +50,7 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
   const [need, setNeed] = useState({ pre_sensory: false, pre_sensory_moisture: true });
   const [rows, setRows] = useState({});     // material_id -> { on, g }
   const [cook, setCook] = useState({});     // material_id -> observations
-  const [moist, setMoist] = useState({});   // material_id -> { tare, total, final } grams
+  const [moist, setMoist] = useState({});   // material_id -> { tare_g, raw_g, dried_g } grams
   const [tab, setTab] = useState('sample');
   const [notes, setNotes] = useState('');
   const [loading, setLoading] = useState(false);
@@ -125,7 +117,7 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
           const m = moist[i.material_id] || {};
           return { material_id: i.material_id, sample_qty: Number(rows[i.material_id].g), sample_unit: 'GRAM',
             observations: (cook[i.material_id] || '').trim() || undefined,
-            tare_weight_g: m.tare || undefined, total_weight_g: m.total || undefined, final_weight_g: m.final || undefined };
+            tare_g: m.tare_g || undefined, raw_g: m.raw_g || undefined, dried_g: m.dried_g || undefined };
         }),
       });
       setSaving(false); savingRef.current = false;
@@ -223,15 +215,15 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
                   <View key={i.material_id} style={[s.card, !!we && { borderColor: COLORS.danger }]}>
                     {nameRow(i, <View style={[s.pctBox, pct != null && { backgroundColor: COLORS.okBg }]}><Text style={[s.pct, pct == null && { color: COLORS.grey }]}>{pct != null ? `${pct} %` : '- %'}</Text></View>)}
                     <View style={s.sheet}>
-                      <Weigh label="Empty dish" value={m.tare} onChange={setM(i.material_id, 'tare')} />
-                      <Weigh label="Dish + sample" hint="Before oven" value={m.total} onChange={setM(i.material_id, 'total')} />
-                      <Weigh label="Dish + sample" hint="After oven" value={m.final} onChange={setM(i.material_id, 'final')} />
+                      <Weigh label="Tare Weight" hint="Empty dish + raw material" value={m.tare_g} onChange={setM(i.material_id, 'tare_g')} />
+                      <Weigh label="Raw Material Weight" hint="The sample alone" value={m.raw_g} onChange={setM(i.material_id, 'raw_g')} />
+                      <Weigh label="After Drying Tare Weight" hint="Empty dish + dried material" value={m.dried_g} onChange={setM(i.material_id, 'dried_g')} />
                     </View>
                     {!!we && <Text style={s.err}>{we}</Text>}
                   </View>
                 );
               })}
-              {!!chosen.length && <Text style={s.hint}>Moisture % = (before oven − after oven) ÷ (before oven − empty dish) × 100</Text>}
+              {!!chosen.length && <Text style={s.hint}>Moisture % = (Tare − After drying tare) ÷ Raw material weight × 100. Saved to the separate Pre-Sensory Moisture test (submit it for approval in the plan).</Text>}
             </>)}
 
             <View style={{ marginTop: 12 }}>

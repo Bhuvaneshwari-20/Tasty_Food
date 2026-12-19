@@ -10,8 +10,8 @@ exports.updateConfig = wrap((req) => svc.updateConfig(req.params.id, req.body, r
 exports.list = wrap((req) => svc.list(req.query));
 exports.get = wrap((req) => svc.get(req.params.id));
 exports.createRawMaterial = wrap((req) => svc.createRawMaterial(req.body, req.user.id, req.ip), 201);
-exports.saveResults = wrap((req) => svc.saveResults(req.params.id, req.body, req.user.id, req.ip));
-exports.retest = wrap((req) => svc.retest(req.params.id, req.body, req.user.id, req.ip), 201);
+exports.saveResults = wrap((req) => svc.saveResults(req.params.id, req.body, req.user.id, req.ip, req.user));
+exports.retest = wrap((req) => svc.retest(req.params.id, req.body, req.user.id, req.ip, req.user), 201);
 exports.qcApprove = wrap((req) => svc.qcApprove(req.params.id, req.body, req.user.id, req.ip));
 exports.qcReject = wrap((req) => svc.qcReject(req.params.id, req.body, req.user.id, req.ip));
 exports.grnQcList = wrap((req) => grn.qcList(req.query));

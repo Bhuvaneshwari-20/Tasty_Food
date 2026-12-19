@@ -8,6 +8,8 @@ const { audit } = require('../utils/audit');
 const AppError = require('../utils/AppError');
 const v = require('../utils/validate');
 const P = require('../utils/purchaseCommon');
+const labMods = require('../utils/labModules');
+const approvals = () => require('./labApprovalService');   // lazy: avoids a circular import
 const S = require('../utils/labSpecial');
 const orders = require('./purchaseOrderService');
 const F = require('../utils/labFormulas');
@@ -114,8 +116,9 @@ function calcComponent(code, x) {
   x = x || {};
   try {
     if (code === 'MOISTURE') {
-      const ok = ['empty_dish_g', 'tar_g', 'moisture_g'].every((k) => filled(x[k]));
-      return ok ? { complete: true, results: F.moisture(x) } : { complete: false };
+      const mi = F.moistureInput(x);   // standard three weights (old saved keys are read too)
+      const ok = ['tare_g', 'raw_g', 'dried_g'].every((k) => filled(mi[k]));
+      return ok ? { complete: true, results: F.moisture(mi) } : { complete: false };
     }
     if (code === 'SIEVE') {
       // two independent sections, each with its OWN sample weight (typed by the user, never a fixed 500 g)
@@ -259,9 +262,10 @@ async function saveSelected(conn, t, body, userId, ip) {
   const mc = by.get('MOISTURE');
   if (mc) {
     const mi = jsonOf(mc.inputs_json) || {}; const mr = jsonOf(mc.results_json);
-    tare = optNum(mi.empty_dish_g, 'Empty dish weight', { max: 100000 });
-    total = optNum(mi.tar_g, 'Tar weight', { max: 100000 });
-    finalW = optNum(mi.moisture_g, 'Weight after drying', { max: 100000 });
+    const std = F.moistureInput(mi);   // old columns: tare_weight_g = empty dish, total_weight_g = dish + sample, final_weight_g = after drying
+    total = optNum(std.tare_g, 'Tare weight', { max: 100000 });
+    finalW = optNum(std.dried_g, 'After drying tare weight', { max: 100000 });
+    tare = total != null && filled(std.raw_g) ? P.r3(total - Number(std.raw_g)) : null;
     temp = optNum(mi.temperature_c, 'Temperature', { max: 5000 });
     started = dt(mi.started_at, 'Drying start time'); ended = dt(mi.ended_at, 'Drying end time');
     if (started && ended && ms(ended) < ms(started)) throw new AppError('Drying end time cannot be before the start time');
@@ -737,9 +741,11 @@ async function createForPo(conn, poId, userId, ip) {
 }
 
 /* =============================== Record results =============================== */
-async function saveResults(idRaw, body, userId, ip) {
+async function saveResults(idRaw, body, userId, ip, user = null) {
   const id = v.toId(idRaw, 'lab test');
-  return withTransaction(async (conn) => {
+  let toAlert = null;   // test submitted in this save: alert the approvers after the commit
+  let before = null;    // result before this save (raw material PASS alert)
+  const out = await withTransaction(async (conn) => {
     const [[t]] = await conn.query(
       `SELECT *, DATE_FORMAT(started_at, '%Y-%m-%d %H:%i:%s') AS started_s, DATE_FORMAT(ended_at, '%Y-%m-%d %H:%i:%s') AS ended_s
          FROM lab_tests WHERE id = ? FOR UPDATE`, [id]);
@@ -749,7 +755,21 @@ async function saveResults(idRaw, body, userId, ip) {
     // a pre-batch test that passed but is still waiting for lab approval can still be corrected
     const correctable = t.stage === 'PRE_BATCH' && t.result === 'PASS' && !t.approved_at;
     if (!['PENDING', 'HOLD'].includes(t.result) && !correctable) throw new AppError(`Result is already ${t.result.replace(/_/g, ' ')}. Use Retest to test again`);
-    if (t.test_mode === 'SELECT') return saveSelected(conn, t, body, userId, ip);   // new purchase tests: one result per selected test
+    const LT = await labMods.loadTest(conn, id, true);
+    await approvals().assertCanSave(user, LT);           // right of THIS test's module (Cooking, Moisture, Raw Material ...)
+    before = t.result;
+    const wasEntered = !!t.tested_by;
+    const submitNow = approvals().wantsSubmit(body) && approvals().DECIDED_HERE.includes(t.stage);
+    if (t.test_mode === 'SELECT') {                        // new purchase tests: one result per selected test
+      const r = await saveSelected(conn, t, body, userId, ip);
+      await approvals().afterSave(conn, user, id, { wasEntered });
+      return r;
+    }
+    if (t.stage === 'PRE_BATCH' && t.test_type) {          // Pre-Sensory Cooking / Pre-Sensory Moisture: separate records and approvals
+      await savePreSensory(conn, t, body, userId, ip);
+      toAlert = await approvals().afterSave(conn, user, id, { submit: submitNow, wasEntered });
+      return get(id, conn);
+    }
     const has = (k) => body[k] !== undefined;
     const isPre = t.stage === 'PRE_BATCH';   // cooking / sensory check: legacy moisture columns are kept as saved, never edited
     const sample = has('sample_weight_g') ? optNum(body.sample_weight_g, 'Sample weight', { max: 100000 }) : toNum(t.sample_weight_g);
@@ -854,14 +874,64 @@ async function saveResults(idRaw, body, userId, ip) {
         "UPDATE batch_master SET fp_qc_status = ? WHERE id = ? AND fp_qc_status IN ('NOT_STARTED','PENDING','HOLD','REJECTED')", [FP_STATUS[result], t.batch_id]);
     }
     await audit({ userId, action: 'UPDATE', table: 'lab_tests', recordId: id, oldValues: { result: t.result }, newValues: { result, sample, tare, total, final: finalW, moisture, temp, duration }, ip }, conn);
+    toAlert = await approvals().afterSave(conn, user, id, { submit: submitNow, wasEntered });
     return get(id, conn);
   });
+  if (toAlert) await require('./labNotify').submitted(toAlert, userId);
+  if (out && out.stage === 'RAW_MATERIAL' && out.result === 'PASS' && before !== 'PASS') await require('./labNotify').rawReady(out, userId);
+  return out;
+}
+
+// Pre-Sensory, new plans: two tests per stock lot, each saved / submitted / approved on its own.
+//   COOKING  : manual cooking observations + PASS / FAIL / HOLD. PASS needs the lot's sample (taken once, from Pre Sensory plan).
+//   MOISTURE : the standard three weights (labFormulas.moisture). Uses the same lot sample: nothing more leaves the stock.
+async function savePreSensory(conn, t, body, userId, ip) {
+  const has = (k) => body[k] !== undefined;
+  const type = String(t.test_type).toUpperCase();
+  const observations = has('observations') ? v.optStr(body.observations, 'Observations', 500) : t.observations;
+  const result = has('result') ? P.enumOf(body.result, ['PENDING', 'PASS', 'FAIL', 'HOLD'], 'Result') : t.result;
+  const [[smp]] = await conn.query('SELECT id FROM prebatch_samples WHERE plan_id = ? AND lot_id = ? LIMIT 1', [t.plan_id, t.lot_id]);
+  if (type === 'COOKING') {
+    if (result === 'PASS') {
+      if (!String(observations || '').trim()) throw new AppError('Enter the cooking test observations before marking PASS');
+      const [[own]] = await conn.query('SELECT id FROM prebatch_samples WHERE lab_test_id = ? LIMIT 1', [t.id]);   // one sample per cooking attempt
+      if (!own) throw new AppError('Take the sample for THIS attempt from the stock lot first (Pre Sensory plan > Confirm sample taken), then record the result', 409);
+    }
+    await conn.query(
+      `UPDATE lab_tests SET observations = ?, result = ?, tested_by = ?, started_at = COALESCE(started_at, NOW()), ended_at = IF(? IN ('PASS','FAIL'), NOW(), ended_at),
+              submit_state = 'DRAFT', submitted_by = NULL, submitted_at = NULL WHERE id = ?`, [observations, result, userId, result, t.id]);
+    await audit({ userId, action: 'UPDATE', table: 'lab_tests', recordId: t.id, oldValues: { result: t.result }, newValues: { test: 'PRE_SENSORY_COOKING', result, observations }, ip }, conn);
+    return;
+  }
+  // MOISTURE
+  const saved = jsonOf(t.inputs_json) || {};
+  const raw = F.moistureInput({ ...saved, ...body });
+  // drying takes hours: the first two weights can be saved before the dried weight exists. All three are checked once complete, and before PASS / FAIL.
+  for (const k of ['tare_g', 'raw_g', 'dried_g']) if (filled(raw[k]) && !(Number(raw[k]) > 0)) throw new AppError('Weights must be numbers more than 0');
+  const complete = ['tare_g', 'raw_g', 'dried_g'].every((k) => filled(raw[k]));
+  let calc = null;
+  if (complete || result === 'PASS' || result === 'FAIL') {
+    try { calc = F.moisture(raw); } catch (e) { throw new AppError(e.message); }
+  }
+  if (result === 'PASS') {
+    if (!smp) throw new AppError('Take the lot sample first (Pre Sensory plan > Confirm sample taken), then record the moisture', 409);
+    const lim = await moistureLimit(conn, t);
+    if (lim != null && calc.moisture_pct > lim + 1e-9) throw new AppError(`Moisture ${calc.moisture_pct}% is above the allowed ${lim}%. It cannot be marked PASS (mark FAIL or HOLD)`);
+  }
+  await conn.query(
+    `UPDATE lab_tests SET inputs_json = ?, results_json = ?, sample_weight_g = ?, tare_weight_g = ?, total_weight_g = ?, final_weight_g = ?, moisture_pct = ?,
+            observations = ?, result = ?, tested_by = ?, started_at = COALESCE(started_at, NOW()), ended_at = IF(? IN ('PASS','FAIL'), NOW(), ended_at),
+            submit_state = 'DRAFT', submitted_by = NULL, submitted_at = NULL WHERE id = ?`,
+    [JSON.stringify({ tare_g: raw.tare_g ?? null, raw_g: raw.raw_g ?? null, dried_g: raw.dried_g ?? null }), calc ? JSON.stringify(calc) : null,
+      calc ? calc.raw_g : t.sample_weight_g, calc ? calc.empty_dish_g : t.tare_weight_g, calc ? calc.tare_g : t.total_weight_g, calc ? calc.dried_g : t.final_weight_g,
+      calc ? calc.moisture_pct : null, observations, result, userId, result, t.id]);
+  await audit({ userId, action: 'UPDATE', table: 'lab_tests', recordId: t.id, oldValues: { result: t.result, inputs: t.inputs_json }, newValues: { test: 'PRE_SENSORY_MOISTURE', result, ...(calc || {}) }, ip }, conn);
 }
 
 // Pre-batching (Pre Sensory) test of ONE stock lot. One current test per lot PER PLAN (active_key PB-<lot>-<plan>), so an old approval never passes a new plan.
 // It is a cooking / sensory check: no moisture sheet and no parameters are created.
-async function createForLot(conn, { lot_id, plan_id, qty, user_id }) {
-  const key = `PB-${lot_id}-${plan_id}`;
+async function createForLot(conn, { lot_id, plan_id, qty, user_id, test_type = null }) {
+  const key = test_type === 'MOISTURE' ? `PBM-${lot_id}-${plan_id}` : `PB-${lot_id}-${plan_id}`;   // one current Cooking and one current Moisture test per lot per plan
   const [ex] = await conn.query('SELECT id FROM lab_tests WHERE active_key = ? FOR UPDATE', [key]);
   if (ex.length) return { id: ex[0].id, existing: true };
   const [[lot]] = await conn.query('SELECT id, material_id FROM stock_lots WHERE id = ?', [lot_id]);
@@ -870,9 +940,9 @@ async function createForLot(conn, { lot_id, plan_id, qty, user_id }) {
   let id;
   try {
     const [r] = await conn.query(
-      `INSERT INTO lab_tests (test_no, stage, attempt_no, is_current, material_id, lot_id, plan_id, tested_qty, result, active_key, created_by)
-       VALUES (?, 'PRE_BATCH', 1, 1, ?,?,?,?, 'PENDING', ?, ?)`,
-      [no, lot.material_id, lot_id, plan_id || null, qty, key, user_id]);
+      `INSERT INTO lab_tests (test_no, stage, test_type, submit_state, attempt_no, is_current, material_id, lot_id, plan_id, tested_qty, result, active_key, created_by)
+       VALUES (?, 'PRE_BATCH', ?, ?, 1, 1, ?,?,?,?, 'PENDING', ?, ?)`,
+      [no, test_type, test_type ? 'DRAFT' : null, lot.material_id, lot_id, plan_id || null, qty, key, user_id]);
     id = r.insertId;
   } catch (e) { dupMsg(e, 'A lab test for this lot is already open'); }
   await conn.query('UPDATE lab_tests SET root_test_id = ? WHERE id = ?', [id, id]);
@@ -902,8 +972,22 @@ async function createForBatchDetail(conn, { batch_id, detail, sample_g, user_id 
 }
 
 // Pre Sensory plan save: cooking observations + moisture weights typed in the plan popup go on the lot's test. Result stays PENDING.
-async function recordPreSensory(conn, testId, { observations, tare, total, final, userId }) {
+async function recordPreSensory(conn, testId, { observations, tare, total, final, moisture = null, userId }) {
   if (!testId) return;
+  const [[t]] = await conn.query('SELECT id, test_type, plan_id, lot_id FROM lab_tests WHERE id = ?', [testId]);
+  if (t && t.test_type) {   // new plan: separate Cooking and Moisture tests (both stay PENDING / draft; the lab submits them)
+    if (observations) await conn.query("UPDATE lab_tests SET observations = ?, tested_by = ?, started_at = COALESCE(started_at, NOW()) WHERE id = ? AND result = 'PENDING'", [observations, userId, t.id]);
+    const w = moisture || (total != null ? { tare_g: total, raw_g: tare != null ? Math.round((total - tare) * 1000) / 1000 : undefined, dried_g: final } : null);
+    if (w && ['tare_g', 'raw_g', 'dried_g'].every((k) => filled(w[k]))) {
+      let c; try { c = F.moisture(w); } catch (e) { throw new AppError(e.message); }
+      await conn.query(
+        `UPDATE lab_tests SET inputs_json = ?, results_json = ?, sample_weight_g = ?, tare_weight_g = ?, total_weight_g = ?, final_weight_g = ?, moisture_pct = ?, tested_by = ?, started_at = COALESCE(started_at, NOW())
+          WHERE stage = 'PRE_BATCH' AND test_type = 'MOISTURE' AND plan_id = ? AND lot_id = ? AND is_current = 1 AND result = 'PENDING'`,
+        [JSON.stringify({ tare_g: w.tare_g, raw_g: w.raw_g, dried_g: w.dried_g }), JSON.stringify(c), c.raw_g, c.empty_dish_g, c.tare_g, c.dried_g, c.moisture_pct, userId, t.plan_id, t.lot_id]);
+    }
+    return;
+  }
+  // old plan: one combined test (unchanged)
   const sets = []; const args = [];
   if (observations) { sets.push('observations = ?'); args.push(observations); }
   if (tare != null) { sets.push('tare_weight_g = ?'); args.push(tare); }
@@ -918,12 +1002,13 @@ async function recordPreSensory(conn, testId, { observations, tare, total, final
 }
 
 /* =============================== Retest (new attempt) =============================== */
-async function retest(idRaw, body, userId, ip) {
+async function retest(idRaw, body, userId, ip, user = null) {
   const id = v.toId(idRaw, 'lab test');
   const reason = v.optStr(body.reason, 'Reason', 255);
   return withTransaction(async (conn) => {
-    const [[t]] = await conn.query('SELECT * FROM lab_tests WHERE id = ? FOR UPDATE', [id]);
+    const t = await labMods.loadTest(conn, id, true);
     if (!t) throw new AppError('Lab test not found', 404);
+    if (user) await approvals().need(user, t, 'edit');   // Retest = Edit right of this test's module
     if (!t.is_current) throw new AppError('This attempt already has a retest');
     const qcRejected = t.approved_at && Number(t.qc_approved_qty) === 0;
     if (!RETESTABLE.includes(t.result) && !qcRejected) throw new AppError(`A test with result ${t.result.replace(/_/g, ' ')} cannot be retested`);
@@ -936,7 +1021,7 @@ async function retest(idRaw, body, userId, ip) {
         : t.stage === 'POST_BATCH'
           ? `BT-${t.batching_detail_id}`
           : t.stage === 'PRE_BATCH'
-            ? `PB-${t.lot_id}-${t.plan_id}`
+            ? (String(t.test_type || '').toUpperCase() === 'MOISTURE' ? `PBM-${t.lot_id}-${t.plan_id}` : `PB-${t.lot_id}-${t.plan_id}`)
             : `RM-${t.po_detail_id}`;
     await conn.query('UPDATE lab_tests SET is_current = 0, active_key = NULL WHERE id = ?', [id]); // old attempt stays as it is
     const no = await nextNumber(conn, 'LABTEST');
@@ -963,6 +1048,9 @@ async function retest(idRaw, body, userId, ip) {
         ]);
       nid = r.insertId;
     } catch (e) { dupMsg(e, 'Another lab test for this item is already open. Finish it first'); }
+    // tests in the approval workflow start the new attempt as a draft; the old attempt keeps its history
+    if (t.submit_state != null || t.test_type) await conn.query("UPDATE lab_tests SET submit_state = 'DRAFT' WHERE id = ?", [nid]);
+    if (user) await approvals().logEvent(conn, t, 'RETEST', userId, { remarks: reason });
     if (t.stage !== 'SAMPLE') {
       await copyParams(conn, nid, old);
     }

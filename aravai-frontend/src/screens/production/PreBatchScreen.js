@@ -20,7 +20,7 @@ import { COLORS } from '../../theme';
 const STATUS_TONE = { OPEN: 'warn', USED: 'ok', CANCELLED: 'danger' };
 const dt = (x) => (x ? String(x).replace('T', ' ').slice(0, 16) : '-');
 
-export default function PreBatchScreen() {
+export default function PreBatchScreen({ navigation }) {
   const { can } = useAuth();
   const { toast } = useUi();
   const [search, setSearch] = useState('');
@@ -57,7 +57,7 @@ export default function PreBatchScreen() {
           right: p.status === 'OPEN' ? (PLAN_TEXT[p.lab_state] || p.lab_state) : p.status, rightSub: p.batch_no || '', meta: [{ icon: 'account-outline', text: p.created_by_name }] })} />
       <PreBatchPlanModal visible={newOpen} onDismiss={() => setNewOpen(false)}
         onSaved={(p) => { setNewOpen(false); list.refresh(); toast(`Plan ${p.plan_no} created - pre sensory process requested`); setOpenId(p.id); }} />
-      <PreBatchDetailModal id={openId} onDismiss={() => setOpenId(null)} onChanged={list.refresh} />
+      <PreBatchDetailModal id={openId} onDismiss={() => setOpenId(null)} onChanged={list.refresh} navigation={navigation} />
     </View>
   );
 }

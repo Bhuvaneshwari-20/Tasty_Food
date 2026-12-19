@@ -22,7 +22,7 @@ async function authenticate(req, res, next) {
 
 // 2) Module permission check: authorize('indent', 'create')
 //    Decision order (utils/access.js): Super Admin > own access (user_permissions) > Admin (ADMIN_ACCESS) > role_permissions
-const ACTIONS = ['view', 'create', 'edit', 'delete', 'approve'];
+const ACTIONS = ['view', 'create', 'edit', 'delete', 'approve', 'reject'];
 const DENIED = 'You do not have permission for this action';
 
 function authorize(module, action = 'view') {

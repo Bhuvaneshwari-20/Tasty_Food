@@ -19,7 +19,8 @@ function configure() {
   configured = true;
   // App open: still show the system notification (banner + notification list). App in background / closed: Android shows it by itself.
   Notifications.setNotificationHandler({
-    handleNotification: async () => ({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: false }),
+    // shouldShowAlert = older expo-notifications, shouldShowBanner / shouldShowList = SDK 53+. Both are given so the banner shows on either.
+    handleNotification: async () => ({ shouldShowAlert: true, shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: false }),
   });
    if (Platform.OS === 'android') {
     Notifications.setNotificationChannelAsync(CHANNEL, {
@@ -44,16 +45,28 @@ async function sendToken(token) {
   await storage.set('push_token', token);
 }
 
+// Last push set-up problem, shown by the notification settings screen ("why do I not get alerts on this phone?")
+let lastProblem = '';
+export const pushProblem = () => lastProblem;
+
 export async function registerForPush() {
   if (!native) return null;
   configure();
-  let st = await Notifications.getPermissionsAsync();
-  if (st.status !== 'granted') st = await Notifications.requestPermissionsAsync(); // Android 13+ asks the user here
-  if (st.status !== 'granted') return null;
-  const t = await Notifications.getDevicePushTokenAsync(); // the real FCM token (not an Expo token)
-  if (!t || !t.data) return null;
-  await sendToken(String(t.data));
-  return String(t.data);
+  try {
+    if (Constants && Constants.appOwnership === 'expo') { lastProblem = 'Push does not work in Expo Go. Install the development / release build of the app.'; return null; }
+    let st = await Notifications.getPermissionsAsync();
+    if (st.status !== 'granted') st = await Notifications.requestPermissionsAsync(); // Android 13+ asks the user here
+    if (st.status !== 'granted') { lastProblem = 'Notifications are not allowed for this app in the phone settings.'; return null; }
+    const t = await Notifications.getDevicePushTokenAsync(); // the real FCM token (not an Expo token). Needs google-services.json in the build.
+    if (!t || !t.data) { lastProblem = 'The phone did not give a push token (check google-services.json in the build).'; return null; }
+    await sendToken(String(t.data));
+    lastProblem = '';
+    return String(t.data);
+  } catch (e) {
+    lastProblem = `Push set-up failed: ${e && e.message ? e.message : e}`;
+    console.warn(lastProblem);   // was swallowed silently before
+    return null;
+  }
 }
 
 // Call BEFORE the login token is cleared (AuthContext.logout)
@@ -89,14 +102,19 @@ export function usePushNotifications(user, navRef) {
   useEffect(() => {
     if (!native || !uid) return undefined;
     configure();
-    registerForPush().catch(() => {});
+    registerForPush();   // never throws; the reason is kept in pushProblem()
     const subs = [
       Notifications.addPushTokenListener((t) => { if (t && t.data) sendToken(String(t.data)).catch(() => {}); }),        // token refresh
       Notifications.addNotificationReceivedListener(() => listeners.forEach((fn) => fn())),                              // app open: refresh the bell now
       Notifications.addNotificationResponseReceivedListener((r) => openFrom(navRef, r)),                                // tapped (background)
     ];
-    const last = Notifications.getLastNotificationResponse && Notifications.getLastNotificationResponse(); // tapped while the app was closed
-    if (last) openFrom(navRef, last);
+    // tapped while the app was closed. Newer SDKs: getLastNotificationResponse() (sync); older: getLastNotificationResponseAsync() (Promise)
+    try {
+      const get = Notifications.getLastNotificationResponse || Notifications.getLastNotificationResponseAsync;
+      const last = get ? get.call(Notifications) : null;
+      if (last && typeof last.then === 'function') last.then((r) => { if (r) openFrom(navRef, r); }).catch(() => {});
+      else if (last) openFrom(navRef, last);
+    } catch (e) { /* not available on this SDK */ }
     return () => subs.forEach((s) => s.remove());
   }, [uid, navRef]);
 }

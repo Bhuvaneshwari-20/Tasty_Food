@@ -17,7 +17,8 @@ const summarize = (mx) => {
   const groups = GROUPS.map((g) => ({ key: g.key, title: g.title, of: g.modules.length,
     screens: g.modules.filter((m) => mx[m.module] && mx[m.module].view).length })).filter((g) => g.screens > 0);
   return { groups, screens: groups.reduce((a, g) => a + g.screens, 0),
-    approvals: APPROVALS.filter((a) => mx[a.module] && mx[a.module].approve).map((a) => a.label) };
+    approvals: APPROVALS.filter((a) => mx[a.module] && mx[a.module].approve).map((a) => a.label),
+    rejects: APPROVALS.filter((a) => mx[a.module] && mx[a.module].reject).map((a) => a.label) };
 };
 
 function scope(actor) {
@@ -170,8 +171,8 @@ async function writeUserMatrix(conn, userId, mx, actorId) {
   await conn.query('DELETE FROM user_permissions WHERE user_id = ?', [userId]);
   for (const [module, row] of Object.entries(mx)) {
     await conn.query(
-      'INSERT INTO user_permissions (user_id, module, can_view, can_create, can_edit, can_delete, can_approve, updated_by) VALUES (?,?,?,?,?,?,?,?)',
-      [userId, module, row.view ? 1 : 0, row.create ? 1 : 0, row.edit ? 1 : 0, row.delete ? 1 : 0, row.approve ? 1 : 0, actorId]);
+      'INSERT INTO user_permissions (user_id, module, can_view, can_create, can_edit, can_delete, can_approve, can_reject, updated_by) VALUES (?,?,?,?,?,?,?,?,?)',
+      [userId, module, row.view ? 1 : 0, row.create ? 1 : 0, row.edit ? 1 : 0, row.delete ? 1 : 0, row.approve ? 1 : 0, row.reject ? 1 : 0, actorId]);
   }
   await conn.query('UPDATE users SET custom_access = 1 WHERE id = ?', [userId]);
 }
@@ -203,7 +204,8 @@ async function approvals(actor) {
   for (const u of users) mxs.set(u.id, await userMatrix(u));
   return {
     people: users.map((u) => ({ id: u.id, full_name: u.full_name, role_name: u.role_name })),
-    points: APPROVALS.map((a) => ({ ...a, approvers: users.filter((u) => (mxs.get(u.id)[a.module] || {}).approve).map((u) => u.id) })),
+    points: APPROVALS.map((a) => ({ ...a, approvers: users.filter((u) => (mxs.get(u.id)[a.module] || {}).approve).map((u) => u.id),
+      rejecters: users.filter((u) => (mxs.get(u.id)[a.module] || {}).reject).map((u) => u.id) })),
   };
 }
 
@@ -223,8 +225,8 @@ async function catalog(actor) {
 async function writeRoleMatrix(conn, roleId, mx) {
   await conn.query('DELETE FROM role_permissions WHERE role_id = ?', [roleId]);
   for (const [module, row] of Object.entries(mx)) {
-    await conn.query('INSERT INTO role_permissions (role_id, module, can_view, can_create, can_edit, can_delete, can_approve) VALUES (?,?,?,?,?,?,?)',
-      [roleId, module, row.view ? 1 : 0, row.create ? 1 : 0, row.edit ? 1 : 0, row.delete ? 1 : 0, row.approve ? 1 : 0]);
+    await conn.query('INSERT INTO role_permissions (role_id, module, can_view, can_create, can_edit, can_delete, can_approve, can_reject) VALUES (?,?,?,?,?,?,?,?)',
+      [roleId, module, row.view ? 1 : 0, row.create ? 1 : 0, row.edit ? 1 : 0, row.delete ? 1 : 0, row.approve ? 1 : 0, row.reject ? 1 : 0]);
   }
 }
 

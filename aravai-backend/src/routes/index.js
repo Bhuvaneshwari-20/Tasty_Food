@@ -38,4 +38,5 @@ router.use('/register-reports', require('./registerReports'));
 router.use('/dashboard', require('./dashboard'));
 router.use('/batch-lab', require('./batchLab'));
 router.use('/lab-samples', require('./labSamples'));
+router.use('/lab-approvals', require('./labApprovals'));
 module.exports = router;

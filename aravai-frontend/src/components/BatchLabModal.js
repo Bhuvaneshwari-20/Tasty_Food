@@ -8,7 +8,7 @@ import Badge from './Badge';
 import { ErrorBox } from './FormBits';
 import { COLORS, fmt } from '../theme';
 
-const TEXT = { SAMPLE_PENDING: 'Sample not collected', PENDING: 'Lab test pending', AWAITING_APPROVAL: 'PASS · waiting for approval', FAIL: 'FAIL', HOLD: 'HOLD', REJECTED: 'Approval rejected', PASS: 'PASS · approved' };
+const TEXT = { SAMPLE_PENDING: 'Sample not collected', PENDING: 'Lab test pending', NOT_SUBMITTED: 'PASS saved · not submitted', AWAITING_APPROVAL: 'PASS · waiting for approval', FAIL: 'FAIL', HOLD: 'HOLD', REJECTED: 'Approval rejected', PASS: 'PASS · approved' };
 const TONE = { PASS: 'ok', FAIL: 'danger', REJECTED: 'danger' };
 const num = (t) => { const x = String(t).replace(/[^0-9.]/g, ''); const i = x.indexOf('.'); return i === -1 ? x : x.slice(0, i + 1) + x.slice(i + 1).replace(/\./g, ''); };
 
@@ -17,13 +17,12 @@ export default function BatchLabModal({ visible, batchId, onDismiss, onChanged, 
   const { can } = useAuth();
   const [d, setD] = useState(null);
   const [inp, setInp] = useState({});
-  const [note, setNote] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState('');
   const load = useCallback(async () => {
     try { setD((await api.get(`/batch-lab/batch/${batchId}`)).data.data); setErr(''); } catch (e) { setErr(errMsg(e)); }
   }, [batchId]);
-  useEffect(() => { if (visible) { setD(null); setInp({}); setNote(''); load(); } }, [visible, load]);
+  useEffect(() => { if (visible) { setD(null); setInp({}); load(); } }, [visible, load]);
   if (!visible) return null;
   const set = (id, p) => setInp((x) => ({ ...x, [id]: { unit: 'GRAM', ...(x[id] || {}), ...p } }));
   const run = async (key, fn) => { setBusy(key); setErr(''); try { await fn(); await load(); onChanged && onChanged(); } catch (e) { setErr(errMsg(e)); } setBusy(''); };
@@ -45,7 +44,7 @@ export default function BatchLabModal({ visible, batchId, onDismiss, onChanged, 
                 {`Batched ${fmt(i.batched_kg)} kg · Sample ${i.sample_qty == null ? '-' : `${fmt(i.sample_qty)} ${i.sample_unit === 'GRAM' ? 'g' : 'kg'}`} · Available for Filtering ${fmt(i.remaining_kg)} kg`}
               </Text>
               {!!i.collected_at && <Text style={{ fontSize: 12, color: COLORS.grey }}>{`Collected by ${i.collected_by_name} · ${String(i.collected_at).replace('T', ' ').slice(0, 16)}${i.source_lots ? ` · lot ${i.source_lots}` : ''}`}</Text>}
-              {i.state === 'SAMPLE_PENDING' && can('lab_test', 'create') && (
+              {i.state === 'SAMPLE_PENDING' && (can('lab_test', 'create') || can('lab_post_batch_moisture', 'create')) && (
                 <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 8 }}>
                   <TextInput value={x.qty || ''} onChangeText={(t) => set(i.detail_id, { qty: num(t) })} placeholder="Sample qty" keyboardType="decimal-pad" textAlign="center"
                     style={{ width: 110, height: 40, borderWidth: 1, borderColor: '#E3D3C8', borderRadius: 8, backgroundColor: '#fff', fontWeight: '700' }} />
@@ -56,23 +55,16 @@ export default function BatchLabModal({ visible, batchId, onDismiss, onChanged, 
                     onPress={() => run(`s${i.detail_id}`, () => api.post(`/batch-lab/details/${i.detail_id}/sample`, { sample_qty: x.qty, sample_unit: x.unit }))}>Sample collected</Button>
                 </View>
               )}
-              {['PENDING', 'FAIL', 'HOLD'].includes(i.state) && !!i.test_no && (
+              {['PENDING', 'NOT_SUBMITTED', 'FAIL', 'HOLD', 'REJECTED'].includes(i.state) && !!i.test_no && (
                 <Pressable onPress={onOpenTests} style={{ marginTop: 6 }}><Text style={{ color: COLORS.primary, fontWeight: '800' }}>{`Enter / retest results: ${i.test_no} (Lab Testing & QC)`}</Text></Pressable>
               )}
-              {i.state === 'AWAITING_APPROVAL' && can('qc', 'approve') && (
-                <View style={{ flexDirection: 'row', marginTop: 8 }}>
-                  <Button mode="contained" compact buttonColor={COLORS.ok} style={{ marginRight: 8 }} disabled={!!busy} loading={busy === `a${i.detail_id}`}
-                    onPress={() => run(`a${i.detail_id}`, () => api.post(`/prebatch/tests/${i.test_id}/approve`, {}))}>Approve</Button>
-                  <Button mode="outlined" compact textColor={COLORS.danger} disabled={!!busy || !note.trim()}
-                    onPress={() => run(`r${i.detail_id}`, () => api.post(`/prebatch/tests/${i.test_id}/reject`, { remarks: note }))}>Reject</Button>
-                </View>
+              {i.state === 'AWAITING_APPROVAL' && (
+                <Text style={{ fontSize: 12.5, fontWeight: '700', color: COLORS.info, marginTop: 6 }}>Waiting for approval in Lab Approvals (Post-Batch Moisture approvers)</Text>
               )}
+              {i.state === 'REJECTED' && !!i.qc_remarks && <Text style={{ fontSize: 12.5, fontWeight: '700', color: COLORS.danger, marginTop: 6 }}>{`Rejected: ${i.qc_remarks}. Retest it in Lab Testing.`}</Text>}
             </View>
           );
         })}
-        {!!d && d.items.some((i) => i.state === 'AWAITING_APPROVAL') && can('qc', 'approve') && (
-          <TextInput value={note} onChangeText={setNote} placeholder="Reason (needed to reject)" style={{ marginTop: 10, height: 40, borderWidth: 1, borderColor: '#E3D3C8', borderRadius: 8, paddingHorizontal: 10, backgroundColor: '#fff' }} />
-        )}
         <ErrorBox text={err} />
       </View>
     </ModalShell>
