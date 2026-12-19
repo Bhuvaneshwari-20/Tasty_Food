@@ -22,11 +22,17 @@ const recipeLab = require('./recipeLabService');
 const labMods = require('../utils/labModules');
 const approvals = () => require('./labApprovalService');   // lazy: avoids a circular import
 // After-blending tests of a batch: the batch's own recipe snapshot (Recipe Management). Old batches without a snapshot: product flags.
-async function requiredBlendTests(db, productId, batchId = null) {
+// raw = the configured list. Default: Bulk Density is no separate test when Sieve is also required (it is the BD column of the
+// Sieve Test, and the Sieve Test then needs its BD value to PASS). Bulk Density alone (without Sieve) stays a test of its own.
+async function requiredBlendTests(db, productId, batchId = null, { raw = false } = {}) {
   const snap = batchId ? await recipeLab.blendTestsOfBatch(db, batchId) : null;
-  if (snap) return snap;
-  const req = await labCfg().requirementsOf(db, 'FINISHED_PRODUCT', productId);
-  return Object.keys(PRODUCT_FLAG).filter((t) => req[PRODUCT_FLAG[t]]);
+  let list = snap;
+  if (!list) {
+    const req = await labCfg().requirementsOf(db, 'FINISHED_PRODUCT', productId);
+    list = Object.keys(PRODUCT_FLAG).filter((t) => req[PRODUCT_FLAG[t]]);
+  }
+  if (raw) return list;
+  return list.includes('SIEVE') ? list.filter((t) => t !== 'BULK_DENSITY') : list;
 }
 /* ---------------- sample collection ---------------- */
 async function createSample(body, userId, ip) {
@@ -242,7 +248,12 @@ function measureCalc(type, b) {
       const has = ['tare_g', 'raw_g', 'dried_g', 'empty_dish_g', 'tar_g', 'moisture_g'].some((k) => b[k] !== undefined && b[k] !== null && String(b[k]).trim() !== '');
       return has ? { sample_g: g, moisture: F.moisture(b) } : { sample_g: g };
     }
-    case 'SIEVE': return F.sieve(Array.isArray(b.rows) ? b.rows : [], b.sample_g ? Number(b.sample_g) : 500);
+    case 'SIEVE': {   // Sieve worksheet + its BD (Bulk Density) column: one value typed by the lab
+      const out = F.sieve(Array.isArray(b.rows) ? b.rows : [], b.sample_g ? Number(b.sample_g) : 500);
+      const has = b.bd !== undefined && b.bd !== null && String(b.bd).trim() !== '';
+      if (has && !(Number(b.bd) > 0)) throw new Error('BD (Bulk Density) must be a number more than 0');
+      return { ...out, bd: has ? Number(b.bd) : null };
+    }
     case 'BULK_DENSITY': return F.bulkDensity(Array.isArray(b.rows) ? b.rows : [], b.sample_g ? Number(b.sample_g) : 500);
     case 'COLOUR': return F.colour({ absorbance: b.absorbance, sample_g: b.sample_g });
     case 'HEAT': return F.heat(b);
@@ -278,6 +289,10 @@ async function saveMeasure(sampleIdRaw, typeRaw, body, userId, ip, user = null) 
     409
   );
 }
+    if (type === 'SIEVE' && result === 'PASS' && calc.bd == null
+      && (await requiredBlendTests(conn, sample.product_id, sample.batch_id, { raw: true })).includes('BULK_DENSITY')) {
+      throw new AppError('Enter the BD (Bulk Density) value in the Sieve worksheet before marking PASS');
+    }
     const t = await currentTest(conn, sample, type);
     if (!t.is_current) throw new AppError('This attempt was replaced by a retest. Open the latest attempt', 409);
     const LT = await labMods.loadTest(conn, t.id, true);

@@ -32,6 +32,7 @@ const GROUPS = [
   ] },
   { key: 'production', title: 'Production', icon: 'factory', modules: [
     { module: 'prebatch', label: 'Pre Sensory Process (plans)', actions: [V, C, E], needs: ['material', 'product', 'recipe'], labels: { create: 'Create plan, take sample', edit: 'Change lots / cancel plan' } },
+    { module: 'direct_packing', label: 'Direct Packing', actions: [V, C, E], needs: ['material', 'product'], labels: { create: 'Pack approved purchased material into Finished Goods', edit: 'Choose which materials can be packed directly' } },
     { module: 'batching', label: 'Batching', actions: [V, C, E, D, P], needs: ['material', 'product', 'recipe', 'gram'], also: 'Batch Tracking, Process Yield & Loss',
       labels: { delete: 'Delete batch (stock goes back)', approve: 'Hold / resume batch, approve weight photos, change roasting pairs' } },
     { module: 'filtering', label: 'Filtering', actions: [V, C] },

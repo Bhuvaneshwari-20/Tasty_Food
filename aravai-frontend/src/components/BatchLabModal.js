@@ -7,6 +7,7 @@ import ModalShell from './ModalShell';
 import Badge from './Badge';
 import { ErrorBox } from './FormBits';
 import { COLORS, fmt } from '../theme';
+import ApprovalPanel from './lab/ApprovalPanel';
 
 const TEXT = { SAMPLE_PENDING: 'Sample not collected', PENDING: 'Lab test pending', NOT_SUBMITTED: 'PASS saved · not submitted', AWAITING_APPROVAL: 'PASS · waiting for approval', FAIL: 'FAIL', HOLD: 'HOLD', REJECTED: 'Approval rejected', PASS: 'PASS · approved' };
 const TONE = { PASS: 'ok', FAIL: 'danger', REJECTED: 'danger' };
@@ -59,7 +60,7 @@ export default function BatchLabModal({ visible, batchId, onDismiss, onChanged, 
                 <Pressable onPress={onOpenTests} style={{ marginTop: 6 }}><Text style={{ color: COLORS.primary, fontWeight: '800' }}>{`Enter / retest results: ${i.test_no} (Lab Testing & QC)`}</Text></Pressable>
               )}
               {i.state === 'AWAITING_APPROVAL' && (
-                <Text style={{ fontSize: 12.5, fontWeight: '700', color: COLORS.info, marginTop: 6 }}>Waiting for approval in Lab Approvals (Post-Batch Moisture approvers)</Text>
+                <ApprovalPanel testId={i.test_id} title="Post-Batch Moisture approval" version={`${i.state}|${i.attempt_no}`} onChanged={load} />
               )}
               {i.state === 'REJECTED' && !!i.qc_remarks && <Text style={{ fontSize: 12.5, fontWeight: '700', color: COLORS.danger, marginTop: 6 }}>{`Rejected: ${i.qc_remarks}. Retest it in Lab Testing.`}</Text>}
             </View>

@@ -29,6 +29,7 @@ export const MENU = [
   M('blending', 'Blending', 'BlendingList'),
   M('machine', 'Machines', 'MachineList'),
   M('packing', 'Packing', 'PackingList'),
+  M('direct_packing', 'Direct Packing', 'DirectPacking'),      // purchased, lab-approved material packed straight into Finished Goods (screens/production/DirectPackingScreen.js)
   M('bundling', 'Bundling', 'BundlingList'),
   M('job_work', 'Semiya Process', 'JobWorkHub'),
   M('asafoetida_process', 'Asafoetida Process', 'AsafoetidaProcess'),   // follows the job_work right
@@ -66,7 +67,9 @@ export const MENU = [
 ];
 
 // Not listed in the sidebar / mobile menu. The screen, route and permissions still work (final approval is now inside Post Sensory Process).
-export const HIDDEN_FROM_MENU = ['lab_test'];
+// kept as screens / rights (links, notifications, User & Access) but not shown in the sidebar:
+//   lab_approvals = approvals are done inside each lab test screen;  lab_config = tests are chosen in Material Master / Recipe
+export const HIDDEN_FROM_MENU = ['lab_test', 'lab_approvals', 'lab_config'];
 
 // Order = the business flow: set up -> buy -> make -> sell -> watch -> manage people
 
@@ -117,6 +120,7 @@ export const GROUPS = [
       'post_grinding_lab_test',
       'lab_test',
       'packing',
+      'direct_packing',
       'bundling',
       'finished_goods'
     ]

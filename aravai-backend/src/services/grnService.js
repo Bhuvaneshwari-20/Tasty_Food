@@ -222,14 +222,23 @@ async function create(body, userId, ip) {
       }
       if (po.indent_type !== 'RAW_MATERIAL' || !l.pl.material_id || l.accepted <= 0 || free.has(l.pl.material_id) || covers.has(l.pl.material_id)) continue;
          if (!(await lab.requiresRawTest(conn, l.pl.material_id))) continue;   // no purchase test configured for this material (e.g. Salt): stock posts as before
-            const [tests] = await conn.query(
-        `SELECT id, test_no, tested_qty - consumed_qty AS free FROM lab_tests
-          WHERE po_detail_id = ? AND stage = 'RAW_MATERIAL' AND is_current = 1 AND result = 'PASS' AND tested_qty - consumed_qty > 0
+      // PASS is not approval. A test in the approval workflow counts only after the Quality Engineer APPROVED it, and only for the
+      // approved quantity (qc_approved_qty). Tests made before the workflow (submit_state NULL) keep the old rule: PASS, tested quantity.
+      const [tests] = await conn.query(
+        `SELECT id, test_no, submit_state, approved_at,
+                (CASE WHEN submit_state IS NULL THEN tested_qty ELSE COALESCE(qc_approved_qty, 0) END) - consumed_qty AS free
+           FROM lab_tests
+          WHERE po_detail_id = ? AND stage = 'RAW_MATERIAL' AND is_current = 1 AND result = 'PASS'
+            AND (submit_state IS NULL OR (approved_at IS NOT NULL AND qc_approved_qty > 0))
           ORDER BY id FOR UPDATE`, [l.pl.id]);
       const t = tests.find((x) => Number(x.free) + P.EPS >= l.accepted);
       if (!t) {
         const best = tests.reduce((m, x) => Math.max(m, Number(x.free)), 0);
-        throw new AppError(`${l.pl.material_description}: the lab test must be PASS before GRN. Passed quantity available ${P.r3(best)} ${l.pl.unit || ''}, accepted ${l.accepted}`, 409);
+        const [[w]] = await conn.query(
+          `SELECT COUNT(*) AS n FROM lab_tests WHERE po_detail_id = ? AND stage = 'RAW_MATERIAL' AND is_current = 1 AND submit_state IS NOT NULL
+              AND approved_at IS NULL AND result = 'PASS'`, [l.pl.id]);
+        throw new AppError(`${l.pl.material_description}: the lab test must be APPROVED by the Quality Engineer before GRN${Number(w.n) ? ' (PASS, waiting for approval)' : ''}. `
+          + `Approved quantity available ${P.r3(best)} ${l.pl.unit || ''}, accepted ${l.accepted}`, 409);
       }
       l.test = t;
       await lab.assertPurchaseTestsPassed(conn, t.id);

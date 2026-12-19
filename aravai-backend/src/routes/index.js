@@ -19,6 +19,7 @@ router.use('/batches', require('./batches'));
 router.use('/machines', require('./machines'));
 router.use('/blending', require('./blending'));
 router.use('/packing', require('./packing'));
+router.use('/direct-packing', require('./directPacking'));   // purchased, lab-approved material packed straight into Finished Goods
 router.use('/bundling', require('./bundling'));
 router.use('/prebatch', require('./prebatch'));
 

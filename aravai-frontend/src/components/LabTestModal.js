@@ -19,6 +19,7 @@ import TimeField from './TimeField';
 import { ErrorBox, ModalFooter } from './FormBits';
 import { COLORS, fmt } from '../theme';
 import PurchaseTests from './lab/PurchaseTests';
+import ApprovalPanel from './lab/ApprovalPanel';
 import SegTabs from './ui/SegTabs';
 
 export const RESULT_TONE = { PENDING: 'warn', PASS: 'ok', FAIL: 'danger', HOLD: 'warn', RETEST_REQUIRED: 'warn' };
@@ -130,7 +131,11 @@ const autoResult = (p) => p;
   const setW = (k) => (v) => setF((p) => autoResult({ ...p, [k]: v }));
   const setStart = (date, time) => setF((p) => { const st = `${date || ''} ${time || ''}`.trim() === '' ? '' : `${date || ''} ${time || ''}`; return { ...p, started_at: st, ended_at: endOf(st) }; });
   // a pre-batch test that passed but is not yet approved can still be corrected (tare / final weight typed late)
-  const editable = t && t.is_current && (['PENDING', 'HOLD'].includes(t.result) || (t.stage === 'PRE_BATCH' && t.result === 'PASS' && !t.approved_at)) && (can('lab_test', 'create') || LAB_MODULES.some((m) => can(m, 'create')));   // the API checks the test's own right
+  // a PASS raw material test (approval workflow) or pre-batch test can be corrected until the Quality Engineer decides it
+  const editable = t && t.is_current && (['PENDING', 'HOLD'].includes(t.result)
+    || (t.stage === 'PRE_BATCH' && t.result === 'PASS' && !t.approved_at)
+    || (t.stage === 'RAW_MATERIAL' && t.submit_state != null && t.result === 'PASS' && !t.approved_at))
+    && (can('lab_test', 'create') || LAB_MODULES.some((m) => can(m, 'create')));   // the API checks the test's own right
   const run = async (fn, msg) => {
     setBusy(true); setErr('');
     try { const r = await fn(); onChanged && onChanged(); if (msg) toast(msg); return r; } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); }
@@ -172,7 +177,7 @@ const autoResult = (p) => p;
   const isMoistureRow = (r) => isPre && /moisture/i.test(r.name);
 
   const waitingQc = t && ['FINISHED_PRODUCT', 'PRE_BATCH'].includes(t.stage) && t.is_current && t.result === 'PASS' && !t.approved_at;
-  const canRetest = t && t.is_current && can('lab_test', 'edit') && (['FAIL', 'HOLD', 'RETEST_REQUIRED'].includes(t.result) || (t.approved_at && Number(t.qc_approved_qty) === 0));
+  const canRetest = t && t.is_current && (can('lab_test', 'edit') || LAB_MODULES.some((m) => can(m, 'edit'))) && (['FAIL', 'HOLD', 'RETEST_REQUIRED'].includes(t.result) || (t.approved_at && Number(t.qc_approved_qty) === 0));
 
   return (
     <ModalShell visible={!!id} onDismiss={onDismiss} busy={busy} icon="flask-outline" maxWidth={640}
@@ -191,6 +196,11 @@ const autoResult = (p) => p;
               {!!t.qc_remarks && <Text style={s.line}>Remarks: {t.qc_remarks}</Text>}
             </View>}
 {selectMode && <PurchaseTests t={t} editable={!!editable} onUpdated={(x) => { fill(x); onChanged && onChanged(); }} />}
+            {/* Submit for Approval (Lab Technician) / Approve - Reject (Quality Engineer) of this test, right here */}
+            {(t.stage === 'RAW_MATERIAL' || t.stage === 'PRE_BATCH') && t.is_current && (t.stage !== 'RAW_MATERIAL' || t.submit_state != null) && (
+              <ApprovalPanel testId={t.id} version={`${t.result}|${t.submit_state}|${t.approved_at}|${t.updated_at || ''}|${(t.components || []).map((c) => c.result).join(',')}`}
+                onChanged={async () => { fill((await api.get(`/lab-tests/${t.id}`)).data.data); if (onChanged) onChanged(); }} />
+            )}
             {!selectMode && (<>
           {isPre ? (
   <>

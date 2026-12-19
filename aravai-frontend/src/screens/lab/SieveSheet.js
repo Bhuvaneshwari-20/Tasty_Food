@@ -1,8 +1,8 @@
 // src/screens/lab/SieveSheet.js : sieve / bulk-density sheet laid out exactly like the handwritten lab sheet.
 // Typed: pan weights (optional) or retained g.  Everything else is worked out live, with the same rules as the server (labFormulas.sieveCore):
 //   % = g / sample x 100,  n x d = % x d,  passing = sample - cumulative,  average = sum(n x d) / number of meshes
-import React from 'react';
-import { View, ScrollView, TextInput, StyleSheet } from 'react-native';
+import React, { useRef } from 'react';
+import { View, ScrollView, TextInput, StyleSheet, Platform } from 'react-native';
 import { Text } from 'react-native-paper';
 import { COLORS } from '../../theme';
 
@@ -27,22 +27,44 @@ export function calcSheet(rows, sampleG) {
   return { out, totalG: r2(cumG), sum: r2(sum), average: all ? r2(sum / rows.length) : null, all };
 }
 
+// Every column has a FIXED width (never squeezed), so the whole sheet is always readable: on a narrow screen it scrolls sideways
+// (the scroll bar is shown) instead of clipping columns.
+const U = 78;   // px per width unit
+const HEAD_H = 46; const ROW_H = 54;
 function Cell({ flex, children, head, calc, last }) {
-  return <View style={[s.cell, { flex }, head && s.head, calc && s.calc, last && { borderRightWidth: 0 }]}>{children}</View>;
+  return <View style={[s.cell, { width: flex * U }, head ? s.head : { height: ROW_H }, calc && s.calc, last && { borderRightWidth: 0 }]}>{children}</View>;
 }
-function Entry({ flex, value, onChange, locked, placeholder, last }) {
+// onMove(+1 / -1): Arrow Down / Up (and Enter = down) jumps to the same column in the next / previous mesh row
+function Entry({ flex, value, onChange, locked, placeholder, last, inputRef, onMove }) {
   if (locked) return <Cell flex={flex} calc last={last}><Text style={s.num}>{value === '' || value == null ? '-' : String(value)}</Text></Cell>;
+  const key = (e) => {
+    const k = e && e.nativeEvent && e.nativeEvent.key;
+    if (k === 'ArrowDown') { if (e.preventDefault) e.preventDefault(); onMove && onMove(1); }
+    if (k === 'ArrowUp') { if (e.preventDefault) e.preventDefault(); onMove && onMove(-1); }
+  };
   return (
     <Cell flex={flex} last={last}>
-      <TextInput value={String(value ?? '')} onChangeText={(v) => onChange(v.replace(/[^0-9.]/g, ''))} keyboardType="decimal-pad" placeholder={placeholder}
-        placeholderTextColor="#C9BBAE" textAlign="right" selectTextOnFocus style={s.input} />
+      <TextInput ref={inputRef} value={String(value ?? '')} onChangeText={(v) => onChange(v.replace(/[^0-9.]/g, ''))} keyboardType="decimal-pad" placeholder={placeholder}
+        placeholderTextColor="#C9BBAE" textAlign="right" selectTextOnFocus style={s.input} onKeyPress={key}
+        returnKeyType="next" blurOnSubmit={false} onSubmitEditing={() => onMove && onMove(1)} />
     </Cell>
   );
 }
 
-// mode: 'SIEVE' = exactly the handwritten sheet (type the retained gms)  |  'BULK_DENSITY' = same sheet + pan weights (retained = gross - tare)
-export default function SieveSheet({ rows, onRow, sampleG, locked, mode }) {
+// mode: 'SIEVE' = exactly the handwritten sheet (type the retained gms)  |  'BULK_DENSITY' = same sheet + pan weights (older tests only)
+// showBd: ONE extra column "BD (Bulk Density)" at the right of the Sieve sheet, with ONE value typed by the lab (bdValue / onBd)
+export default function SieveSheet({ rows, onRow, sampleG, locked, mode, showBd = false, bdValue = '', onBd }) {
   const bd = mode === 'BULK_DENSITY';
+  const refs = useRef({});
+  const reg = (col, i) => (el) => { refs.current[`${col}:${i}`] = el; };
+  const move = (col, i) => (dir) => {
+    const cols = bd ? ['gross_g', 'tare_g'] : ['retained_g'];
+    let ni = i + dir; let nc = col;
+    if (ni >= rows.length) { const k = cols.indexOf(col); if (k + 1 < cols.length) { nc = cols[k + 1]; ni = 0; } else if (showBd) { const b = refs.current['bd:0']; if (b) b.focus(); return; } else return; }
+    if (ni < 0) return;
+    const el = refs.current[`${nc}:${ni}`];
+    if (el && el.focus) el.focus();
+  };
   const sg = Number(sampleG) > 0 ? Number(sampleG) : 500;
   const c = calcSheet(rows.map((r) => (bd ? { ...r, retained_g: '' } : { ...r, gross_g: '', tare_g: '' })), sg);
   const over = c.totalG > sg + 0.5;
@@ -50,12 +72,15 @@ export default function SieveSheet({ rows, onRow, sampleG, locked, mode }) {
   const H = (fl, t, last) => <Cell flex={fl} head last={last}><Text style={s.ht}>{t}</Text></Cell>;
   const G = (fl, t, last) => <Cell flex={fl} head last={last}><Text style={s.hg}>{t}</Text></Cell>;
   const left = C.mesh + C.micron + C.open + C.d;
+  const tableW = (left + (bd ? C.pan * 2 : 0) + C.gms + C.pct + C.nxd + C.passG + C.passP + C.cumG + C.cumP) * U;
+  const BD_W = 130;
 
   return (
     <View style={{ marginBottom: 12 }}>
-      {/* same order as the sheet: Mesh size | Sieve size | Sieve opening | Arithmetic mesh size opening (a+b)/2 = d | Wt of powder retained (gms, %, n x d) | Passing through (gms, %) | Retained (gms, %) */}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexGrow: 1 }}>
-        <View style={[s.table, { flexGrow: 1, minWidth: bd ? 1000 : 760 }]}>
+      {/* same order as the sheet: Mesh size | Sieve size | Sieve opening | Arithmetic mesh size opening (a+b)/2 = d | Wt of powder retained (gms, %, n x d) | Passing through (gms, %) | Retained (gms, %) | BD */}
+      <ScrollView horizontal showsHorizontalScrollIndicator persistentScrollbar style={Platform.OS === 'web' ? { overflowX: 'auto' } : undefined}>
+        <View style={{ flexDirection: 'row' }}>
+        <View style={[s.table, { width: tableW }, showBd && { borderTopRightRadius: 0, borderBottomRightRadius: 0 }]}>
           <View style={s.row}>
             {G(left, 'Sieve')}
             {bd && G(C.pan * 2, 'Weigh the tube')}
@@ -78,11 +103,11 @@ export default function SieveSheet({ rows, onRow, sampleG, locked, mode }) {
                 <Cell flex={C.micron} calc><Text style={s.num}>{fmt(r.sieve_micron)}</Text></Cell>
                 <Cell flex={C.open} calc><Text style={s.num}>{f3(r.opening_mm)}</Text></Cell>
                 <Cell flex={C.d} calc><Text style={s.num}>{f2(r.d_mm)}</Text></Cell>
-                {bd && <Entry flex={C.pan} value={r.gross_g} onChange={onRow(i, 'gross_g')} locked={locked} placeholder="0.0" />}
-                {bd && <Entry flex={C.pan} value={r.tare_g} onChange={onRow(i, 'tare_g')} locked={locked} placeholder="0.0" />}
+                {bd && <Entry flex={C.pan} value={r.gross_g} onChange={onRow(i, 'gross_g')} locked={locked} placeholder="0.0" inputRef={reg('gross_g', i)} onMove={move('gross_g', i)} />}
+                {bd && <Entry flex={C.pan} value={r.tare_g} onChange={onRow(i, 'tare_g')} locked={locked} placeholder="0.0" inputRef={reg('tare_g', i)} onMove={move('tare_g', i)} />}
                 {bd
                   ? <Cell flex={C.gms} calc><Text style={s.numB}>{fmt(x.g)}</Text></Cell>
-                  : <Entry flex={C.gms} value={r.retained_g} onChange={onRow(i, 'retained_g')} locked={locked} placeholder="0.0" />}
+                  : <Entry flex={C.gms} value={r.retained_g} onChange={onRow(i, 'retained_g')} locked={locked} placeholder="0.0" inputRef={reg('retained_g', i)} onMove={move('retained_g', i)} />}
                 <Cell flex={C.pct} calc><Text style={s.num}>{f2(x.pct)}</Text></Cell>
                 <Cell flex={C.nxd} calc><Text style={s.num}>{f2(x.nxd)}</Text></Cell>
                 <Cell flex={C.passG} calc><Text style={s.num}>{fmt(x.passG)}</Text></Cell>
@@ -99,6 +124,21 @@ export default function SieveSheet({ rows, onRow, sampleG, locked, mode }) {
             <Cell flex={C.nxd}><Text style={s.numB}>{f2(c.sum)}</Text></Cell>
             <Cell flex={C.passG + C.passP + C.cumG + C.cumP} last><Text style={s.num}>{`Sample ${sg} g`}</Text></Cell>
           </View>
+        </View>
+        {showBd && (
+          // ONE column, ONE value: Bulk Density of this Sieve Test, typed by the lab (saved with the Sieve Test)
+          <View style={[s.bdCol, { width: BD_W }]}>
+            <View style={[s.head, s.bdHead]}><Text style={s.hg}>BD</Text><Text style={s.ht}>(Bulk Density)</Text></View>
+            <View style={[s.bdBody, { height: rows.length * (ROW_H + 1) + ROW_H }]}>
+              {locked
+                ? <Text style={s.bdVal}>{bdValue === '' || bdValue == null ? '-' : String(bdValue)}</Text>
+                : <TextInput ref={(el) => { refs.current['bd:0'] = el; }} value={String(bdValue ?? '')} onChangeText={(v) => onBd && onBd(v.replace(/[^0-9.]/g, ''))}
+                    keyboardType="decimal-pad" placeholder="Enter BD" placeholderTextColor="#C9BBAE" textAlign="center" selectTextOnFocus style={s.bdInput}
+                    onKeyPress={(e) => { const k = e && e.nativeEvent && e.nativeEvent.key; if (k === 'ArrowUp') { const el = refs.current[`${bd ? 'tare_g' : 'retained_g'}:${rows.length - 1}`]; if (el) el.focus(); } }} />}
+              <Text style={s.bdHint}>One value for this Sieve Test</Text>
+            </View>
+          </View>
+        )}
         </View>
       </ScrollView>
       {/* bottom of the sheet: Average = sum(n x d) / number of meshes */}
@@ -117,8 +157,14 @@ export default function SieveSheet({ rows, onRow, sampleG, locked, mode }) {
 const s = StyleSheet.create({
   table: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, overflow: 'hidden', backgroundColor: '#fff' },
   row: { flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: COLORS.line },
-  cell: { minHeight: 52, justifyContent: 'center', paddingHorizontal: 6, minWidth: 0, borderRightWidth: 1, borderRightColor: COLORS.line },
-  head: { backgroundColor: COLORS.surface2, minHeight: 44, alignItems: 'center' },
+  cell: { justifyContent: 'center', paddingHorizontal: 6, borderRightWidth: 1, borderRightColor: COLORS.line },
+  head: { backgroundColor: COLORS.surface2, height: HEAD_H, alignItems: 'center', justifyContent: 'center' },
+  bdCol: { borderWidth: 1, borderLeftWidth: 0, borderColor: COLORS.border, borderTopRightRadius: 12, borderBottomRightRadius: 12, overflow: 'hidden', backgroundColor: '#fff' },
+  bdHead: { height: HEAD_H * 2 + 1, borderBottomWidth: 1, borderBottomColor: COLORS.line },
+  bdBody: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10, backgroundColor: COLORS.primarySoft },
+  bdInput: { width: '100%', height: 48, borderWidth: 2, borderColor: COLORS.primary, borderRadius: 10, backgroundColor: '#fff', fontSize: 20, fontWeight: '800', color: COLORS.text },
+  bdVal: { fontSize: 22, fontWeight: '900', color: COLORS.text },
+  bdHint: { fontSize: 11, fontWeight: '600', color: COLORS.grey, textAlign: 'center', marginTop: 6 },
   calc: { backgroundColor: '#FCFBF9' },
   ht: { fontSize: 12, fontWeight: '800', color: COLORS.textSoft, textAlign: 'center' },
   hg: { fontSize: 13.5, fontWeight: '800', color: COLORS.text, textAlign: 'center' },

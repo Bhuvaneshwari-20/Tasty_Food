@@ -1,7 +1,7 @@
 // Turmeric (curcumin) / chilli (heat, ASTA colour) / pepper (piperine) tests of a purchased raw material. Same notebook formulas as the after-blending tests.
 // Keep the name rules and formulas the same as the backend (src/utils/labSpecial.js, labFormulas.js). The server works out the saved values itself.
 import React from 'react';
-import { View, StyleSheet } from 'react-native';
+import { View, StyleSheet, TextInput } from 'react-native';
 import { Text } from 'react-native-paper';
 import FormField from '../FormField';
 import FormRow from '../FormRow';
@@ -27,7 +27,7 @@ const FIELDS = {
   CURCUMIN: [['absorbance', 'Absorbance 420 nm'], ['dilution', 'Dilution factor'], ['sample_g', 'Sample (g)'], ['e1', 'E1% of curcumin']],
   HEAT: [['b248', 'B (248 nm)'], ['d248', 'D (248 nm)'], ['b296', 'B (296 nm)'], ['d296', 'D (296 nm)']],
   COLOUR: [['absorbance', 'Observation (absorbance)'], ['sample_g', 'Sample (g)']],
-  PIPERINE: [['absorbance', 'Absorbance 342.5 nm'], ['dilution', 'Dilution factor'], ['sample_g', 'Sample (g)']],
+  PIPERINE: [['absorbance', 'Sample absorbance 342.5 nm'], ['dilution', 'Dilution factor'], ['sample_g', 'Sample (g)']],
 };
 const n = (v) => (v === undefined || v === null || String(v).trim() === '' ? NaN : Number(v));
 const r2 = (x) => Math.round(x * 100) / 100;
@@ -72,19 +72,30 @@ export default function SpecialTests({ types, value, onChange, editable }) {
       <View key={type} style={s.card}>
         <Text style={s.title}>{TITLE[type]}</Text>
         {type === 'PIPERINE' && (
-          <>
-            <Text style={s.hint}>Standard readings at 342.5 nm</Text>
+          // 1) standard readings: one table, one absorbance per sample volume, E1% worked out per row and averaged (same formula as before)
+          <View style={s.tbl}>
+            <Text style={s.hint}>Step 1 · Standard readings at 342.5 nm   E1% = (A × 100 × 100 × 100) ÷ (0.1 × 10 × ml × 97)</Text>
+            <View style={[s.tr, s.th]}>
+              <Text style={[s.tc, { flex: 0.5 }]}>S.No</Text><Text style={[s.tc, { flex: 1 }]}>Sample volume</Text>
+              <Text style={[s.tc, { flex: 1.4 }]}>Absorbance</Text><Text style={[s.tc, { flex: 1, textAlign: 'right' }]}>E1%</Text>
+            </View>
             {(x.standard || []).map((r, i) => (
-              <View key={r.ml} style={s.stdRow}>
-                <Text style={s.ml}>{`${r.ml} ml`}</Text>
-                <View style={{ flex: 1 }}><FormField label="Absorbance" numeric value={String(r.absorbance ?? '')} onChangeText={setStd(i)} editable={editable} /></View>
-                <Text style={s.e1}>{Number.isFinite(e1Of(r)) ? `E1% ${e1Of(r).toFixed(2)}` : 'E1% -'}</Text>
+              <View key={r.ml} style={s.tr}>
+                <Text style={[s.tc, { flex: 0.5 }]}>{i + 1}</Text>
+                <Text style={[s.tc, { flex: 1, fontWeight: '800' }]}>{`${r.ml} ml`}</Text>
+                <View style={{ flex: 1.4, paddingRight: 8 }}>
+                  {editable
+                    ? <TextInput value={String(r.absorbance ?? '')} onChangeText={(v) => setStd(i)(v.replace(/[^0-9.]/g, ''))} keyboardType="decimal-pad" placeholder="0.000" placeholderTextColor="#C9BBAE" style={s.in} />
+                    : <Text style={s.tc}>{r.absorbance === '' || r.absorbance == null ? '-' : String(r.absorbance)}</Text>}
+                </View>
+                <Text style={[s.tc, { flex: 1, textAlign: 'right' }]}>{Number.isFinite(e1Of(r)) ? e1Of(r).toFixed(2) : '-'}</Text>
               </View>
             ))}
             <Text style={s.avg}>{`Average E1%: ${Number.isFinite(e1Avg(x.standard)) ? e1Avg(x.standard).toFixed(2) : '-'}`}</Text>
-          </>
+            <Text style={s.hint}>Step 2 · Sample reading</Text>
+          </View>
         )}
-        {[0, 2].map((i) => FIELDS[type].slice(i, i + 2)).filter((pair) => pair.length).map((pair) => (
+        {(type === 'PIPERINE' ? [FIELDS[type]] : [0, 2].map((i) => FIELDS[type].slice(i, i + 2)).filter((pair) => pair.length)).map((pair) => (
           <FormRow key={pair[0][0]}>
             {pair.map(([k, label]) => <FormField key={k} label={label} numeric value={String(x[k] ?? '')} onChangeText={set(type, k)} editable={editable} />)}
           </FormRow>
@@ -103,6 +114,11 @@ const s = StyleSheet.create({
   stdRow: { flexDirection: 'row', alignItems: 'center' },
   ml: { width: 46, fontSize: 14, fontWeight: '800', color: COLORS.text },
   e1: { width: 110, textAlign: 'right', fontSize: 13, fontWeight: '700', color: COLORS.textSoft },
-  avg: { fontSize: 14, fontWeight: '800', color: COLORS.text, marginBottom: 10 },
+  avg: { fontSize: 14, fontWeight: '800', color: COLORS.text, marginVertical: 10 },
+  tbl: { marginBottom: 4 },
+  tr: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: COLORS.line, paddingVertical: 6 },
+  th: { backgroundColor: COLORS.surface2, borderRadius: 6 },
+  tc: { fontSize: 13.5, fontWeight: '600', color: COLORS.text, paddingHorizontal: 6 },
+  in: { height: 40, borderWidth: 1, borderColor: COLORS.border, borderRadius: 8, paddingHorizontal: 8, fontSize: 15, fontWeight: '700', color: COLORS.text, backgroundColor: '#fff', textAlign: 'right' },
   value: { fontSize: 26, fontWeight: '800', color: COLORS.ok },
 });

@@ -8,7 +8,9 @@ const notifications = require('./notificationService');
 const { usersWith } = require('../utils/permissionUsers');
 const { NAME } = require('../utils/labModules');
 
-const SCREEN = 'LabApprovals';   // the Lab Approvals screen opens the exact test from params.test_id
+const SCREEN = 'LabApprovals';   // opens the exact test from params.test_id (kept as a link target; no longer in the sidebar)
+// Raw Material tests open in their own screen (Purchase > Raw Material Lab Test), which opens the test from params.test_id
+const screenOf = (t) => (t && t.module === 'lab_raw' && t.stage === 'RAW_MATERIAL' ? 'RawLabTestList' : SCREEN);
 const ids = (list, except = []) => [...new Set(list.map(Number).filter((n) => Number.isInteger(n) && n > 0 && !except.map(Number).includes(n)))];
 
 // what the alert says about the test: "Pre-Sensory Moisture LAB-2026-0123 - Chilli Powder (lot L-12)"
@@ -37,7 +39,7 @@ function submitted(t, actorId) {
       type: again ? 'LAB_RESUBMITTED' : 'LAB_SUBMITTED', severity: 'warning', phone: false,
       title: `${t.test_name} ${again ? 'resubmitted' : 'waiting for approval'}`.slice(0, 120),
       message: `${await describe(t)} was ${again ? `corrected (attempt ${t.attempt_no}) and ` : ''}submitted for approval.`,
-      screen: SCREEN, params: { test_id: t.id }, dedupeKey: `lab-sub-${t.id}`,
+      screen: screenOf(t), params: { test_id: t.id }, dedupeKey: `lab-sub-${t.id}`,
       processType: 'LAB_TEST', processId: t.id, batchId: t.batch_id || null, userIds: approvers,
     });
   });
@@ -51,7 +53,7 @@ function decided(t, approved, actorId, remarks) {
       type: approved ? 'LAB_APPROVED' : 'LAB_REJECTED', severity: approved ? 'success' : 'danger', phone: false,
       title: `${t.test_name} ${approved ? 'approved' : 'rejected'}`.slice(0, 120),
       message: `${await describe(t)} was ${approved ? 'approved' : `rejected${remarks ? `: ${remarks}` : ''}. Correct it with Retest`}.`,
-      screen: SCREEN, params: { test_id: t.id }, dedupeKey: `lab-dec-${t.id}`,
+      screen: screenOf(t), params: { test_id: t.id }, dedupeKey: `lab-dec-${t.id}`,
       processType: 'LAB_TEST', processId: t.id, batchId: t.batch_id || null, userIds: people,
     });
   });

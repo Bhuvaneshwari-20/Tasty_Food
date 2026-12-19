@@ -42,6 +42,7 @@ async function ensure(label, file) {
 
   await ensure('Lab testing', './utils/ensureLabTesting'); // lab_test_* tables + batch_master.fp_qc_status
   await ensure('user access tables', './utils/ensureAccess'); // users.custom_access + user_permissions
+  await ensure('direct packing', './utils/ensureDirectPacking'); // direct_pack_materials, direct_packings, DPK- numbers (after stock / packing tables)
   await ensure('lab approval workflow', './utils/ensureLabApproval'); // per-test lab rights + can_reject, Submit for Approval, approval history (after access + lab tables)
   await ensure('pack cover ledger', './utils/ensureCoverLedger'); // cover_pcs_ledger + grn_details.cover_pcs + packing_details.cover_* (GRN / Packing of covers)
   await ensure('recipe lab tests', './utils/ensureRecipeLabTests'); // lab_test_requirements stage RECIPE + batch_master.lab_snapshot + Sieve reference code (after Lab testing)

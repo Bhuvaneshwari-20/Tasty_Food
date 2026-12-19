@@ -19,6 +19,7 @@ import useLayout from '../../hooks/useLayout';
 import { COLORS } from '../../theme';
 import SieveTimer from './SieveTimer';
 import SieveSheet from './SieveSheet';
+import ApprovalPanel from '../../components/lab/ApprovalPanel';
 import LabTestModal from '../../components/LabTestModal';
 
 const STAGES = [{ value: 'PURCHASE', label: 'Purchase' }, { value: 'POST_BATCH', label: 'After batching' }, { value: 'POST_BLEND', label: 'After blending' }];
@@ -333,7 +334,8 @@ const sieveTest = type === 'SIEVE';
               </View>
             )}
             {meshTest && <SieveTimer key={`${type}-${test ? test.id : 0}`} id={`${sample.id}-${type}-${test ? test.id : 0}`} data={f} onChange={patch} locked={locked} />}
-            {meshTest && <SieveSheet rows={rows} onRow={setRow} sampleG={f.sample_g} locked={locked} mode={type} />}
+            {meshTest && <SieveSheet rows={rows} onRow={setRow} sampleG={f.sample_g} locked={locked} mode={type}
+              showBd={type === 'SIEVE'} bdValue={f.bd ?? ''} onBd={(v) => setF((p) => ({ ...p, bd: v }))} />}
             {type === 'PIPERINE' && rows.map((r, i) => (
               <FormRow key={i}>
                 <FormField label="Volume (ml)" numeric value={String(r.ml)} onChangeText={setRow(i, 'ml')} editable={!locked} style={XL} />
@@ -361,7 +363,8 @@ const sieveTest = type === 'SIEVE';
         {showSave && <Button mode="contained" loading={busy} disabled={busy} onPress={() => save(false)} style={st.bigBtn} contentStyle={st.bigBtnC} labelStyle={st.bigBtnL}>Save result</Button>}
         {showSave && f.result === 'PASS' && <Button mode="contained" buttonColor={COLORS.green} loading={busy} disabled={busy} onPress={() => save(true)} style={st.bigBtn} contentStyle={st.bigBtnC} labelStyle={st.bigBtnL}>Save & Submit for Approval</Button>}
         {!showSave && canSubmitOnly && <Button mode="contained" buttonColor={COLORS.green} loading={busy} disabled={busy} onPress={submitOnly} style={st.bigBtn} contentStyle={st.bigBtnC} labelStyle={st.bigBtnL}>Submit for Approval</Button>}
-        {status === 'WAITING_APPROVAL' && <Text style={{ fontSize: 14, fontWeight: '700', color: COLORS.info, marginTop: 8 }}>Waiting for approval in Lab Approvals (decided by an authorised approver, not the person who entered it).</Text>}
+        {/* Submit / Approve / Reject / history of this test, right here (Quality Engineer decides; never the person who entered it) */}
+        {!!test && test.result !== 'PENDING' && <ApprovalPanel testId={test.id} version={`${test.result}|${test.submit_state}|${test.approved_at}`} onChanged={() => { load(); if (onChanged) onChanged(); }} />}
         {!!test && (['FAIL', 'HOLD'].includes(test.result) || (test.approved_at && !Number(test.qc_approved_qty))) && (can('lab_test', 'edit') || LAB_MODULES.some((m) => can(m, 'edit')))
           && <Button icon="refresh" disabled={busy} onPress={retest} contentStyle={st.bigBtnC} labelStyle={{ fontSize: 16, fontWeight: '800' }}>Retest</Button>}
         {sample.stage === 'POST_BLEND' && <FinalCard sample={sample} onFinal={onFinal} />}

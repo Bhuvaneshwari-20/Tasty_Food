@@ -1,8 +1,8 @@
 // Pre-Sensory plan (new plans, lab_mode SPLIT): two separate tabs, each with its own records, status and approval.
 //   Pre-Sensory Cooking  : manual observations + PASS / FAIL / HOLD (right: lab_pre_cooking)
 //   Pre-Sensory Moisture : the standard three-weight Moisture form (right: lab_pre_moisture)
-// Save keeps a draft; "Save & Submit" / "Submit for Approval" sends it to the approval queue. Approve / Reject is NOT here:
-// it is done in Lab Approvals by people with that right, and never by the person who entered the test.
+// Save keeps a draft; "Save & Submit" / "Submit for Approval" sends it for approval. The Quality Engineer approves / rejects in the
+// Approval block of each lot test, right here (ApprovalPanel): only people with that right, never the person who entered the test.
 // Batching stays blocked until BOTH tests of every lot are approved (the box at the top says exactly what is missing).
 import React, { useEffect, useMemo, useState } from 'react';
 import { View, StyleSheet } from 'react-native';
@@ -15,6 +15,7 @@ import FilterChips from '../FilterChips';
 import FormField from '../FormField';
 import { ErrorBox, InfoBox } from '../FormBits';
 import MoistureForm from './MoistureForm';
+import ApprovalPanel from './ApprovalPanel';
 import { STATUS_TONE, STATUS_TEXT, planLabStatus, planLabNote, moistureFields } from './labStatus';
 import useSaveAction from '../../hooks/useSaveAction';
 import { COLORS, fmt } from '../../theme';
@@ -97,11 +98,12 @@ function LotTest({ kind, plan, item, alloc, lab, onChanged, navigation }) {
       <View style={s.actions}>
         {open && lab.not_submitted && canEnter && !editable && <Button mode="contained" icon="send-check-outline" buttonColor={COLORS.green} loading={busy} disabled={busy} onPress={submitOnly} style={s.btn}>Submit for Approval</Button>}
         {open && needRetest && can(mod, 'edit') && <Button mode="outlined" icon="refresh" disabled={busy} onPress={retest} style={s.btn}>Retest</Button>}
-        {waiting && (can(mod, 'approve') || can(mod, 'reject')) && navigation && (
-          <Button mode="text" icon="clipboard-check-outline" onPress={() => navigation.navigate('LabApprovals', { test_id: lab.test_id })} style={s.btn}>Open in Lab Approvals</Button>
-        )}
       </View>
       <ErrorBox text={error} />
+      {(waiting || decided || lab.not_submitted) && (
+        <ApprovalPanel testId={lab.test_id} title={`${kind === 'COOKING' ? 'Cooking' : 'Moisture'} approval`}
+          version={`${lab.result}|${lab.submit_state}|${lab.approved_at}|${lab.attempt_no}`} onChanged={onChanged} />
+      )}
     </View>
   );
 }

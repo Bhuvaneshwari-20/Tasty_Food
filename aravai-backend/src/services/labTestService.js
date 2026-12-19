@@ -46,17 +46,35 @@ const PT_LABEL = Object.fromEntries(PURCHASE_TESTS);
 const PT_CODES = PURCHASE_TESTS.map(([c]) => c).filter((c) => c !== 'BULK_DENSITY');
 const MONTH_LETTERS = 'ABCDEFGHIJKL';   // factory convention (packing code): A = January ... L = December
 const seqLetters = (n) => { let s = ''; let x = n; do { s = String.fromCharCode(65 + (x % 26)) + s; x = Math.floor(x / 26) - 1; } while (x >= 0); return s; };   // 0 -> A, 25 -> Z, 26 -> AA
-// Sieve Test reference code: <month letter><sequence A-Z of the day><DD><material code><YY>, e.g. LA17PEP26 = 1st sieve test on 17 Dec 2026, material PEP
-async function sieveRefCode(conn, materialCode, dateStr) {
+// Lab reference code (every purchase test: Moisture, Sieve, ASTA Colour, Heat, Curcumin, Piperine), the Sieve convention:
+//   <month letter A-L><sequence A-Z of the day><DD><material code from Material Master><YY>   e.g. LA17PEP26 = 1st code on 17 Dec 2026, material PEP
+// The daily sequence runs over ALL lab reference codes of that date, and lab_test_components.ref_code is UNIQUE, so a code is never repeated.
+async function labRefCode(conn, materialCode, dateStr) {
   const [y, m, d] = dateStr.split('-');
   const code = String(materialCode || 'MAT').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 12) || 'MAT';
-  const [[{ n }]] = await conn.query("SELECT COUNT(*) AS n FROM lab_test_components WHERE test_code = 'SIEVE' AND ref_code IS NOT NULL AND test_date = ?", [dateStr]);
-  for (let k = Number(n); k < Number(n) + 200; k += 1) {
+  const [[{ n }]] = await conn.query('SELECT COUNT(*) AS n FROM lab_test_components WHERE ref_code IS NOT NULL AND test_date = ?', [dateStr]);
+  for (let k = Number(n); k < Number(n) + 400; k += 1) {
     const ref = `${MONTH_LETTERS[Number(m) - 1]}${seqLetters(k)}${d}${code}${y.slice(2)}`;
     const [ex] = await conn.query('SELECT 1 FROM lab_test_components WHERE ref_code = ? LIMIT 1', [ref]);
     if (!ex.length) return ref;
   }
-  throw new AppError('Could not make a unique Sieve Test reference code', 500);
+  throw new AppError('Could not make a unique lab reference code', 500);
+}
+const sieveRefCode = labRefCode;   // old name
+// every selected test of a purchase test attempt gets its own row + reference code (made once; a retest is a new attempt = new codes)
+async function ensureRefCodes(conn, t, codes) {
+  const list = (codes || selOf(t.selected_tests) || []).filter((c) => c !== 'BULK_DENSITY');
+  if (!list.length) return;
+  const [[mat]] = await conn.query('SELECT material_code FROM materials WHERE id = ?', [t.material_id]);
+  const [[{ today }]] = await conn.query("SELECT DATE_FORMAT(CURDATE(), '%Y-%m-%d') AS today");
+  const [have] = await conn.query('SELECT id, test_code, ref_code FROM lab_test_components WHERE test_id = ? FOR UPDATE', [t.id]);
+  for (const code of list) {
+    const row = have.find((r) => r.test_code === code);
+    if (row && row.ref_code) continue;
+    const ref = await labRefCode(conn, mat && mat.material_code, today);
+    if (row) await conn.query('UPDATE lab_test_components SET ref_code = ?, test_date = ? WHERE id = ?', [ref, today, row.id]);
+    else await conn.query("INSERT INTO lab_test_components (test_id, test_code, result, ref_code, test_date) VALUES (?, ?, 'PENDING', ?, ?)", [t.id, code, ref, today]);
+  }
 }
 // the Sieve Test of a purchase test attempt (one row; never duplicated): created with its reference code and test date
 async function ensureSieveComponent(conn, t) {
@@ -76,10 +94,13 @@ const moistureDone = (sel, comps) => {
   return !!(mc && mc.results_json && ['PASS', 'FAIL'].includes(mc.result));
 };
 // SIEVE inputs: { sieve: { sample_g, rows }, bulk_density: { sample_g, rows } }. Older tests saved { sample_g, rows } = the sieve part.
+// Sieve inputs: { sieve: { sample_g, rows }, bd: <manual Bulk Density, the BD column> }.
+// bulk_density = the OLD mesh-wise Bulk Density worksheet: kept untouched on older tests (history), never shown as a form any more.
 const sieveParts = (x) => {
   const j = x || {};
-  if (j.sieve || j.bulk_density) return { sieve: j.sieve || {}, bulk_density: j.bulk_density || {} };
-  return { sieve: Array.isArray(j.rows) ? { sample_g: j.sample_g, rows: j.rows } : {}, bulk_density: {} };
+  const bd = j.bd === undefined || j.bd === null ? '' : j.bd;
+  if (j.sieve || j.bulk_density) return { sieve: j.sieve || {}, bulk_density: j.bulk_density || {}, bd };
+  return { sieve: Array.isArray(j.rows) ? { sample_g: j.sample_g, rows: j.rows } : {}, bulk_density: {}, bd };
 };
 const filled = (x) => x !== undefined && x !== null && String(x).trim() !== '';
 const jsonOf = (x) => { if (x == null) return null; if (typeof x === 'string') { try { return JSON.parse(x); } catch (e) { return null; } } return x; };
@@ -105,8 +126,8 @@ async function applyMode(conn, testId, materialId) {
       "UPDATE lab_tests SET test_mode = 'SELECT', selected_tests = ? WHERE id = ?",
       [JSON.stringify(codes), testId]
     );
-    // Sieve without Moisture: the Sieve Test (and its reference code) is ready straight away
-    if (codes.includes('SIEVE') && !codes.includes('MOISTURE')) await ensureSieveComponent(conn, { id: testId, material_id: materialId });
+    // every selected test gets its lab reference code now (PO approval), not on first save
+    await ensureRefCodes(conn, { id: testId, material_id: materialId }, codes);
   }
 }
 
@@ -121,8 +142,8 @@ function calcComponent(code, x) {
       return ok ? { complete: true, results: F.moisture(mi) } : { complete: false };
     }
     if (code === 'SIEVE') {
-      // two independent sections, each with its OWN sample weight (typed by the user, never a fixed 500 g)
-      const { sieve: sv, bulk_density: bd } = sieveParts(x);
+      // the Sieve worksheet (its own sample weight, typed by the user) + ONE manual BD value. Older tests: BD from their old worksheet.
+      const { sieve: sv, bulk_density: bd, bd: bdManual } = sieveParts(x);
       const part = (p, isBd) => {
         const rows = Array.isArray(p.rows) ? p.rows : [];
         if (!rows.length) return { complete: false };
@@ -133,8 +154,16 @@ function calcComponent(code, x) {
         if (!(sampleG > 0)) throw new Error(`${isBd ? 'Bulk Density' : 'Sieve'} sample weight must be more than 0`);
         return { complete: true, results: isBd ? F.bulkDensity(rows, sampleG) : F.sieve(rows, sampleG) };
       };
-      const a = part(sv, false); const b = part(bd, true);
-      return { complete: a.complete && b.complete, results: { sieve: a.results || null, bulk_density: b.results || null } };
+      const a = part(sv, false);
+      const legacy = bd && Array.isArray(bd.rows) && bd.rows.length ? part(bd, true) : { complete: false };
+      let bdValue = null; let bdSource = null;
+      if (filled(bdManual)) {
+        bdValue = Number(bdManual);
+        if (!(bdValue > 0) || bdValue > 100000) throw new Error('BD (Bulk Density) must be a number more than 0');
+        bdSource = 'MANUAL';
+      } else if (legacy.complete) { bdValue = legacy.results.average; bdSource = 'OLD_WORKSHEET'; }
+      return { complete: a.complete && bdValue != null,
+        results: { sieve: a.results || null, bd: bdValue, bd_source: bdSource, bulk_density: legacy.complete ? legacy.results : null } };
     }
         if (code === 'BULK_DENSITY') {
       const rows = Array.isArray(x.rows) ? x.rows : [];
@@ -194,6 +223,7 @@ async function setSelection() {
 async function saveSelected(conn, t, body, userId, ip) {
   const sel = selOf(t.selected_tests);
   if (!sel || !sel.length) throw new AppError('Select the required lab tests and press Start testing first', 409);
+  await ensureRefCodes(conn, t, sel);   // tests opened before reference codes existed get them on the first save
   const input = body.components && typeof body.components === 'object' && !Array.isArray(body.components) ? body.components : null;
   if (!input || !Object.keys(input).length) throw new AppError('Enter the readings of the selected tests');
   const entries = Object.entries(input).map(([k, x]) => [String(k).toUpperCase(), x || {}]);
@@ -217,12 +247,13 @@ async function saveSelected(conn, t, body, userId, ip) {
       // a section save (x.section = 'SIEVE' | 'BULK_DENSITY') keeps the other section exactly as it was saved
       const old = sieveParts(jsonOf(savedOf('SIEVE') && savedOf('SIEVE').inputs_json));
       const sec = x.section ? String(x.section).toUpperCase() : null;
-      if (sec === 'SIEVE') inputs = { ...old, sieve: inputs.sieve || inputs };
-      else if (sec === 'BULK_DENSITY') inputs = { ...old, bulk_density: inputs.bulk_density || inputs };
+      if (sec === 'SIEVE') inputs = { ...old, sieve: inputs.sieve || inputs, ...(inputs.bd !== undefined ? { bd: inputs.bd } : {}) };   // worksheet + its BD column
+      else if (sec === 'BULK_DENSITY') inputs = { ...old, bulk_density: inputs.bulk_density || inputs };   // older app builds only
       else if (sec) throw new AppError('Section must be SIEVE or BULK_DENSITY');
       else {   // only the parts that were sent change
         const np = {};
         if (inputs.sieve) np.sieve = inputs.sieve;
+        if (inputs.bd !== undefined) np.bd = inputs.bd;
         if (inputs.bulk_density) np.bulk_density = inputs.bulk_density;
         if (Array.isArray(inputs.rows)) np.sieve = { sample_g: inputs.sample_g, rows: inputs.rows };   // older app: sieve part only
         inputs = { ...old, ...np };
@@ -230,7 +261,10 @@ async function saveSelected(conn, t, body, userId, ip) {
     }
     const obs = v.optStr(x.observations, `${label} observations`, 500);
     const c = calcComponent(code, inputs);
-    if (['PASS', 'FAIL'].includes(result) && !c.complete) throw new AppError(`Enter all the readings of the ${label} before marking ${result}`);
+    if (['PASS', 'FAIL'].includes(result) && !c.complete) {
+      throw new AppError(code === 'SIEVE' ? 'Enter every mesh reading, the sample weight and the BD (Bulk Density) value before marking the Sieve Test ' + result
+        : `Enter all the readings of the ${label} before marking ${result}`);
+    }
     if (code === 'MOISTURE' && c.complete && result === 'PASS') {
       const lim = await moistureLimit(conn, t);
       if (lim != null && c.results.moisture_pct > lim + 1e-9) throw new AppError(`Moisture ${c.results.moisture_pct}% is above the allowed ${lim}%. It cannot be marked PASS`);
@@ -255,6 +289,8 @@ async function saveSelected(conn, t, body, userId, ip) {
   const [all] = await conn.query('SELECT * FROM lab_test_components WHERE test_id = ?', [t.id]);
   const by = new Map(all.map((r) => [r.test_code, r]));
   const result = purchaseParentResult(sel, all);
+  // a change after Submit for Approval takes the test back to draft (it must be submitted again)
+  if (t.submit_state != null) await conn.query("UPDATE lab_tests SET submit_state = 'DRAFT', submitted_by = NULL, submitted_at = NULL WHERE id = ?", [t.id]);
   const states = sel.map((c) => (by.get(c) ? by.get(c).result : 'PENDING'));
 
   // keep the old columns filled from the moisture test (existing reports read them)
@@ -581,6 +617,10 @@ async function list(q) {
     args.push(P.enumOf(q.stage, [...STAGES, 'PRE_BATCH', 'POST_BATCH', 'SAMPLE'], 'Stage'));
   }
   if (q.result) { where.push('t.result = ?'); args.push(P.enumOf(q.result, RESULTS, 'Result')); }
+  // approval=WAITING : the Quality Engineer's queue inside the test screens (submitted, not decided)
+  if (q.approval === 'WAITING') where.push("t.submit_state = 'SUBMITTED' AND t.approved_at IS NULL");
+  if (q.approval === 'DECIDED') where.push('t.submit_state IS NOT NULL AND t.approved_at IS NOT NULL');
+  if (q.approval === 'DRAFT') where.push("t.submit_state = 'DRAFT' AND t.approved_at IS NULL");
   if (q.batch_id) { where.push('t.batch_id = ?'); args.push(v.toId(q.batch_id, 'batch')); }
   if (q.po_id) { where.push('t.po_id = ?'); args.push(v.toId(q.po_id, 'PO')); }
   if (!q.history) where.push('t.is_current = 1'); // history=1 lists every attempt
@@ -597,7 +637,12 @@ async function list(q) {
   const [counts] = await pool.query('SELECT stage, result, COUNT(*) AS n FROM lab_tests WHERE is_current = 1 GROUP BY stage, result');
   const summary = {};
   counts.forEach((c) => { summary[`${c.stage}_${c.result}`] = Number(c.n); });
-  return { items: rows.map(shape), page, limit, total, total_pages: Math.max(Math.ceil(total / limit), 1), summary };
+  const [[wq]] = await pool.query("SELECT stage, COUNT(*) AS n FROM lab_tests WHERE is_current = 1 AND submit_state = 'SUBMITTED' AND approved_at IS NULL AND stage = ? GROUP BY stage",
+    [q.stage || 'RAW_MATERIAL']);
+  summary.waiting_approval = wq ? Number(wq.n) : 0;
+  const S = approvals();
+  return { items: rows.map((r) => ({ ...shape(r), approval_status: S.statusOf(r), approval_text: S.STATUS_TEXT[S.statusOf(r)] })), page, limit, total,
+    total_pages: Math.max(Math.ceil(total / limit), 1), summary };
 }
 
 async function copyParams(conn, testId, params) {
@@ -695,8 +740,8 @@ async function createRawMaterial(body, userId, ip) {
     try {
       const [r] = await conn.query(
         `INSERT INTO lab_tests (test_no, stage, attempt_no, is_current, material_id, po_id, po_detail_id, tested_qty, sample_weight_g, temperature_c,
-           result, active_key, created_by)
-         VALUES (?, 'RAW_MATERIAL', 1, 1, ?,?,?,?,?,?, 'PENDING', ?, ?)`,
+           result, active_key, created_by, submit_state)
+         VALUES (?, 'RAW_MATERIAL', 1, 1, ?,?,?,?,?,?, 'PENDING', ?, ?, 'DRAFT')`,
         [no, pd.material_id, po.id, poDetailId, qty, conf ? conf.cfg.sample_weight_g : null, conf ? conf.cfg.temperature_c : null, `RM-${poDetailId}`, userId]);
       id = r.insertId;
     } catch (e) { dupMsg(e, 'A lab test for this PO item is already open. Finish it (PASS / FAIL) first'); }
@@ -727,8 +772,8 @@ async function createForPo(conn, poId, userId, ip) {
       const no = await nextNumber(conn, 'LABTEST');
       const [r] = await conn.query(
         `INSERT INTO lab_tests (test_no, stage, attempt_no, is_current, material_id, po_id, po_detail_id, tested_qty, sample_weight_g, temperature_c,
-           result, active_key, created_by)
-         VALUES (?, 'RAW_MATERIAL', 1, 1, ?,?,?,?,?,?, 'PENDING', ?, ?)`,
+           result, active_key, created_by, submit_state)
+         VALUES (?, 'RAW_MATERIAL', 1, 1, ?,?,?,?,?,?, 'PENDING', ?, ?, 'DRAFT')`,
         [no, pd.material_id, poId, pd.id, qty, conf ? conf.cfg.sample_weight_g : null, conf ? conf.cfg.temperature_c : null, `RM-${pd.id}`, userId]);
       await conn.query('UPDATE lab_tests SET root_test_id = ? WHERE id = ?', [r.insertId, r.insertId]);
        await applyMode(conn, r.insertId, pd.material_id);
@@ -753,7 +798,8 @@ async function saveResults(idRaw, body, userId, ip, user = null) {
     if (t.stage === 'SAMPLE') throw new AppError('Enter this result in the sample test form', 409);
     if (!t.is_current) throw new AppError('This attempt was replaced by a retest. Open the latest attempt');
     // a pre-batch test that passed but is still waiting for lab approval can still be corrected
-    const correctable = t.stage === 'PRE_BATCH' && t.result === 'PASS' && !t.approved_at;
+    // a raw material test in the approval workflow too (until the Quality Engineer decides it)
+    const correctable = (t.stage === 'PRE_BATCH' || (t.stage === 'RAW_MATERIAL' && t.submit_state != null)) && t.result === 'PASS' && !t.approved_at;
     if (!['PENDING', 'HOLD'].includes(t.result) && !correctable) throw new AppError(`Result is already ${t.result.replace(/_/g, ' ')}. Use Retest to test again`);
     const LT = await labMods.loadTest(conn, id, true);
     await approvals().assertCanSave(user, LT);           // right of THIS test's module (Cooking, Moisture, Raw Material ...)
@@ -761,9 +807,9 @@ async function saveResults(idRaw, body, userId, ip, user = null) {
     const wasEntered = !!t.tested_by;
     const submitNow = approvals().wantsSubmit(body) && approvals().DECIDED_HERE.includes(t.stage);
     if (t.test_mode === 'SELECT') {                        // new purchase tests: one result per selected test
-      const r = await saveSelected(conn, t, body, userId, ip);
-      await approvals().afterSave(conn, user, id, { wasEntered });
-      return r;
+      await saveSelected(conn, t, body, userId, ip);
+      toAlert = await approvals().afterSave(conn, user, id, { submit: submitNow, wasEntered });
+      return get(id, conn);
     }
     if (t.stage === 'PRE_BATCH' && t.test_type) {          // Pre-Sensory Cooking / Pre-Sensory Moisture: separate records and approvals
       await savePreSensory(conn, t, body, userId, ip);
@@ -878,7 +924,8 @@ async function saveResults(idRaw, body, userId, ip, user = null) {
     return get(id, conn);
   });
   if (toAlert) await require('./labNotify').submitted(toAlert, userId);
-  if (out && out.stage === 'RAW_MATERIAL' && out.result === 'PASS' && before !== 'PASS') await require('./labNotify').rawReady(out, userId);
+  // old raw tests (before the approval workflow) still alert GRN QC when they pass; new ones alert on Submit for Approval
+  if (out && out.stage === 'RAW_MATERIAL' && out.submit_state == null && out.result === 'PASS' && before !== 'PASS') await require('./labNotify').rawReady(out, userId);
   return out;
 }
 
@@ -1058,6 +1105,7 @@ async function retest(idRaw, body, userId, ip, user = null) {
       const live = await enabledPurchaseTests(conn, t.material_id);
       const keep = live.length ? live : selOf(t.selected_tests);
       await conn.query('UPDATE lab_tests SET test_mode = ?, selected_tests = ? WHERE id = ?', [t.test_mode, keep == null ? null : JSON.stringify(keep), nid]);
+      if (t.test_mode === 'SELECT' && keep && keep.length) await ensureRefCodes(conn, { id: nid, material_id: t.material_id }, keep);
     }
 
     if (t.stage === 'FINISHED_PRODUCT') {
@@ -1116,7 +1164,10 @@ async function qcReject(idRaw, body, userId, ip) {
 // Unselected tests are never read here, and the list of available tests is never used for approval.
 function purchaseParentResult(selected, components) {
   const by = new Map((components || []).map((c) => [c.test_code, c.result]));
-  const states = (selected || []).map((c) => by.get(c) || 'PENDING');
+  // older tests that still list Bulk Density as its own test: it is now the BD column of the Sieve Test, so it follows the Sieve result
+  // (a Bulk Density result already saved on its own is kept as it is)
+  const bdOf = () => (['PASS', 'FAIL'].includes(by.get('BULK_DENSITY')) || !(selected || []).includes('SIEVE') ? by.get('BULK_DENSITY') : by.get('SIEVE'));
+  const states = (selected || []).map((c) => (c === 'BULK_DENSITY' ? bdOf() : by.get(c)) || 'PENDING');
   if (!states.length) return 'PENDING';
   if (states.includes('FAIL')) return 'FAIL';
   if (states.every((s) => s === 'PASS')) return 'PASS';

@@ -67,7 +67,8 @@ export const ICON = {
   "low": "alert-circle",
   "vendors": "store",
     "moisture_test": 'water-percent',
-    "lab_approvals": 'clipboard-check-outline'
+    "lab_approvals": 'clipboard-check-outline',
+    "direct_packing": 'package-variant-closed-check'
 };
 
 // darker spice shades for icons on tinted tiles

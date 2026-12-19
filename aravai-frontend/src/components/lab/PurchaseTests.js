@@ -1,7 +1,8 @@
 // Purchase > Raw Material Lab Test. The tests come from Material Master (no checklist here). Every test is its own tab and is saved on its own.
-//   Sieve tab = Product details + Sieve Analysis + Bulk Density (Bulk Density is never a separate tab). Each section has its own
-//   sample weight and its own Save, so saving one section never changes the other. With Moisture configured, the Sieve tab opens
-//   when the Moisture Test is complete (PASS / FAIL); its reference code is made by the server at that moment.
+//   Every tab starts with the same "Test details" block (date, material, code, the test's own lab reference code made at PO approval).
+//   Sieve tab = Test details + the Sieve Analysis worksheet with ONE extra column "BD (Bulk Density)": one value typed by the lab and
+//   saved with the Sieve Test. There is no separate Bulk Density form or tab any more (older Bulk Density records are still shown, read-only).
+//   With Moisture configured, the Sieve tab opens when the Moisture Test is complete (PASS / FAIL).
 import React, { useEffect, useMemo, useState } from 'react';
 import { View, Pressable, StyleSheet } from 'react-native';
 import { Text, Button } from 'react-native-paper';
@@ -70,14 +71,13 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
   const [moist, setMoist] = useState({});
   const [special, setSpecial] = useState({});
   const [sieve, setSieve] = useState({ sample_g: '', rows: [] });
-  const [bd, setBd] = useState({ sample_g: '', rows: [] });
-  const [legacyBd, setLegacyBd] = useState({ sample_g: '', rows: [] });
+  const [bdVal, setBdVal] = useState('');   // the BD column of the Sieve worksheet
   const [res, setRes] = useState({});
   const [obs, setObs] = useState({});
   const [tab, setTab] = useState(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState('');
-  const active = ORDER.filter((c) => (t.selected_tests || []).includes(c));
+  const active = ORDER.filter((c) => c !== 'BULK_DENSITY' && (t.selected_tests || []).includes(c));   // Bulk Density is the BD column of Sieve
   const locked = !editable;
   const saved = useMemo(() => Object.fromEntries((t.components || []).map((c) => [c.test_code, c])), [t.components]);
   const stateOf = (c) => (saved[c] && saved[c].result) || 'PENDING';
@@ -91,11 +91,9 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
     const { empty_dish_g, tar_g, moisture_g, ...restM } = mi;   // eslint-disable-line no-unused-vars
     setMoist({ temperature_c: '135', started_at: st, ended_at: endOf(st), ...restM, ...moistureFields(mi) });
     setSpecial(specialInputs(SPECIAL, Object.fromEntries(SPECIAL.map((c) => [c, inputs(c)]))));
-    const sv = sieveInfo.sieve || {}; const b = sieveInfo.bulk_density || {};
+    const sv = sieveInfo.sieve || {};
     setSieve({ sample_g: sv.sample_g == null ? '' : String(sv.sample_g), rows: withRows(sv.rows, t.sieve_rows) });
-    setBd({ sample_g: b.sample_g == null ? '' : String(b.sample_g), rows: withRows(b.rows, t.sieve_rows) });
-    const lb = inputs('BULK_DENSITY');
-    setLegacyBd({ sample_g: lb.sample_g == null ? '' : String(lb.sample_g), rows: withRows(lb.rows, t.sieve_rows) });
+    setBdVal(sieveInfo.bd == null || sieveInfo.bd === '' ? '' : String(sieveInfo.bd));
     setRes(Object.fromEntries(ORDER.map((c) => [c, stateOf(c)])));
     setObs(Object.fromEntries(ORDER.map((c) => [c, (saved[c] && saved[c].observations) || ''])));
     setErr('');
@@ -107,10 +105,9 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
   const saveTab = (code) => {
     if (code === 'MOISTURE') return saveOne(code, { inputs: moist, result: res[code], observations: obs[code] || undefined });
     if (code === 'SIEVE') return saveOne(code, { result: res[code], observations: obs[code] || undefined, inputs: {} });
-    if (code === 'BULK_DENSITY') return saveOne(code, { inputs: legacyBd, result: res[code], observations: obs[code] || undefined });
     return saveOne(code, { inputs: special[code], result: res[code], observations: obs[code] || undefined });
   };
-  const saveSection = (section) => saveOne('SIEVE', { section, inputs: section === 'SIEVE' ? { sieve } : { bulk_density: bd } }, section === 'SIEVE' ? 'SIEVE:S' : 'SIEVE:B');
+  const saveSection = () => saveOne('SIEVE', { section: 'SIEVE', inputs: { sieve, bd: bdVal } }, 'SIEVE:S');   // worksheet + BD column, saved together
 
   // live moisture preview (the server recalculates on Save)
   const mcalc = moistureCalc(moist);
@@ -148,6 +145,17 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
     </View>
   );
 
+  // same header block on every test tab (the Raw Material Moisture layout), with this test's own reference code
+  const details = (code) => (
+    <Section letter="A" title="Test details" sub="Filled in automatically">
+      <View style={s.infoGrid}>
+        <Info label="Test date" value={(saved[code] && saved[code].test_date ? String(saved[code].test_date).slice(0, 10) : null) || (code === 'SIEVE' ? sieveInfo.test_date : null) || '-'} />
+        <Info label="Material name" value={t.material_name} />
+        <Info label="Material code" value={t.material_code} />
+        <Info label={`${LABEL[code]} reference code`} value={(saved[code] && saved[code].ref_code) || (code === 'SIEVE' ? sieveInfo.ref_code : null) || 'Made on first save'} />
+      </View>
+    </Section>
+  );
   if (!active.length) return <InfoBox text="No purchase lab test is set for this material in Material Master." />;
   const overall = t.computed_result || t.result || 'PENDING';
   const tabs = active.map((c) => ({ key: c, label: LABEL[c], icon: ICON[c], dot: DOT[stateOf(c)], disabled: c === 'SIEVE' && !sieveOpen }));
@@ -168,6 +176,7 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
 
       {tab === 'MOISTURE' && (
         <View style={s.card}>
+          {details('MOISTURE')}
           <FormRow>
             <FormField label="Tare Weight (g) *" hint="Empty dish + raw material, before drying" numeric value={String(moist.tare_g ?? '')} onChangeText={setM('tare_g')} editable={!locked} />
             <FormField label="Raw Material Weight (g) *" hint="The sample alone" numeric value={String(moist.raw_g ?? '')} onChangeText={setM('raw_g')} editable={!locked} />
@@ -196,49 +205,28 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
 
       {tab === 'SIEVE' && (
         <View>
-          <Section letter="A" title="Product details" sub="Filled in automatically">
-            <View style={s.infoGrid}>
-              <Info label="Test date" value={sieveInfo.test_date} />
-              <Info label="Material name" value={t.material_name} />
-              <Info label="Material code" value={t.material_code} />
-              <Info label="Sieve Test reference code" value={sieveInfo.ref_code || 'Made on first save'} />
-            </View>
-          </Section>
+          {details('SIEVE')}
 
-          <Section letter="B" title="Sieve Analysis" sub="Its own sample weight; retained grams per mesh"
+          <Section letter="B" title="Sieve Analysis" sub="Retained grams per mesh (Arrow Up / Down moves between rows) and the BD (Bulk Density) value"
             right={<Badge tone={sheetState(sieve, false).tone} text={sheetState(sieve, false).text} />}>
             <View style={{ maxWidth: 320 }}>
               <FormField label="Sieve sample total weight (g) *" numeric value={sieve.sample_g} onChangeText={(v) => setSieve((p) => ({ ...p, sample_g: v }))} editable={!locked} hint="Usually about 500 g. Enter the actual weight." />
             </View>
-            <SieveSheet rows={sieve.rows} onRow={rowSetter(setSieve)} sampleG={sieve.sample_g || 500} locked={locked} mode="SIEVE" />
-            {editable && <Button mode="outlined" icon="content-save-outline" loading={busy === 'SIEVE:S'} disabled={!!busy} onPress={() => saveSection('SIEVE')} style={s.secBtn}>Save Sieve Analysis</Button>}
-            {!!savedParts.sieve && <Text style={s.savedT}>{`Saved · average ${savedParts.sieve.average}`}</Text>}
-          </Section>
-
-          <Section letter="C" title="Bulk Density" sub="Separate sample weight; tube gross − tare per mesh"
-            right={<Badge tone={sheetState(bd, true).tone} text={sheetState(bd, true).text} />}>
-            <View style={{ maxWidth: 320 }}>
-              <FormField label="Bulk Density sample weight (g) *" numeric value={bd.sample_g} onChangeText={(v) => setBd((p) => ({ ...p, sample_g: v }))} editable={!locked} hint="Usually about 500 g. Not taken from the Sieve sample." />
-            </View>
-            <SieveSheet rows={bd.rows} onRow={rowSetter(setBd)} sampleG={bd.sample_g || 500} locked={locked} mode="BULK_DENSITY" />
-            {editable && <Button mode="outlined" icon="content-save-outline" loading={busy === 'SIEVE:B'} disabled={!!busy} onPress={() => saveSection('BULK_DENSITY')} style={s.secBtn}>Save Bulk Density</Button>}
-            {!!savedParts.bulk_density && <Text style={s.savedT}>{`Saved · average ${savedParts.bulk_density.average}`}</Text>}
+            <SieveSheet rows={sieve.rows} onRow={rowSetter(setSieve)} sampleG={sieve.sample_g || 500} locked={locked} mode="SIEVE"
+              showBd bdValue={bdVal} onBd={setBdVal} />
+            {editable && <Button mode="outlined" icon="content-save-outline" loading={busy === 'SIEVE:S'} disabled={!!busy} onPress={saveSection} style={s.secBtn}>Save Sieve Analysis + BD</Button>}
+            {!!savedParts.sieve && <Text style={s.savedT}>{`Saved · average ${savedParts.sieve.average}${savedParts.bd != null ? ` · BD ${savedParts.bd}` : ''}`}</Text>}
+            {/* older tests: their mesh-wise Bulk Density worksheet is kept in the database and shown here, read-only */}
+            {!!savedParts.bulk_density && savedParts.bd_source === 'OLD_WORKSHEET' && <Text style={s.lockNote}>{`Older Bulk Density record (average ${savedParts.bulk_density.average}) is used as BD until a BD value is typed.`}</Text>}
+            {!!saved.BULK_DENSITY && <Text style={s.lockNote}>{`Older separate Bulk Density test: ${saved.BULK_DENSITY.result}${obj(saved.BULK_DENSITY.results_json).average != null ? `, average ${obj(saved.BULK_DENSITY.results_json).average}` : ''} (kept as history)`}</Text>}
           </Section>
           {resultBlock('SIEVE', 'Sieve')}
         </View>
       )}
 
-      {tab === 'BULK_DENSITY' && (
-        <View style={s.card}>
-          <InfoBox text="Older test: Bulk Density was a separate test here. New tests show it inside the Sieve tab." />
-          <FormField label="Bulk Density sample weight (g)" numeric value={legacyBd.sample_g} onChangeText={(v) => setLegacyBd((p) => ({ ...p, sample_g: v }))} editable={!locked} />
-          <SieveSheet rows={legacyBd.rows} onRow={rowSetter(setLegacyBd)} sampleG={legacyBd.sample_g || 500} locked={locked} mode="BULK_DENSITY" />
-          {resultBlock('BULK_DENSITY', 'Bulk Density')}
-        </View>
-      )}
-
       {SPECIAL.includes(tab) && (
         <View style={s.card}>
+          {details(tab)}
           <SpecialTests types={[tab]} value={special} onChange={setSpecial} editable={!locked} />
           {resultBlock(tab, LABEL[tab])}
         </View>

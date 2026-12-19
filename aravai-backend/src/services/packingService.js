@@ -88,6 +88,8 @@ async function create(body, userId, ip) {
   return withTransaction(async (conn) => {
     const batch = await h.lockBatch(conn, d.batch_id, 'PACKING');
     assertQc(batch);
+    // every mandatory Post-Sensory test of the batch must be PASS and approved (batches made with the lab workflow; older batches unchanged)
+    if (batch.lab_snapshot) await require('./labSampleService').assertBlendTestsDone(conn, batch.id);
 
     // cannot pack more than the QC approved output (blended output for batches from before Lab Testing); ALL rows share this limit
     const [[{ packed }]] = await conn.query(
