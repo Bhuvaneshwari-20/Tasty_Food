@@ -207,7 +207,7 @@ export const whereIs = (screen = '') => {
 // People with their own access (Admin > Users & Access) are not limited by groups (see AuthContext.can).
 export const ROLE_GROUPS = {
   'Super Admin': null,                              // null = all groups
-  Admin: ['Masters', 'Purchase', 'Sales', 'Stall', 'Stock & Reports', 'Admin'],
+  Admin: null,
 };
 export const USER_GROUPS = ['Production', 'Purchase', 'Sales', 'Stall'];
 

@@ -4,7 +4,7 @@
 //   Admin (follows role)     -> ADMIN_ACCESS in utils/roles.js
 //   anyone else (follows role) -> role_permissions of their role
 const { pool } = require('../config/db');
-const { SUPER, ADMIN, ADMIN_ACCESS, roleDecision } = require('./roles');
+const { SUPER, ADMIN, adminAllows, roleDecision } = require('./roles');
 const { ACTIONS, MODULES } = require('./accessCatalog');
 
 const check = (action) => { if (!ACTIONS.includes(action)) throw new Error(`Bad action ${action}`); };
@@ -14,6 +14,7 @@ async function allowedAny(user, modules, action = 'view') {
   check(action);
   if (!user) return false;
   if (user.role_name === SUPER) return true;
+    if (user.role_name === ADMIN) return modules.some((m) => adminAllows(m, action));   // before custom_access: an Admin is never limited by per-person rows
   if (Number(user.custom_access) === 1) {
     const [r] = await pool.query(`SELECT 1 FROM user_permissions WHERE user_id = ? AND module IN (?) AND can_${action} = 1 LIMIT 1`, [user.id, modules]);
     return r.length > 0;
@@ -31,9 +32,9 @@ const ROW_COLS = 'module, can_view, can_create, can_edit, can_delete, can_approv
 
 // What the app gets at login (/auth/me): 'ALL' or permission rows
 async function permissionRows(user) {
-  if (user.role_name === SUPER) return 'ALL';
+  if (user.role_name === SUPER || user.role_name === ADMIN) return 'ALL';
   if (Number(user.custom_access) === 1) return (await pool.query(`SELECT ${ROW_COLS} FROM user_permissions WHERE user_id = ?`, [user.id]))[0];
-  if (user.role_name === ADMIN) return 'ALL';  // the app limits Admin by menu groups, the API by ADMIN_ACCESS
+ 
   return (await pool.query(`SELECT ${ROW_COLS} FROM role_permissions WHERE role_id = ?`, [user.role_id]))[0];
 }
 
@@ -50,11 +51,8 @@ const fromRows = (rows) => {
 const adminMatrix = () => {
   const out = {};
   for (const m of MODULES) {
-    const a = ADMIN_ACCESS[m.module];
-    if (!a) continue;
-    const row = {};
-    for (const x of m.actions) if (a === '*' || (Array.isArray(a) && a.includes(x))) row[x] = true;
-    if (Object.keys(row).length) out[m.module] = row;
+    if (!adminAllows(m.module, 'view')) continue;
+    out[m.module] = Object.fromEntries(m.actions.map((a) => [a, true]));
   }
   return out;
 };
@@ -81,6 +79,7 @@ async function roleMatrix(role) {
 // user needs id, role_id, role_name, custom_access
 async function userMatrix(user, db = pool) {
   if (user.role_name === SUPER) return allMatrix();
+  if (user.role_name === ADMIN) return adminMatrix();
   if (Number(user.custom_access) === 1) return trim(fromRows((await db.query(`SELECT ${ROW_COLS} FROM user_permissions WHERE user_id = ?`, [user.id]))[0]));
   return roleMatrix({ id: user.role_id, role_name: user.role_name });
 }

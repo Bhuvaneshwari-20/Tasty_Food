@@ -103,6 +103,7 @@ export function AuthProvider({ children }) {
   // can('lab_pre_cooking', 'approve') - hides buttons only; the API checks every request again.
   const can = (module, action = 'view') => {
     if (!user) return false;
+    if (user.role_name === 'Admin') return true;   // Admin: every module and action (the backend decides the exceptions)
     // Own access (set by Super Admin > Users): exactly the rights given, in any menu group.
     // Following a role: role level first (Super Admin = all, Admin = its groups, staff = Production / Purchase / Sales)
     const menuKey = LAB_MODULES.includes(module) ? 'lab_approvals' : module;   // lab test rights live under the Lab Approvals menu entry
