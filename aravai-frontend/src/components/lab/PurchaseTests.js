@@ -1,6 +1,7 @@
 // Purchase > Raw Material Lab Test. The tests come from Material Master (no checklist here). Every test is its own tab and is saved on its own.
-//   Every tab starts with the same "Test details" block (date, material, code, the test's own lab reference code made at PO approval).
-//   Sieve tab = Test details + the Sieve Analysis worksheet with ONE extra column "BD (Bulk Density)": one value typed by the lab and
+//   ONE "Test details" block sits above the tabs: date, material, default code, PO, vendor and the Material Code typed by the lab
+//   (shared by every tab, saved with each test and on its own with "Save Material Code").
+//   Sieve tab = the Sieve Analysis worksheet with ONE extra column "BD (Bulk Density)": one value typed by the lab and
 //   saved with the Sieve Test. There is no separate Bulk Density form or tab any more (older Bulk Density records are still shown, read-only).
 //   With Moisture configured, the Sieve tab opens when the Moisture Test is complete (PASS / FAIL).
 import React, { useEffect, useMemo, useState } from 'react';
@@ -72,6 +73,7 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
   const [special, setSpecial] = useState({});
   const [sieve, setSieve] = useState({ sample_g: '', rows: [] });
   const [bdVal, setBdVal] = useState('');   // the BD column of the Sieve worksheet
+  const [matCode, setMatCode] = useState('');   // the Material Code typed by the lab (one for the whole test record)
   const [res, setRes] = useState({});
   const [obs, setObs] = useState({});
   const [tab, setTab] = useState(null);
@@ -94,14 +96,16 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
     const sv = sieveInfo.sieve || {};
     setSieve({ sample_g: sv.sample_g == null ? '' : String(sv.sample_g), rows: withRows(sv.rows, t.sieve_rows) });
     setBdVal(sieveInfo.bd == null || sieveInfo.bd === '' ? '' : String(sieveInfo.bd));
+    setMatCode(t.actual_material_code ?? t.default_material_code ?? '');
     setRes(Object.fromEntries(ORDER.map((c) => [c, stateOf(c)])));
     setObs(Object.fromEntries(ORDER.map((c) => [c, (saved[c] && saved[c].observations) || ''])));
     setErr('');
     setTab((cur) => (cur && active.includes(cur) ? cur : active[0] || null));
-  }, [t.id, t.components, t.selected_tests]); // eslint-disable-line
+  }, [t.id, t.components, t.selected_tests, t.actual_material_code]); // eslint-disable-line
 
   const run = async (key, fn) => { setBusy(key); setErr(''); try { onUpdated((await fn()).data.data); } catch (e) { setErr(errMsg(e)); } setBusy(''); };
-  const saveOne = (code, payload, key = code) => run(key, () => api.put(`/lab-tests/${t.id}/results`, { components: { [code]: payload } }));
+  const saveOne = (code, payload, key = code) => run(key, () => api.put(`/lab-tests/${t.id}/results`, { material_code: matCode.trim(), components: { [code]: payload } }));
+  const saveCode = () => run('CODE', () => api.put(`/lab-tests/${t.id}/results`, { material_code: matCode.trim() }));
   const saveTab = (code) => {
     if (code === 'MOISTURE') return saveOne(code, { inputs: moist, result: res[code], observations: obs[code] || undefined });
     if (code === 'SIEVE') return saveOne(code, { result: res[code], observations: obs[code] || undefined, inputs: {} });
@@ -145,17 +149,6 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
     </View>
   );
 
-  // same header block on every test tab (the Raw Material Moisture layout), with this test's own reference code
-  const details = (code) => (
-    <Section letter="A" title="Test details" sub="Filled in automatically">
-      <View style={s.infoGrid}>
-        <Info label="Test date" value={(saved[code] && saved[code].test_date ? String(saved[code].test_date).slice(0, 10) : null) || (code === 'SIEVE' ? sieveInfo.test_date : null) || '-'} />
-        <Info label="Material name" value={t.material_name} />
-        <Info label="Material code" value={t.material_code} />
-        <Info label={`${LABEL[code]} reference code`} value={(saved[code] && saved[code].ref_code) || (code === 'SIEVE' ? sieveInfo.ref_code : null) || 'Made on first save'} />
-      </View>
-    </Section>
-  );
   if (!active.length) return <InfoBox text="No purchase lab test is set for this material in Material Master." />;
   const overall = t.computed_result || t.result || 'PENDING';
   const tabs = active.map((c) => ({ key: c, label: LABEL[c], icon: ICON[c], dot: DOT[stateOf(c)], disabled: c === 'SIEVE' && !sieveOpen }));
@@ -171,12 +164,25 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
         <Badge tone={TONE[overall] || 'warn'} text={`Test ${String(overall).replace(/_/g, ' ')}`} />
       </View>
 
+      {/* ONE test-details block for the whole record: the Material Code typed here is shared by every tab */}
+      <Section letter="A" title="Test details" sub="One Material Code for every test of this record. It is shared by all tabs.">
+        <View style={s.infoGrid}>
+          <Info label="Test date" value={String(t.created_at || '').slice(0, 10)} />
+          <Info label="Material name" value={t.material_name} />
+          <Info label="Default material code" value={t.default_material_code} />
+          <Info label="PO" value={`${t.po_number || '-'}${t.po_date ? ` · ${t.po_date}` : ''}`} />
+          <Info label="Vendor" value={t.vendor_name} />
+        </View>
+        <FormField label="Material Code – Manual Entry *" value={matCode} onChangeText={setMatCode} editable={!locked} maxLength={30}
+          autoCapitalize="characters" hint="Type today's actual material code. The Material Master code above is only a suggestion and is not changed." />
+        {editable && <Button mode="outlined" icon="content-save-outline" loading={busy === 'CODE'} disabled={!!busy} onPress={saveCode} style={s.secBtn}>Save Material Code</Button>}
+      </Section>
+
       <SegTabs tabs={tabs} value={tab} onChange={setTab} scroll={active.length > 3} />
       {active.includes('SIEVE') && !sieveOpen && tab !== 'SIEVE' && <Text style={s.lockNote}>Sieve opens after the Moisture Test is completed (PASS or FAIL).</Text>}
 
       {tab === 'MOISTURE' && (
         <View style={s.card}>
-          {details('MOISTURE')}
           <FormRow>
             <FormField label="Tare Weight (g) *" hint="Empty dish + raw material, before drying" numeric value={String(moist.tare_g ?? '')} onChangeText={setM('tare_g')} editable={!locked} />
             <FormField label="Raw Material Weight (g) *" hint="The sample alone" numeric value={String(moist.raw_g ?? '')} onChangeText={setM('raw_g')} editable={!locked} />
@@ -205,9 +211,7 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
 
       {tab === 'SIEVE' && (
         <View>
-          {details('SIEVE')}
-
-          <Section letter="B" title="Sieve Analysis" sub="Retained grams per mesh (Arrow Up / Down moves between rows) and the BD (Bulk Density) value"
+          <Section letter="A" title="Sieve Analysis" sub="Retained grams per mesh (Arrow Up / Down moves between rows) and the BD (Bulk Density) value"
             right={<Badge tone={sheetState(sieve, false).tone} text={sheetState(sieve, false).text} />}>
             <View style={{ maxWidth: 320 }}>
               <FormField label="Sieve sample total weight (g) *" numeric value={sieve.sample_g} onChangeText={(v) => setSieve((p) => ({ ...p, sample_g: v }))} editable={!locked} hint="Usually about 500 g. Enter the actual weight." />
@@ -226,7 +230,6 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
 
       {SPECIAL.includes(tab) && (
         <View style={s.card}>
-          {details(tab)}
           <SpecialTests types={[tab]} value={special} onChange={setSpecial} editable={!locked} />
           {resultBlock(tab, LABEL[tab])}
         </View>
@@ -258,7 +261,7 @@ const s = StyleSheet.create({
   secSub: { fontSize: 12, fontWeight: '500', color: COLORS.grey, marginTop: 1 },
   secBtn: { alignSelf: 'flex-start', borderRadius: 10, borderColor: COLORS.border },
   savedT: { fontSize: 12, fontWeight: '700', color: COLORS.ok, marginTop: 6 },
-  infoGrid: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -4 },
+  infoGrid: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -4, marginBottom: 6 },
   info: { flexGrow: 1, flexBasis: 160, margin: 4, backgroundColor: COLORS.surface2, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
   infoL: { fontSize: 11, fontWeight: '700', color: COLORS.grey, textTransform: 'uppercase', letterSpacing: 0.5 },
   infoV: { fontSize: 14.5, fontWeight: '800', color: COLORS.text, marginTop: 2 },

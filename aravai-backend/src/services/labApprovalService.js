@@ -156,7 +156,7 @@ const BASE = `
   SELECT t.id, t.test_no, t.stage, t.test_type, t.attempt_no, t.root_test_id, t.result, t.observations, t.moisture_pct, t.sample_weight_g,
          t.tare_weight_g, t.total_weight_g, t.final_weight_g, t.inputs_json, t.results_json, t.submit_state, t.submitted_at, t.submitted_by,
          t.tested_by, t.approved_at, t.approved_by, t.qc_approved_qty, t.qc_remarks, t.created_at, t.started_at, t.ended_at, t.is_current,
-         t.material_id, t.product_id, t.batch_id, t.lot_id, t.plan_id, t.sample_id, t.created_by, t.tested_qty, t.po_id, po.po_number,
+         t.material_id, t.product_id, t.batch_id, t.lot_id, t.plan_id, t.sample_id, t.created_by, t.tested_qty, t.po_id, t.actual_material_code, po.po_number,
          s.stage AS sample_stage, s.sample_no, m.material_name, m.material_code, p.product_name, b.batch_no, l.lot_no, pl.plan_no,
          tu.full_name AS tested_by_name, su.full_name AS submitted_by_name, au.full_name AS approved_by_name
     FROM lab_tests t
@@ -184,7 +184,9 @@ function shape(r, rg, userId) {
   return {
     id: r.id, test_no: r.test_no, module, test_name: nameOf(r), stage: r.stage, sample_stage: r.sample_stage || null, test_type: r.test_type,
     attempt_no: r.attempt_no, result: r.result, status, status_text: STATUS_TEXT[status],
-    reference: r.sample_no || r.lot_no || r.test_no, material_name: r.material_name, material_code: r.material_code, product_name: r.product_name,
+    reference: r.sample_no || r.lot_no || r.test_no, material_name: r.material_name, material_code: r.material_code,
+    actual_material_code: r.actual_material_code || null,   // the Material Code typed by the lab (shown to the approver)
+    product_name: r.product_name,
     batch_no: r.batch_no, lot_no: r.lot_no, plan_no: r.plan_no,
     test_date: r.ended_at || r.started_at || r.submitted_at || r.created_at,
     entered_by: r.tested_by_name, submitted_by: r.submitted_by_name, submitted_at: r.submitted_at, approved_by: r.approved_by_name, approved_at: r.approved_at,

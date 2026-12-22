@@ -562,6 +562,11 @@ module.exports = async function ensureLabTesting(pool, log = console) {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
     log.log('Lab: created lab_test_components');
   }
+
+    if (!(await hasCol('lab_tests', 'actual_material_code'))) {
+    await q('ALTER TABLE lab_tests ADD COLUMN actual_material_code VARCHAR(30) NULL');   // manual code of this PO line's test (the Material Master code is only a suggestion)
+    log.log('Lab: added lab_tests.actual_material_code');
+  }
   /* ---------- Number series ---------- */
   const year = new Date().getFullYear();
   const [r] = await q('INSERT IGNORE INTO document_sequences (series_code, prefix, year_scope, last_number, pad_length) VALUES (?,?,?,0,4)', ['LABTEST', 'LAB-', year]);

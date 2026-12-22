@@ -37,6 +37,14 @@ const e1Avg = (rows) => {
   const list = (rows || []).map(e1Of).filter(Number.isFinite);
   return list.length ? r2(list.reduce((a, b) => a + b, 0) / list.length) : NaN;
 };
+const HEAT_W = 20;   // same as the server (labFormulas heat_weight_g)
+const heatSteps = (x) => {
+  const p248 = (2500 * (n(x.b248) - n(x.d248))) / (314 * HEAT_W);
+  const p296 = (2500 * (n(x.b296) - n(x.d296))) / (127 * HEAT_W);
+  const avg = (p248 + p296) / 2;
+  return { p248, p296, avg, value: r2((avg * 1000000) / 6.6) };
+};
+const f7 = (v) => (Number.isFinite(v) ? v.toFixed(7) : '-');
 
 // live answer while typing: { formula, value } (value null until every reading is in)
 function preview(type, x) {
@@ -49,10 +57,8 @@ function preview(type, x) {
     value = cut2((n(x.absorbance) * 16.4) / n(x.sample_g));
     formula = `( ${show(x.absorbance, 'observation')} × 16.4 ) ÷ ${x.sample_g || '-'}`;
   } else if (type === 'HEAT') {
-    const p248 = (2500 * (n(x.b248) - n(x.d248))) / (314 * 20);
-    const p296 = (2500 * (n(x.b296) - n(x.d296))) / (127 * 20);
-    value = r2((((p248 + p296) / 2) * 1000000) / 6.6);
-    formula = 'average of the 248 nm and 296 nm values × 1000000 ÷ 6.6';
+    value = heatSteps(x).value;
+    formula = `Heat = Average × 1000000 ÷ 6.6   (W = ${HEAT_W} g)`;
   } else {
     const avg = e1Avg(x.standard);
     value = r2((n(x.absorbance) * n(x.dilution)) / (n(x.sample_g) * avg));
@@ -100,6 +106,17 @@ export default function SpecialTests({ types, value, onChange, editable }) {
             {pair.map(([k, label]) => <FormField key={k} label={label} numeric value={String(x[k] ?? '')} onChangeText={set(type, k)} editable={editable} />)}
           </FormRow>
         ))}
+                {type === 'HEAT' && (() => {
+          const h = heatSteps(x);
+          return (
+            <View style={s.steps}>
+              <Text style={s.stepL}>{`Sample weight W = ${HEAT_W} g`}</Text>
+              <Text style={s.stepL}>{`P248 = 2500 × (B − D) ÷ (314 × ${HEAT_W}) = ${f7(h.p248)}`}</Text>
+              <Text style={s.stepL}>{`P296 = 2500 × (B − D) ÷ (127 × ${HEAT_W}) = ${f7(h.p296)}`}</Text>
+              <Text style={s.stepL}>{`Average = (P248 + P296) ÷ 2 = ${f7(h.avg)}`}</Text>
+            </View>
+          );
+        })()}
         <Text style={s.hint}>{p.formula}</Text>
         <Text style={[s.value, p.value == null && { color: COLORS.grey }]}>{p.value == null ? '-' : `= ${p.value}${UNIT[type]}`}</Text>
       </View>
@@ -121,4 +138,6 @@ const s = StyleSheet.create({
   tc: { fontSize: 13.5, fontWeight: '600', color: COLORS.text, paddingHorizontal: 6 },
   in: { height: 40, borderWidth: 1, borderColor: COLORS.border, borderRadius: 8, paddingHorizontal: 8, fontSize: 15, fontWeight: '700', color: COLORS.text, backgroundColor: '#fff', textAlign: 'right' },
   value: { fontSize: 26, fontWeight: '800', color: COLORS.ok },
+    steps: { backgroundColor: COLORS.surface2, borderRadius: 10, padding: 10, marginBottom: 8 },
+  stepL: { fontSize: 13, fontWeight: '700', color: COLORS.textSoft, marginBottom: 3 },
 });
