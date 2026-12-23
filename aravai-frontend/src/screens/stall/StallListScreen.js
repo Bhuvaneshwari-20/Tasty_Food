@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, StyleSheet } from 'react-native';
+import { View, Pressable, StyleSheet } from 'react-native';
+import { Text } from 'react-native-paper';
+import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import api from '../../api';
 import { useAuth } from '../../AuthContext';
@@ -16,7 +18,8 @@ import FormRow from '../../components/FormRow';
 import DateField from '../../components/DateField';
 import DataTable, { CellMain, CellSub } from '../../components/ui/DataTable';
 import StallFormModal from '../../components/stall/StallFormModal';
-import { STATUS_FILTERS, DATE_PRESETS, rangeFor, kpiOf, stallStatus, pendingOf, normStall, n } from '../../stall';
+import StallStockViewModal from '../../components/stall/StallStockViewModal';
+import { STATUS_FILTERS, rangeFor, kpiOf, stallStatus, pendingOf, normStall, n } from '../../stall';
 import { COLORS, colorFor, money, fmt } from '../../theme';
 
 const initial = (t = '') => t.trim().charAt(0).toUpperCase();
@@ -28,11 +31,12 @@ export function StallListView({ navigation, dashboard }) {
   const { contentWidth, width, isWide, isPhone } = useLayout();
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
-  const [preset, setPreset] = useState('');
   const [custom, setCustom] = useState({ from: '', to: '' });
   const [showForm, setShowForm] = useState(false);
+  const [viewing, setViewing] = useState(null); // stall whose Issued / Sold / Return view is open
   const dSearch = useDebounce(search, 400);
-  const range = useMemo(() => rangeFor(preset, custom), [preset, custom]);
+  const range = useMemo(() => rangeFor('custom', custom), [custom]);
+  const dateFiltered = !!(range.from || range.to);
 
   const list = usePagedList('/stalls', { search: dSearch || undefined, status: status || undefined, from: range.from, to: range.to });
   const rows = useMemo(() => list.items.map(normStall), [list.items]);
@@ -74,11 +78,27 @@ export function StallListView({ navigation, dashboard }) {
     };
   };
 
+  const viewButton = (it) => (
+    <Pressable onPress={(e) => { e?.stopPropagation?.(); setViewing(it); }} hitSlop={6}
+      accessibilityRole="button" accessibilityLabel={`View issued, sold and return details of ${it.stall_no}`}
+      style={({ hovered }) => [s.viewBtn, hovered && { backgroundColor: COLORS.primarySoft }]}>
+      <MCI name="eye-outline" size={15} color={COLORS.primary} />
+      <Text style={s.viewText}>View</Text>
+    </Pressable>
+  );
+
   const columns = [
     { key: 'stall_no', title: 'Stall', flex: 1.8, render: (it) => <CellMain letter={initial(it.name)} color={colorFor(it.name)} title={it.stall_no} sub={[it.company_name, it.name].filter(Boolean).join(' · ')} /> },
     { key: 'stall_date', title: 'Date · Location', flex: 1.4, render: (it) => <CellSub text={String(it.stall_date || '').slice(0, 10)} sub={it.location} /> },
     { key: 'responsible_person', title: 'Responsible', flex: 1.2, optional: true, render: (it) => <CellSub text={it.responsible_person} sub={it.contact_number} /> },
-    { key: 'packets', title: 'Issued / Sold / Stall Return', flex: 1.6, sort: (it) => totalsOf(it).issued, render: (it) => { const t = totalsOf(it); return <CellSub text={`${fmt(t.issued)} / ${fmt(t.sold)} / ${fmt(t.returned)}`} sub={`${fmt(t.pending)} at stall`} />; } },
+    { key: 'packets', title: 'Issued / Sold / Stall Return', flex: 1.6, sort: (it) => totalsOf(it).issued,
+      exportText: (it) => { const t = totalsOf(it); return `${fmt(t.issued)} / ${fmt(t.sold)} / ${fmt(t.returned)} · ${fmt(t.pending)} at stall`; },
+      render: (it) => { const t = totalsOf(it); return (
+        <View style={s.packets}>
+          <View style={{ flexShrink: 1 }}><CellSub text={`${fmt(t.issued)} / ${fmt(t.sold)} / ${fmt(t.returned)}`} sub={`${fmt(t.pending)} at stall`} /></View>
+          {viewButton(it)}
+        </View>
+      ); } },
     { key: 'sales_amount', title: 'Sales', flex: 1, align: 'right', mono: true, strong: true, sort: (it) => totalsOf(it).amount, render: (it) => money(totalsOf(it).amount) },
     { key: 'status', title: 'Status', flex: 0.9, sort: (it) => String(it.status), render: statusBadge },
   ];
@@ -103,21 +123,18 @@ export function StallListView({ navigation, dashboard }) {
         )}
         <FilterChips value={status} onChange={setStatus} style={{ marginTop: dashboard ? 6 : 12 }}
           options={STATUS_FILTERS.map((o) => ({ ...o, count: !sum ? undefined : o.value === 'ACTIVE' ? k.active : o.value === '' ? k.total : undefined }))} />
-        <FilterChips value={preset} onChange={setPreset} options={DATE_PRESETS} />
-        {preset === 'custom' && (
-          <FormRow>
-            <DateField label="From" value={custom.from} onChangeText={(v) => setCustom((p) => ({ ...p, from: v }))} />
-            <DateField label="To" value={custom.to} onChangeText={(v) => setCustom((p) => ({ ...p, to: v }))} min={custom.from || undefined} />
-          </FormRow>
-        )}
+        <View style={{ marginTop: 6 }}><FormRow>
+          <DateField label="From" value={custom.from} onChangeText={(v) => setCustom((p) => ({ ...p, from: v }))} />
+          <DateField label="To" value={custom.to} onChangeText={(v) => setCustom((p) => ({ ...p, to: v }))} min={custom.from || undefined} />
+        </FormRow></View>
       </PageToolbar>
 
       <DataTable columns={columns.filter((c) => !(c.optional && contentWidth < 1000))} data={rows} noun="stall" total={list.total}
         loading={list.loading} error={list.error} onRetry={list.reload}
         refreshing={list.refreshing} onRefresh={list.refresh} onEndReached={list.loadMore} loadingMore={list.loadingMore} hasMore={list.hasMore}
         onRowPress={(it) => navigation.navigate('StallDetail', { id: it.id })} dimRow={(it) => String(it.status).toUpperCase() === 'CLOSED'}
-        emptyIcon="storefront-outline" emptyTitle={search || status || preset ? 'No stalls match' : 'No stalls yet'}
-        emptyMessage={search || status || preset ? 'Try another search or clear the filters.' : (!dashboard && can('stall', 'create') ? 'Add a stall, then issue finished goods to it.' : '')}
+        emptyIcon="storefront-outline" emptyTitle={search || status || dateFiltered ? 'No stalls match' : 'No stalls yet'}
+        emptyMessage={search || status || dateFiltered ? 'Try another search or clear the filters.' : (!dashboard && can('stall', 'create') ? 'Add a stall, then issue finished goods to it.' : '')}
         card={(it) => {
           const t = totalsOf(it);
           return {
@@ -128,10 +145,11 @@ export function StallListView({ navigation, dashboard }) {
               it.responsible_person && { icon: 'account-outline', text: [it.responsible_person, it.contact_number].filter(Boolean).join(' · ') },
               { icon: 'package-variant-closed', text: `Issued ${fmt(t.issued)} · Sold ${fmt(t.sold)} · Returned ${fmt(t.returned)} · At stall ${fmt(t.pending)}` },
             ],
-            badges: [statusBadge(it)],
+            badges: [statusBadge(it), viewButton(it)],
           };
         }} />
 
+      <StallStockViewModal stall={viewing} onDismiss={() => setViewing(null)} />
       {!dashboard && <StallFormModal visible={showForm} stall={null} onDismiss={() => setShowForm(false)}
         onSaved={(d) => { setShowForm(false); list.reload(); toast(`${d.stall_no || 'Stall'} created`); navigation.navigate('StallDetail', { id: d.id }); }} />}
     </View>
@@ -144,4 +162,7 @@ export default function StallListScreen({ navigation }) {
 
 const s = StyleSheet.create({
   tiles: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -6, marginTop: 12 },
+  packets: { flexDirection: 'row', alignItems: 'center' },
+  viewBtn: { flexDirection: 'row', alignItems: 'center', marginLeft: 12, paddingHorizontal: 10, height: 28, borderRadius: 999, borderWidth: 1, borderColor: COLORS.border },
+  viewText: { marginLeft: 4, fontSize: 12, fontWeight: '700', color: COLORS.primary },
 });

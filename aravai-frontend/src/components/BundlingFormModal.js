@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View } from 'react-native';
+import { View, Pressable } from 'react-native';
 import { Text, Button, ActivityIndicator } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import api, { errMsg } from '../api';
@@ -9,6 +9,7 @@ import FormField from './FormField';
 import DateField from './DateField';
 import FormRow from './FormRow';
 import SelectField from './SelectField';
+import FilterChips from './FilterChips';
 import BagWeightCard from './BagWeightCard';
 import { photoStatus } from '../ocrScale';
 import { COLORS, fmt } from '../theme';
@@ -22,7 +23,7 @@ const BLOCK_ON_MISMATCH = false;
 // false = weight and photo are optional (bags can be left empty)
 const REQUIRE_BAG_ENTRY = false;
 const NO_BAG = { weight: '', photo: '', ocr: null, reads: null, shown: '' };
-const EMPTY = { lot: null, bundle_date: todayStr(), bundle_count: '1', remarks: '' };
+const EMPTY = { lot: null, bundle_date: todayStr(), total: '', pick: 0, remarks: '' };
 
 const Label = ({ children, style }) => <Text style={[{ fontSize: 11, fontWeight: '900', letterSpacing: 1.4, color: COLORS.grey, marginBottom: 8 }, style]}>{children}</Text>;
 
@@ -58,16 +59,33 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
     label: `${l.batch_no} · ${l.product_name} · ${l.packing_size_label} — ${fmt(l.available_pcs)} pcs left`,
   }));
 
-  const per = lot && lot.pcs_per_bundle ? lot.pcs_per_bundle : 0;
+  const std = lot && lot.pcs_per_bundle ? lot.pcs_per_bundle : 0;   // full bag, from "Bundle sizes"
   const packG = lot ? lot.weight_grams : 0;
-  const bagKg = lot && lot.bag_kg ? Number(lot.bag_kg) : 0;   // set in "Bundle sizes"
-    const packetsKg = r3((per * packG) / 1000);                  // packets in one bundle
-  const expectedKg = bagKg > 0 ? r3(bagKg + packetsKg) : 0;    // empty bag + packets
-  const count = Math.floor(num(f.bundle_count));
-  const totalPcs = count * per;
+  const bagKg = lot && lot.bag_kg ? Number(lot.bag_kg) : 0;
+  const totalPcs = Math.floor(num(f.total));
+  // equal bags that hold exactly the packets asked for, biggest bag first (none bigger than a full bag)
+  const plans = [];
+  if (std && lot && totalPcs > 0 && totalPcs <= lot.available_pcs) {
+    const add = (size) => {
+      const n = totalPcs / size;
+      if (Number.isInteger(size) && Number.isInteger(n) && size <= std && n >= 1 && n <= MAX_BAGS && !plans.some((p) => p.per === size)) plans.push({ count: n, per: size });
+    };
+    // first the number typed (if one bag can hold it), then the full bag and its half / quarter / eighth
+    [totalPcs, std, std / 2, std / 4, std / 8].forEach(add);
+    // none of those fit (e.g. 500 with a 400 bag): fewest equal bags
+    for (let n = Math.ceil(totalPcs / std); n <= MAX_BAGS && !plans.length; n += 1) add(totalPcs / n);
+  }
+  const plan = plans[f.pick] || plans[0];
+  const count = plan ? plan.count : 0;
+  const per = plan ? plan.per : 0;
+  const packetsKg = r3((per * packG) / 1000);
+  const expectedKg = !plan || !bagKg ? 0 : per === std ? bagKg : packetsKg;   // a smaller bag weighs its packets
+  const quick = std && lot ? [...new Set([std / 4, std / 2, std, std * 2, lot.available_pcs])]
+    .filter((x) => Number.isInteger(x) && x > 0 && x <= lot.available_pcs && x <= std * MAX_BAGS) : [];
+  const setTotal = (v) => { setF((p) => ({ ...p, total: v, pick: 0 })); setBags([]); setCamFor(null); setErrors((p) => ({ ...p, total: undefined })); };
   const bagList = Array.from({ length: Math.min(Math.max(count || 0, 0), MAX_BAGS) }, (_, i) => bags[i] || NO_BAG);
   const setBag = (i, patch) => setBags((p) => { const n = [...p]; n[i] = { ...(n[i] || NO_BAG), ...patch }; return n; });
-  const left = lot ? lot.available_pcs - totalPcs : null;
+  const left = lot && plan ? lot.available_pcs - totalPcs : null;
 
   // photo vs typed weight, per bag
   const checks = bagList.map((b, i) => ({ no: i + 1, ...photoStatus(b, num(b.weight)) }));
@@ -77,12 +95,12 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
   const validate = () => {
     const e = {};
     if (!lot) e.lot = 'Select the packed batch and pack size';
-    else if (!per) e.lot = `Pieces per bundle is not set for ${lot.sku_code}. Set it in "Bundle sizes"`;
+    else if (!std) e.lot = `Pieces per bundle is not set for ${lot.sku_code}. Set it in "Bundle sizes"`;
     else if (!bagKg) e.lot = `Bag in kg is not set for ${lot.sku_code}. Set it in "Bundle sizes"`;
     if (!DATE_RE.test(f.bundle_date)) e.bundle_date = 'Use YYYY-MM-DD';
-    if (!(count > 0)) e.bundle_count = 'Enter the number of bundles';
-    else if (lot && per && totalPcs > lot.available_pcs) e.bundle_count = `Only ${lot.max_bundles} full bundle${lot.max_bundles === 1 ? '' : 's'} possible (${fmt(lot.available_pcs)} pcs left)`;
-    if (count > MAX_BAGS) e.bundle_count = `Maximum ${MAX_BAGS} bags in one entry`;
+    if (!(totalPcs > 0)) e.total = 'Enter how many packets to bundle';
+    else if (lot && totalPcs > lot.available_pcs) e.total = `Only ${fmt(lot.available_pcs)} packets are left`;
+    else if (lot && std && !plan) e.total = `${fmt(totalPcs)} cannot be split into equal bags (at most ${MAX_BAGS} bags of ${fmt(std)}). Try another number`;
     if (REQUIRE_BAG_ENTRY && bagList.some((b) => !(num(b.weight) > 0) || !b.photo)) e.bags = 'Enter the weight and take a photo for every bag';
     else if (reading) e.bags = 'Wait a moment: the photos are still being read';
     else if (BLOCK_ON_MISMATCH && mismatches.length) e.bags = `Photo does not match the typed weight for bag ${mismatches.map((m) => m.no).join(', ')}. Correct the weight or retake the photo`;
@@ -98,7 +116,7 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
     try {
       await api.post('/bundling', {
         batch_id: lot.batch_id, packing_rate_id: lot.packing_rate_id, bundle_date: f.bundle_date,
-        bundle_count: f.bundle_count, remarks: f.remarks.trim(),
+        bundle_count: count, pcs_per_bundle: per, remarks: f.remarks.trim(),
         bags: bagList.map((b, i) => ({
           weight_kg: b.weight || null, photo: b.photo || null,
           photo_match: checks[i].status === 'match' ? 1 : checks[i].status === 'mismatch' ? 0 : null,   // null = could not be checked
@@ -114,7 +132,7 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
 
   return (
        <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="package-variant" maxWidth={680}
-      title="Bundling Entry" subtitle="Each pack size goes into bags of a fixed packet count"
+      title="Bundling Entry" subtitle="Choose how many packets, then pick how to bag them"
       footer={<ModalFooter onCancel={onDismiss} onSave={ask} saving={saving} disabled={loading || noLots} label="Submit Bundling" />}>
       {loading ? <View style={{ padding: 60 }}><ActivityIndicator color={COLORS.primary} /></View> : (
         <View>
@@ -125,27 +143,46 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
           )}
 
           <Label>PACKED LOT</Label>
-          <SelectField label="Batch & pack size *" value={f.lot} options={lotOptions} onChange={(v) => { set('lot')(v); setBags([]); setCamFor(null); }} error={errors.lot} />
-          <FormRow>
-            <DateField label="Bundle date *" value={f.bundle_date} onChangeText={set('bundle_date')} error={errors.bundle_date} />
-            <FormField label="Packets per bundle (fixed)" numeric value={per ? String(per) : ''} disabled
-              hint={lot ? (per ? `${fmt(per)} packets of ${fmt(packG)} g` : 'Not set for this pack size') : 'Select a batch & pack size'} />
-          </FormRow>
+          <SelectField label="Batch & pack size *" value={f.lot} options={lotOptions} onChange={(v) => { set('lot')(v); setTotal(''); }} error={errors.lot} />
+          <DateField label="Bundle date *" value={f.bundle_date} onChangeText={set('bundle_date')} error={errors.bundle_date} />
 
-          <Label style={{ marginTop: 6 }}>BUNDLES</Label>
-          <FormRow>
-            <FormField label="Number of bundles *" digits value={f.bundle_count} onChangeText={set('bundle_count')} error={errors.bundle_count}
-              hint={lot && per ? `Up to ${fmt(lot.max_bundles)} full bundle${lot.max_bundles === 1 ? '' : 's'} can be made` : undefined} />
-            <FormField label="Total packets" numeric value={totalPcs > 0 ? String(totalPcs) : ''} disabled
-              hint={totalPcs > 0 ? `${fmt(count)} × ${fmt(per)} packets` : 'Bundles × packets per bundle (auto)'} />
-          </FormRow>
-          <Label style={{ marginTop: 6 }}>WEIGHT OF ONE BAG</Label>
-          <FormRow>
-            <FormField label="Empty bag in kg (fixed)" numeric value={bagKg ? String(bagKg) : ''} disabled
-              hint={lot ? (bagKg ? 'From Bundle sizes' : 'Not set for this pack size') : 'Select a batch & pack size'} />
-            <FormField label="Bundled bag weight (kg)" numeric value={expectedKg ? String(expectedKg) : ''} disabled
-              hint={expectedKg ? `Bag ${bagKg} kg + packets ${packetsKg} kg` : 'Bag + packets (auto)'} />
-          </FormRow>
+          <Label style={{ marginTop: 6 }}>HOW MANY PACKETS?</Label>
+          <FormField label="Packets to bundle *" digits value={f.total} onChangeText={setTotal} error={errors.total}
+            hint={lot ? `${fmt(lot.available_pcs)} left · full bag = ${std ? fmt(std) : 'not set'}` : 'Select a batch & pack size first'} />
+          {!!quick.length && (
+            <FilterChips value={totalPcs} onChange={(v) => setTotal(String(v))} style={{ marginBottom: 12 }}
+              options={quick.map((x) => ({ value: x, label: x === lot.available_pcs ? `All ${fmt(x)}` : fmt(x) }))} />
+          )}
+
+          {!!plans.length && <Label style={{ marginTop: 2 }}>{`BAG SIZE FOR ${fmt(totalPcs)} PACKETS`}</Label>}
+          {!!plans.length && (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -4, marginBottom: 8 }}>
+              {plans.map((p, i) => {
+                const on = p === plan;
+                return (
+                  <View key={p.per} style={{ width: '50%', padding: 4 }}>
+                    <Pressable onPress={() => { set('pick')(i); setBags([]); setCamFor(null); }} accessibilityRole="radio" accessibilityState={{ checked: on }}
+                      style={{ padding: 12, borderRadius: 12, borderWidth: 2, borderColor: on ? COLORS.primary : COLORS.border, backgroundColor: on ? COLORS.primarySoft : '#fff' }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                        <Text style={{ flex: 1, fontSize: 18, fontWeight: '800', color: COLORS.text }}>{`${p.count} × ${fmt(p.per)}`}</Text>
+                        <MCI name={on ? 'check-circle' : 'circle-outline'} size={20} color={on ? COLORS.primary : COLORS.greyLight} />
+                      </View>
+                      <Text style={{ fontSize: 12.5, fontWeight: '600', color: COLORS.grey }}>
+                        {`${p.count} bag${p.count === 1 ? '' : 's'} · ${p.per === std && bagKg ? bagKg : r3((p.per * packG) / 1000)} kg each`}
+                      </Text>
+                      {/* how full each bag is, compared with the full bag */}
+                      <View style={{ height: 6, borderRadius: 3, backgroundColor: COLORS.greyBg, marginTop: 8, overflow: 'hidden' }}>
+                        <View style={{ height: 6, width: `${Math.round((p.per / std) * 100)}%`, backgroundColor: p.per === std ? COLORS.ok : COLORS.warn }} />
+                      </View>
+                      <Text style={{ fontSize: 11.5, fontWeight: '700', color: p.per === std ? COLORS.ok : COLORS.warn, marginTop: 4 }}>
+                        {p.per === std ? 'Full bag' : `${fmt(p.per)} of ${fmt(std)} in a bag`}
+                      </Text>
+                    </Pressable>
+                  </View>
+                );
+              })}
+            </View>
+          )}
           {bagList.map((b, i) => (
             <BagWeightCard key={i} no={i + 1} bag={b} open={camFor === i}
               onOpen={() => setCamFor(i)} onClose={() => setCamFor(null)} onChange={(patch) => setBag(i, patch)} />

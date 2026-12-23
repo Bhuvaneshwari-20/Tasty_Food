@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { View, StyleSheet } from 'react-native';
+import { View, ScrollView, StyleSheet } from 'react-native';
 import { Text } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
@@ -11,9 +11,10 @@ import FormRow from '../../components/FormRow';
 import StatCard from '../../components/StatCard';
 import DateField from '../../components/DateField';
 import DataTable, { CellMain } from '../../components/ui/DataTable';
-import { REPORT_PRESETS, rangeFor, n } from '../../stall';
+import { rangeFor, n } from '../../stall';
 import { COLORS, SHADOW, fmt, money } from '../../theme';
 import { figuresOf, hasProfit, moneyOrDash, pctOrDash } from '../../profit';
+import LocationAnalytics from '../../components/stall/LocationAnalytics';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const dayLabel = (d) => { const x = String(d || '').slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(x) ? `${Number(x.slice(8))} ${MONTHS[Number(x.slice(5, 7)) - 1]} ${x.slice(0, 4)}` : String(d || ''); };
@@ -23,10 +24,12 @@ const profitOfRow = (r) => { const f = figuresOf(r); return { p_cost: f.cost, p_
 const pct = (a, b) => (n(b) > 0 ? Math.round((n(a) / n(b)) * 100) : 0);
 
 const TABS = [
-  { value: 'daily', label: 'Daily' },
-  { value: 'monthly', label: 'Monthly' },
+  // { value: 'daily', label: 'Daily' },
+  // { value: 'monthly', label: 'Monthly' },
   { value: 'products', label: 'Product-wise' },
   { value: 'stalls', label: 'Stall-wise' },
+  { value: 'locations', label: 'Location-wise' },
+  { value: 'locprod', label: 'Location · Product' },
 ];
 
 /* ---------- top: "where did the packets go?" ---------- */
@@ -140,14 +143,13 @@ function SoldPct({ sold, issued }) {
 
 // Stall reports: two summary cards (packets, money) and one table for the chosen view (day / month / product / stall).
 export default function StallReportsScreen({ navigation }) {
-  const { isWide, contentWidth, width } = useLayout();
+  const { isWide, contentWidth, width, pad } = useLayout();
   const [tab, setTab] = useState('daily');
-  const [preset, setPreset] = useState('month');
-  const [custom, setCustom] = useState({ from: '', to: '' });
+  const [custom, setCustom] = useState(() => rangeFor('month')); // opens on the current month
   const [d, setD] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const range = useMemo(() => rangeFor(preset, custom), [preset, custom]);
+  const range = useMemo(() => rangeFor('custom', custom), [custom]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -156,12 +158,13 @@ export default function StallReportsScreen({ navigation }) {
   }, [range.from, range.to]);
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
-  const perItem = tab === 'products' || tab === 'stalls';   // "still at stall" only makes sense per product / stall
+  const isLoc = tab === 'locations' || tab === 'locprod';
+  const perItem = tab === 'products' || tab === 'stalls' || isLoc;   // "still at stall" only makes sense per product / stall / location
   const rows = useMemo(() => {
     if (!d) return [];
     const left = (r) => (perItem ? Math.max(0, n(r.issued) - n(r.sold) - n(r.returned)) : 0);
-    const src = tab === 'products' ? d.product_wise_sales : tab === 'stalls' ? d.stall_wise_sales : d[tab];
-    return (src || []).map((r, i) => ({ ...r, _k: `${tab}-${r.date || r.month || r.packing_rate_id || r.id || i}`, sales: n(r.sales_amount ?? r.amount), left: left(r), ...profitOfRow(r) }));
+    const src = tab === 'products' ? d.product_wise_sales : tab === 'stalls' ? d.stall_wise_sales : tab === 'locations' ? d.location_wise_sales : tab === 'locprod' ? d.location_product_wise : d[tab];
+    return (src || []).map((r, i) => ({ ...r, _k: `${tab}-${r.date || r.month || ''}${r.location || ''}-${r.packing_rate_id || r.id || i}`, sales: n(r.sales_amount ?? r.amount), left: left(r), ...profitOfRow(r) }));
   }, [d, tab, perItem]);
 
   const T = d?.totals || {};
@@ -177,11 +180,14 @@ export default function StallReportsScreen({ navigation }) {
     daily: { title: 'Date', render: (r) => <CellMain title={dayLabel(r.date)} icon="calendar-today" />, sort: (r) => String(r.date) },
     monthly: { title: 'Month', render: (r) => <CellMain title={monthLabel(r.month)} icon="calendar-month-outline" />, sort: (r) => String(r.month) },
     products: { title: 'Product · Pack', render: (r) => <CellMain title={r.product_name} sub={r.packing_size_label} letter={String(r.product_name || '?').trim().charAt(0).toUpperCase()} />, sort: (r) => r.product_name },
+    locations: { title: 'Location', render: (r) => <CellMain title={r.location} sub={`${n(r.stalls)} stall${n(r.stalls) === 1 ? '' : 's'}`} icon="map-marker-outline" />, sort: (r) => String(r.location) },
+    locprod: { title: 'Location · Product', render: (r) => <CellMain title={`${r.product_name} ${r.packing_size_label || ''}`.trim()} sub={r.location} icon="map-marker-outline" />, sort: (r) => `${r.location} ${r.product_name}` },
     stalls: { title: 'Stall', render: (r) => <CellMain title={r.stall_name || r.stall_no} sub={[r.stall_no, r.stall_date && dayLabel(r.stall_date)].filter(Boolean).join(' · ')} icon="storefront-outline" />, sort: (r) => String(r.stall_date || '') },
   }[tab];
   const num = (key, title, color, extra = {}) => ({ key, title, flex: 0.8, align: 'right', mono: true, render: (r) => fmt(r[key]), sort: (r) => n(r[key]), color: color ? () => color : undefined, ...extra });
   const columns = [
     { key: 'name', flex: 2, ...name },
+    ...(isLoc ? [num('stalls', 'Stalls')] : []),
     num('issued', 'Issued', null, { strong: true }),
     num('sold', 'Sold', COLORS.green),
     num('returned', 'Returned', COLORS.accentDeep),
@@ -201,32 +207,41 @@ export default function StallReportsScreen({ navigation }) {
       <View style={room >= 900 ? { flex: 1 } : { marginBottom: 4 }}><MoneyCard sales={sales} paid={paid} balance={balance} /></View>
     </View>
   ) : null;
-  const headerAll = d ? (<View>{header}<ProfitSummary fig={fig} paid={paid} balance={balance} wide={room >= 700} /></View>) : null;
+  const headerAll = d ? (isLoc
+    ? <LocationAnalytics locations={d.location_wise_sales || []} rows={d.location_product_wise || []} wide={room >= 700} view={tab} />
+    : (<View>{header}<ProfitSummary fig={fig} paid={paid} balance={balance} wide={room >= 700} /></View>)) : null;
+
+  // Location tabs: the analytics is long, so the whole page scrolls (analytics first, then the table in a fixed-height box)
+  const wrapLoc = (table) => (isLoc ? (
+    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: pad, paddingTop: 14, paddingBottom: 40 }}>
+      {headerAll}
+      <View style={{ height: 560, marginTop: 16, marginHorizontal: -pad }}>{table}</View>
+    </ScrollView>
+  ) : table);
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
       <PageToolbar icon="chart-box-outline" title="Stall Reports" desc="Packets sent to stalls, what was sold or came back, and the money">
-        <FilterChips value={preset} onChange={setPreset} style={{ marginTop: 12 }} options={REPORT_PRESETS} />
-        {preset === 'custom' && (
-          <FormRow>
+        <View style={{ marginTop: 12 }}><FormRow>
             <DateField label="From" value={custom.from} onChangeText={(v) => setCustom((p) => ({ ...p, from: v }))} />
             <DateField label="To" value={custom.to} onChangeText={(v) => setCustom((p) => ({ ...p, to: v }))} min={custom.from || undefined} />
-          </FormRow>
-        )}
+          </FormRow></View>
         <FilterChips value={tab} onChange={setTab} options={TABS} />
       </PageToolbar>
-      <DataTable columns={columns} data={rows} keyExtractor={(r) => r._k} header={headerAll}
+      {wrapLoc(
+      <DataTable columns={columns} data={rows} keyExtractor={(r) => r._k} header={isLoc ? null : headerAll}
         loading={!d && !error} error={error} onRetry={load} refreshing={loading} onRefresh={load}
-        noun={tab === 'daily' ? 'day' : tab === 'monthly' ? 'month' : tab === 'products' ? 'pack size' : 'stall'}
+        noun={tab === 'daily' ? 'day' : tab === 'monthly' ? 'month' : tab === 'products' ? 'pack size' : tab === 'locations' ? 'location' : tab === 'locprod' ? 'location product' : 'stall'}
         emptyIcon="chart-box-outline" emptyTitle="No stall data" emptyMessage="Nothing was issued, sold or returned in this period. Try a wider date range."
         onRowPress={tab === 'stalls' ? (r) => r.id && navigation.navigate('StallDetail', { id: r.id }) : undefined}
         card={(r) => ({
-          ...(tab === 'products' ? { letter: String(r.product_name || '?').trim().charAt(0).toUpperCase() } : { icon: tab === 'stalls' ? 'storefront-outline' : 'calendar-today' }),
-          title: tab === 'daily' ? dayLabel(r.date) : tab === 'monthly' ? monthLabel(r.month) : tab === 'products' ? `${r.product_name} · ${r.packing_size_label || ''}` : (r.stall_name || r.stall_no),
+          ...(tab === 'products' ? { letter: String(r.product_name || '?').trim().charAt(0).toUpperCase() } : { icon: tab === 'stalls' ? 'storefront-outline' : isLoc ? 'map-marker-outline' : 'calendar-today' }),
+          title: tab === 'daily' ? dayLabel(r.date) : tab === 'monthly' ? monthLabel(r.month) : tab === 'products' ? `${r.product_name} · ${r.packing_size_label || ''}` : tab === 'locations' ? r.location : tab === 'locprod' ? `${r.location} · ${r.product_name} ${r.packing_size_label || ''}` : (r.stall_name || r.stall_no),
           subtitle: n(r.issued) ? `${pct(r.sold, r.issued)}% sold` : undefined,
           right: money(r.sales), rightSub: tab === 'stalls' && n(r.balance) > 0 ? `Balance ${money(r.balance)}` : undefined,
           meta: [{ icon: 'cash-multiple', text: `Cost ${moneyOrDash(money, r.p_cost)}  ·  Profit ${moneyOrDash(money, r.p_profit)}  ·  Margin ${pctOrDash(r.p_margin)}` }, { icon: 'package-variant-closed', text: `Issued ${fmt(r.issued)}  ·  Sold ${fmt(r.sold)}  ·  Returned ${fmt(r.returned)}${perItem ? `  ·  At stall ${fmt(r.left)}` : ''}` }],
         })} />
+      )}
     </View>
   );
 }

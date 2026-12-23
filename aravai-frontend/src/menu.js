@@ -34,6 +34,7 @@ export const MENU = [
   M('job_work', 'Semiya Process', 'JobWorkHub'),
   M('asafoetida_process', 'Asafoetida Process', 'AsafoetidaProcess'),   // follows the job_work right
 
+  M('factory_dashboard', 'Factory Dashboard', 'FactoryDashboard'),   // follows the Business Report right
   M('finished_goods', 'Finished Goods', 'FinishedGoods'),
   M('lab_config', 'Lab Test Configuration', 'LabConfigList'),
   M('post_grinding_lab_test', 'Post Sensory Process', 'PostGrindingLabTestList'),   // samples + tests after Blending, before Lab Testing & QC / Packing (follows the lab_test right)
@@ -61,8 +62,8 @@ export const MENU = [
   M('customer_receipt', 'Customer Receipts', 'ReceiptList'),
   M('stock_flow', 'Stock Flow', 'StockFlowReport'),                   // follows the Business Report right
   M('profit_report', 'Business Report', 'BusinessReport'),
-  M('factory_dashboard', 'Factory Dashboard', 'FactoryDashboard'),   // follows the Business Report right
-  M('reports', 'PDF Reports', 'RegisterReport'),
+    // follows the Business Report right
+  
   M('users', 'Users & Access', 'AccountList'),
 ];
 

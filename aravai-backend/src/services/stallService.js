@@ -692,7 +692,7 @@ async function summary(q = {}, user) {
        FROM stalls s ${w}`, args);
   // per stall: issued (stall_issues), sold + money (stall_sales_entries), returned (stall_return_items of posted returns)
   const perStall = `
-    SELECT s.id, s.stall_no, s.company_name, s.stall_name, s.stall_date, s.status,
+    SELECT s.id, s.stall_no, s.company_name, s.stall_name, s.location, s.stall_date, s.status,
            COALESCE((SELECT SUM(x.total_qty) FROM stall_issues x WHERE x.stall_id = s.id), 0) AS issued,
            COALESCE((SELECT SUM(e.sold_qty) FROM stall_sales_entries e WHERE e.stall_id = s.id), 0) AS sold,
            COALESCE((SELECT SUM(ri.return_qty) FROM stall_return_items ri JOIN stall_returns t ON t.id = ri.return_id AND t.status = 'POSTED' WHERE t.stall_id = s.id), 0) AS returned,
@@ -736,6 +736,41 @@ async function summary(q = {}, user) {
     `SELECT DATE_FORMAT(z.d, '%Y-%m') AS month, SUM(z.issued) AS issued, SUM(z.sold) AS sold, SUM(z.returned) AS returned, SUM(z.amount) AS amount
        FROM (${moves}) z GROUP BY month ORDER BY month DESC`, mArgs);
 
+  // location-wise: stalls grouped by location (spelling case / extra spaces ignored), and product-wise inside each location
+  const locKey = (x) => String(x || '').trim().toLowerCase() || '(no location)';
+  const locShow = new Map();
+  const locOfStall = new Map();
+  stalls.forEach((x) => { const k = locKey(x.location); locOfStall.set(x.id, k); if (!locShow.has(k)) locShow.set(k, String(x.location || '').trim() || '(No location)'); });
+  const byLoc = rollup(costed.rows, (e) => locOfStall.get(e.stall_id));
+  const byLocRate = rollup(costed.rows, (e) => `${locOfStall.get(e.stall_id)}|${e.rate_id}`);
+  const [itemRows] = await pool.query(
+    `SELECT s.id AS stall_id, p.id AS product_id, p.product_name, r.id AS packing_rate_id, r.sku_code, r.packing_size_label,
+            SUM(i.issued_qty) AS issued, SUM(i.sold_qty) AS sold, SUM(i.returned_qty) AS returned,
+            COALESCE(SUM((SELECT SUM(e.total_amount) FROM stall_sales_entries e WHERE e.stall_item_id = i.id)), 0) AS amount
+       FROM stall_items i JOIN stalls s ON s.id = i.stall_id
+            JOIN product_master p ON p.id = i.product_id JOIN product_packing_rates r ON r.id = i.rate_id
+      ${w} AND ${live} GROUP BY s.id, p.id, r.id`, args);
+  const lpMap = new Map();
+  for (const x of itemRows) {
+    const lk = locOfStall.get(x.stall_id), k = `${lk}|${x.packing_rate_id}`;
+    const a = lpMap.get(k) || { _lk: lk, location: locShow.get(lk), product_id: x.product_id, product_name: x.product_name, packing_rate_id: x.packing_rate_id, sku_code: x.sku_code,
+      packing_size_label: x.packing_size_label, issued: 0, sold: 0, returned: 0, amount: 0, _st: new Set() };
+    a.issued += Number(x.issued); a.sold += Number(x.sold); a.returned += Number(x.returned); a.amount += Number(x.amount); a._st.add(x.stall_id);
+    lpMap.set(k, a);
+  }
+  const locationProductWise = [...lpMap.values()].map((a) => ({ location: a.location, product_id: a.product_id, product_name: a.product_name, packing_rate_id: a.packing_rate_id,
+    sku_code: a.sku_code, packing_size_label: a.packing_size_label, issued: a.issued, sold: a.sold, returned: a.returned, sales_amount: r2(a.amount), stalls: a._st.size, ...pf(byLocRate, `${a._lk}|${a.packing_rate_id}`) }))
+    .sort((a, b) => String(a.location).localeCompare(String(b.location)) || b.sales_amount - a.sales_amount);
+  const locGroup = new Map();
+  for (const x of stallWise) {
+    const k = locOfStall.get(x.id);
+    const g = locGroup.get(k) || { _k: k, location: locShow.get(k), stalls: 0, issued: 0, sold: 0, returned: 0, amount: 0, paid: 0 };
+    g.stalls += 1; g.issued += x.issued; g.sold += x.sold; g.returned += x.returned; g.amount += x.amount; g.paid += x.paid;
+    locGroup.set(k, g);
+  }
+  const locationWise = [...locGroup.values()].map((g) => ({ location: g.location, stalls: g.stalls, issued: g.issued, sold: g.sold, returned: g.returned, sales_amount: r2(g.amount),
+    paid: r2(g.paid), balance: r2(g.amount - g.paid), ...pf(byLoc, g._k) })).sort((a, b) => b.sales_amount - a.sales_amount);
+
   const sum = (k) => stallWise.reduce((a, x) => a + x[k], 0);
   const grand = finish([...rollup(costed.rows, () => 'all').values()][0]);
   const profitTotals = {
@@ -755,6 +790,8 @@ async function summary(q = {}, user) {
       total_sales_cost: profitTotals.total_sales_cost, total_sales_profit: profitTotals.total_sales_profit, profit_margin: profitTotals.profit_margin,
     },
     stall_wise_sales: stallWise,
+    location_wise_sales: locationWise,                 // one row per location
+    location_product_wise: locationProductWise,        // one row per location + pack size (product)
     product_wise_sales: prod.map((x) => ({ ...x, issued: Number(x.issued), sold: Number(x.sold), returned: Number(x.returned), amount: r2(x.amount), sales_amount: r2(x.amount), stalls: Number(x.stalls), ...pf(byRate, x.packing_rate_id) })),
     daily: daily.map((x) => ({ date: x.day, ...shape(x, byDay, x.day) })),
     monthly: monthly.map((x) => ({ month: x.month, ...shape(x, byMonth, x.month) })),

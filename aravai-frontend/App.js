@@ -67,6 +67,7 @@ import PurchaseOrderListScreen from './src/screens/purchase/PurchaseOrderListScr
 import PurchaseOrderDetailScreen from './src/screens/purchase/PurchaseOrderDetailScreen';
 import GrnListScreen from './src/screens/purchase/GrnListScreen';
 import PaymentListScreen from './src/screens/purchase/PaymentListScreen';
+import DirectPackingScreen from './src/screens/production/DirectPackingScreen';
 import PurchaseReportScreen from './src/screens/purchase/PurchaseReportScreen';
 
 import CustomerListScreen from './src/screens/sales/CustomerListScreen';
@@ -225,6 +226,7 @@ function Root() {
               <Stack.Screen name="ReturnDetail" component={ReturnDetailScreen} options={{ title: 'Sales Return' }} />
               <Stack.Screen name="DispatchList" component={DispatchListScreen} options={{ title: 'Dispatch' }} />
               <Stack.Screen name="DispatchDetail" component={DispatchDetailScreen} options={{ title: 'Delivery Challan' }} />
+              <Stack.Screen name="DirectPacking" component={DirectPackingScreen} />
 
               {/* Stall */}
               <Stack.Screen name="StallDashboard" component={StallDashboardScreen} options={{ title: 'Stall Dashboard' }} />

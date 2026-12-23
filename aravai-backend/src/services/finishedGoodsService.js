@@ -13,7 +13,8 @@ const QC_FG = `(fg.batch_id IS NULL OR EXISTS (SELECT 1 FROM batch_master qb WHE
 const STALL_NET = `(SELECT t.fg_stock_id, SUM(CASE WHEN t.stall_txn_type = 'STALL_ISSUE' THEN t.quantity ELSE -t.quantity END) AS net
                       FROM finished_goods_transactions t WHERE t.stall_txn_type IN ('STALL_ISSUE','STALL_RETURN') GROUP BY t.fg_stock_id)`;
 
-// packets of one stock row that can be sold: available minus what is packed but not bundled yet.
+// packets of one stock row that can be sold: available minus what is still loose (packed - bundled - gone to stalls).
+// Stalls take the loose packets first, so those are no longer waiting to be bundled.
 // Opening stock has no batch, so all of it can be sold.
 const SELLABLE = `(CASE WHEN fg.batch_id IS NULL THEN fg.available_qty
   ELSE GREATEST(CAST(fg.available_qty AS SIGNED) - GREATEST(
@@ -21,6 +22,9 @@ const SELLABLE = `(CASE WHEN fg.batch_id IS NULL THEN fg.available_qty
                WHERE pd.batch_id = fg.batch_id AND pd.packing_rate_id = fg.packing_rate_id AND pd.status <> 'CANCELLED'), 0)
     - COALESCE((SELECT SUM(bn.total_pcs) FROM bundling_details bn
                  WHERE bn.batch_id = fg.batch_id AND bn.packing_rate_id = fg.packing_rate_id AND bn.status <> 'CANCELLED'), 0)
+    - COALESCE((SELECT SUM(CASE WHEN st.stall_txn_type = 'STALL_ISSUE' THEN st.quantity ELSE -st.quantity END)
+                  FROM finished_goods_transactions st
+                 WHERE st.fg_stock_id = fg.id AND st.stall_txn_type IN ('STALL_ISSUE','STALL_RETURN')), 0)
   , 0), 0) END)`;
 
                       // packets available per pack size: Map(packing_rate_id -> qty)
@@ -132,7 +136,11 @@ if (rows.length) {
   if (rows.length) {
     [batchRows] = await pool.query(
       `SELECT pk.packing_rate_id, pk.batch_id, b.batch_no, pk.packed,
-              COALESCE(bd.bags, 0) AS bags, COALESCE(bd.pcs, 0) AS bundled
+              COALESCE(bd.bags, 0) AS bags, COALESCE(bd.pcs, 0) AS bundled,
+              COALESCE((SELECT SUM(CASE WHEN t.stall_txn_type = 'STALL_ISSUE' THEN t.quantity ELSE -t.quantity END)
+                          FROM finished_goods_transactions t JOIN finished_goods_stock f ON f.id = t.fg_stock_id
+                         WHERE f.batch_id = pk.batch_id AND f.packing_rate_id = pk.packing_rate_id
+                           AND t.stall_txn_type IN ('STALL_ISSUE','STALL_RETURN')), 0) AS stall
          FROM (SELECT packing_rate_id, batch_id, SUM(accepted_bag_count) AS packed
                  FROM packing_details
                 WHERE status <> 'CANCELLED' AND packing_rate_id IN (?)
@@ -164,32 +172,35 @@ if (rows.length) {
     const packed = Number(r.packed_pcs);
     const bundled = Number(r.bundled_pcs);
     const per = r.pcs_per_bundle == null ? null : Number(r.pcs_per_bundle);
-    const left = Math.max(packed - bundled, 0);
+    const mine = batchRows.filter((x) => x.packing_rate_id === r.packing_rate_id);
+    const stallPcs = mine.reduce((a, x) => a + Number(x.stall), 0);
+    const left = mine.reduce((a, x) => a + Math.max(Number(x.packed) - Number(x.bundled) - Number(x.stall), 0), 0);
     const maxBundles = per ? Math.floor(left / per) : 0;
     return {
       packing_rate_id: r.packing_rate_id, sku_code: r.sku_code, packing_size_label: r.packing_size_label, product_id: r.product_id, product_name: r.product_name,
       weight_grams: Number(r.weight_grams), pcs_per_bundle: per, bag_kg: r.bag_kg == null ? null : Number(r.bag_kg),
-      packed_pcs: packed, bags: Number(r.bags), bundled_pcs: bundled, left_pcs: left, max_bundles: maxBundles,
+      packed_pcs: packed, bags: Number(r.bags), bundled_pcs: bundled, stall_pcs: stallPcs, left_pcs: left, max_bundles: maxBundles,
       bundled_kg: S.r3(Number(r.bundled_kg)), last_date: r.last_date || null,
 
       batches: batchRows.filter((x) => x.packing_rate_id === r.packing_rate_id).map((x) => {
         const bPacked = Number(x.packed);
         const bDone = Number(x.bundled);
-        const bLeft = Math.max(bPacked - bDone, 0);
+        const bStall = Number(x.stall);
+        const bLeft = Math.max(bPacked - bDone - bStall, 0);
         const sales = soldRows
           .filter((z) => z.packing_rate_id === r.packing_rate_id && z.batch_id === x.batch_id)
           .map((z) => ({ ...z, qty: Number(z.qty) }));
         return {
           sales,
           sold_pcs: sales.reduce((a, z) => a + z.qty, 0),
-          batch_id: x.batch_id, batch_no: x.batch_no, packed_pcs: bPacked, bundled_pcs: bDone, left_pcs: bLeft, bags: Number(x.bags),
-          status: Number(x.bags) === 0 ? 'READY' : !per || bLeft < per ? 'BUNDLED' : 'BUNDLING',
+          batch_id: x.batch_id, batch_no: x.batch_no, packed_pcs: bPacked, bundled_pcs: bDone, stall_pcs: bStall, left_pcs: bLeft, bags: Number(x.bags),
+          status: bLeft === 0 ? 'BUNDLED' : Number(x.bags) === 0 ? 'READY' : 'BUNDLING',
         };
             }),
       entries: ents.filter((e) => e.packing_rate_id === r.packing_rate_id)
         .map((e) => ({ ...e, bundle_count: Number(e.bundle_count), pcs_per_bundle: Number(e.pcs_per_bundle), total_pcs: Number(e.total_pcs),
           expected_weight_kg: Number(e.expected_weight_kg), difference_kg: Number(e.difference_kg) })),
-      status: Number(r.bags) === 0 ? 'READY' : maxBundles === 0 ? 'BUNDLED' : 'BUNDLING',
+      status: left === 0 ? 'BUNDLED' : Number(r.bags) === 0 ? 'READY' : 'BUNDLING',
     };
   });
   return {
@@ -220,7 +231,7 @@ async function list(q = {}) {
             LEFT JOIN ${STALL_NET} sx ON sx.fg_stock_id = fg.id
        ${w} GROUP BY r.id ORDER BY p.product_name, r.weight_grams`, args);
   const [rows] = await pool.query(
-    `SELECT ${cost.FG_COST_SELECT}, fg.available_qty, fg.stock_inward, fg.remarks, b.batch_no, b.production_date, b.status AS batch_status,
+    `SELECT ${cost.FG_COST_SELECT}, fg.available_qty, ${SELLABLE} AS sellable_qty, fg.stock_inward, fg.remarks, b.batch_no, b.production_date, b.status AS batch_status,
             DATE_FORMAT(fg.updated_at, '%Y-%m-%d') AS updated_on,
             (SELECT COUNT(*) FROM finished_goods_transactions xt WHERE xt.fg_stock_id = fg.id AND NOT (xt.txn_type = 'ADJUSTMENT' AND xt.reference_no = 'OPENING')) AS used_txns,
             (SELECT CASE WHEN ft.txn_type = 'INWARD' THEN ft.reference_no END FROM finished_goods_transactions ft WHERE ft.fg_stock_id = fg.id ORDER BY ft.id LIMIT 1) AS received_ref
@@ -241,10 +252,12 @@ async function list(q = {}) {
     const value = S.r2(lots.reduce((a, l) => a + l.available * l.unit_cost, 0));
     const available = Number(s.available);
     const need = demand.get(s.packing_rate_id) || 0;
-    return { ...s, is_asafoetida: !!Number(s.is_asafoetida), is_semiya: !!Number(s.is_semiya), weight_grams: Number(s.weight_grams), mrp: Number(s.mrp), available, produced: Number(s.produced),
+    // bundled = ready to sell; loose = still waiting in Bundling (a stall can take both)
+    const bundledPkts = rows.filter((r) => r.packing_rate_id === s.packing_rate_id).reduce((a, r) => a + Number(r.sellable_qty), 0);
+    return { ...s, bundled_available: bundledPkts, loose_pkts: Math.max(available - bundledPkts, 0), is_asafoetida: !!Number(s.is_asafoetida), is_semiya: !!Number(s.is_semiya), weight_grams: Number(s.weight_grams), mrp: Number(s.mrp), available, produced: Number(s.produced),
       sold: Number(s.sold) + (stallSold.get(s.packing_rate_id) || 0),                         // invoices + sold at stalls
       at_stalls: Math.max(Number(s.at_stalls) - (stallSold.get(s.packing_rate_id) || 0), 0),   // still with the stalls (issued - returned - sold)
-      available_kg: S.r3(available * S.packKg(s.weight_grams)), stock_value: value, order_demand: need, shortage: Math.max(need - available, 0), lots };
+      available_kg: S.r3(available * S.packKg(s.weight_grams)), stock_value: value, order_demand: need, shortage: Math.max(need - bundledPkts, 0), lots };
   });
     const loose = await looseStock(search);
      const bundled = await bundledStock(search);

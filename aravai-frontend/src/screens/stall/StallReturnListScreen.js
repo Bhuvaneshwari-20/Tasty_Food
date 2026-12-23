@@ -8,12 +8,11 @@ import useDebounce from '../../hooks/useDebounce';
 import useLayout from '../../hooks/useLayout';
 import PageToolbar from '../../components/PageToolbar';
 import Badge from '../../components/Badge';
-import FilterChips from '../../components/FilterChips';
 import FormRow from '../../components/FormRow';
 import DateField from '../../components/DateField';
 import DataTable, { CellMain, CellSub } from '../../components/ui/DataTable';
 import StallReturnModal from '../../components/stall/StallReturnModal';
-import { DATE_PRESETS, rangeFor, ymdOnly, n } from '../../stall';
+import { rangeFor, ymdOnly, n } from '../../stall';
 import { COLORS, colorFor, money, fmt } from '../../theme';
 
 const initial = (t = '') => t.trim().charAt(0).toUpperCase();
@@ -28,10 +27,9 @@ export default function StallReturnListScreen({ navigation }) {
   const { contentWidth } = useLayout();
   const [showForm, setShowForm] = useState(false);
   const [search, setSearch] = useState('');
-  const [preset, setPreset] = useState('');
   const [custom, setCustom] = useState({ from: '', to: '' });
   const dSearch = useDebounce(search, 400);
-  const range = useMemo(() => rangeFor(preset, custom), [preset, custom]);
+  const range = useMemo(() => rangeFor('custom', custom), [custom]);
   const list = usePagedList('/stalls/returns/list', { search: dSearch || undefined, from: range.from, to: range.to });
 
   const first = useRef(true);
@@ -59,20 +57,17 @@ export default function StallReturnListScreen({ navigation }) {
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
       <PageToolbar icon="keyboard-return" title="Stall Return" desc={desc} search={search} onSearch={setSearch} placeholder="Search return no / stall / company"
         addLabel="New Stall Return" onAdd={can('stall', 'edit') ? () => setShowForm(true) : null}>
-        <FilterChips value={preset} onChange={setPreset} options={DATE_PRESETS} style={{ marginTop: 12 }} />
-        {preset === 'custom' && (
-          <FormRow>
+        <View style={{ marginTop: 12 }}><FormRow>
             <DateField label="From" value={custom.from} onChangeText={(v) => setCustom((p) => ({ ...p, from: v }))} />
             <DateField label="To" value={custom.to} onChangeText={(v) => setCustom((p) => ({ ...p, to: v }))} min={custom.from || undefined} />
-          </FormRow>
-        )}
+          </FormRow></View>
       </PageToolbar>
       <DataTable columns={columns.filter((c) => !(c.optional && contentWidth < 1000))} data={list.items} noun="stall return" total={list.total}
         loading={list.loading} error={list.error} onRetry={list.reload}
         refreshing={list.refreshing} onRefresh={list.refresh} onEndReached={list.loadMore} loadingMore={list.loadingMore} hasMore={list.hasMore}
         onRowPress={(r) => navigation.navigate('StallDetail', { id: r.stall_id })} dimRow={(r) => r.status === 'CANCELLED'}
-        emptyIcon="keyboard-return" emptyTitle={search || preset ? 'No stall returns match' : 'No stall returns yet'}
-        emptyMessage={search || preset ? 'Try another search or clear the filters.' : 'Use New Stall Return to put unsold packets back into Finished Goods.'}
+        emptyIcon="keyboard-return" emptyTitle={search || range.from || range.to ? 'No stall returns match' : 'No stall returns yet'}
+        emptyMessage={search || range.from || range.to ? 'Try another search or clear the filters.' : 'Use New Stall Return to put unsold packets back into Finished Goods.'}
         card={(r) => ({
           letter: initial(r.stall_name), color: colorFor(r.stall_name), title: r.return_no, subtitle: stallText(r),
           right: `${fmt(r.total_return_qty)} pkt`, rightSub: ymdOnly(r.return_date),
