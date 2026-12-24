@@ -19,7 +19,7 @@ const MAX_LINES = 6;   // pack sizes in one form (the server allows the same)
 // Shared by the whole entry: batch, dates, remarks. Every pack size is one row in "lines".
 const EMPTY = { batch_id: null, packing_date: todayStr(), use_by_date: '', remarks: '', close_batch: false };
 const newLine = () => ({ key: nextKey(), packing_rate_id: null, machine_id: null, cover_material_id: null, total_bag_count: '', rejected_bag_count: '0', cover_wastage_count: '0',
-  auger_count: '', puller_count: '', production_count: '' });
+ auger_count: '', puller_count: '', production_count: '', packing_code: '' });
 
 const MONTH_LETTERS = 'ABCDEFGHIJKL';   // A = January ... L = December
 const SHIFT_CODE = 'G';                 // G = general shift
@@ -101,7 +101,7 @@ export default function PackingFormModal({ visible, onDismiss, onSaved, initialB
     const coverPcs = cover ? total + covers : 0;   // every packet made + every empty cover wasted uses one cover (the kg follows from the pieces)
     return { l, rate, mach, packG, sizeKey, lineCode, total, rejected, covers, aug, pul, prd, cover, coverPcs,
       accepted: Math.max(total - rejected, 0), totalKg: r3((total * packG) / 1000),
-      code: makePackingCode(grindDate, f.packing_date, lineCode) };
+      code: l.packing_code };
   });
   const sumKg = r3(calc.reduce((a, c) => a + c.totalKg, 0));
   const sumTotal = calc.reduce((a, c) => a + c.total, 0);
@@ -236,11 +236,8 @@ export default function PackingFormModal({ visible, onDismiss, onSaved, initialB
                 <FormRow>
                   <FormField label="Target weight per packet (g)" numeric value={c.rate ? String(c.rate.weight_grams) : ''} disabled
                     hint={c.rate ? `Pack size: ${fmt(c.rate.weight_grams)} g` : 'Select a pack size'} />
-                  <FormField label="Packing code" value={c.code} maxLength={50} placeholder="e.g. K04X1G05" editable={false}
-                    hint={!c.mach ? 'Select a packing machine first'
-                      : !c.lineCode ? `No print code for ${c.sizeKey ? `${c.sizeKey} g` : 'this pack size'} on ${c.mach.machine_code}. Add it in Machines`
-                        : !grindDate ? 'Grinding date not found for this batch'
-                          : 'Auto-generated'} />
+                 <FormField label="Packing code" value={c.l.packing_code} maxLength={50} placeholder="e.g. K04X1G05"
+  onChangeText={(t) => setLine(c.l.key, { packing_code: t.toUpperCase() })} />
                 </FormRow>
                 <FormRow>
                   <FormField label="Total packets *" digits value={c.l.total_bag_count} onChangeText={(t) => setLine(c.l.key, { total_bag_count: t })} error={le.total} />

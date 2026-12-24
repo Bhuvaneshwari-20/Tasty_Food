@@ -66,9 +66,16 @@ async function loadLines(db, poId) {
   const needLab = !!ph && ph.indent_type === 'RAW_MATERIAL';
   const [lt] = await db.query(
     `SELECT po_detail_id, SUM(IF(result = 'PASS', tested_qty - consumed_qty, 0)) AS passed_free,
-            SUM(result IN ('PENDING','HOLD','RETEST_REQUIRED')) AS open_tests, SUM(result = 'FAIL') AS failed_tests
+          SUM(result IN ('PENDING','HOLD','RETEST_REQUIRED')) AS open_tests, SUM(result = 'FAIL') AS failed_tests,
+            SUBSTRING_INDEX(GROUP_CONCAT(IF(result = 'PASS' AND (submit_state IS NULL OR approved_at IS NOT NULL), moisture_pct, NULL) ORDER BY id DESC), ',', 1) AS moisture_pct
        FROM lab_tests WHERE po_id = ? AND stage = 'RAW_MATERIAL' AND is_current = 1 GROUP BY po_detail_id`, [poId]);
   const labBy = new Map(lt.map((x) => [x.po_detail_id, x]));
+  const [comps] = await db.query(
+  `SELECT t.po_detail_id, c.test_code, c.results_json FROM lab_tests t JOIN lab_test_components c ON c.test_id = t.id
+    WHERE c.result = 'PASS' AND t.id IN (SELECT MAX(id) FROM lab_tests WHERE po_id = ? AND stage = 'RAW_MATERIAL' AND is_current = 1
+      AND result = 'PASS' AND (submit_state IS NULL OR approved_at IS NOT NULL) GROUP BY po_detail_id) ORDER BY c.id`, [poId]);
+const SHOW = { MOISTURE: ['Moisture %', 'moisture_pct'], SIEVE: ['Sieve (BD)', 'bd'], BULK_DENSITY: ['Bulk Density', 'average'],
+  COLOUR: ['ASTA Colour', 'asta_colour'], HEAT: ['Heat', 'heat_value'], CURCUMIN: ['Curcumin %', 'curcumin_pct'], PIPERINE: ['Piperine %', 'piperine_pct'] };
   const free = await directFg.labFree(db, rows.map((r) => r.material_id));
     const covers = await coverIds(db, rows.map((r) => r.material_id));
   const links = await directFg.packLinks(db, rows.map((r) => r.material_id));
@@ -86,6 +93,12 @@ async function loadLines(db, poId) {
     o.lab_passed_free = lx ? P.r3(lx.passed_free) : 0;
     o.lab_open_tests = lx ? Number(lx.open_tests) : 0;
     o.lab_failed_tests = lx ? Number(lx.failed_tests) : 0;
+    o.moisture_pct = lx && lx.moisture_pct != null ? Number(lx.moisture_pct) : null;
+    o.lab_results = comps.filter((c) => c.po_detail_id === r.id && SHOW[c.test_code]).map((c) => {
+  const j = typeof c.results_json === 'string' ? JSON.parse(c.results_json) : (c.results_json || {});
+  const [label, key] = SHOW[c.test_code];
+  return { label, value: j[key] == null ? 'PASS' : String(j[key]) };
+});
     return o;
   });
 }

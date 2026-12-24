@@ -415,20 +415,6 @@ sizeList.forEach((sz) => {
     if (f.maintenance_interval_days && !(Number(f.maintenance_interval_days) >= 1 && Number(f.maintenance_interval_days) <= 3650)) e.maintenance_interval_days = 'Use 1 to 3650 days';
     Object.assign(e, dateErrors(f));
 
-    if (f.machine_type === 'PACKING') {
-      sizeList.forEach((sz) => {
-        const c = String((f.print_codes || {})[sz] || '').trim().toUpperCase();
-        if (!c) return;
-        if (!/^[A-Z0-9]{1,10}$/.test(c)) e[`code_${sz}`] = 'Letters and numbers only (max 10)';
-        else if (dupOf[sz]) e[`code_${sz}`] = `Same code as ${dupOf[sz]} g`;
-      });
-      const d = String(f.print_code || '').trim().toUpperCase();
-      if (d && !/^[A-Z0-9]{1,10}$/.test(d)) e.print_code = 'Letters and numbers only (max 10)';
-      if (!anySize && !d) e.print_codes = 'Enter a code for the pack sizes, or one default code';
-      else if (bothSet) { e.print_code = 'Use either the pack size codes or one default code, not both'; e.print_codes = 'Use either the pack size codes or one default code, not both. Clear one of them'; }
-      else if (Object.keys(e).some((k) => k.startsWith('code_') || k === 'print_code')) e.print_codes = 'Please fix the highlighted print codes';
-    }
-
     setErrors(e);
     if (Object.keys(e).some((k) => e[k])) {
       const first = ORDER.find((k) => e[k]) || 'print_codes';
@@ -516,33 +502,6 @@ sizeList.forEach((sz) => {
 
           </Card>
 
-        {(f.machine_type === 'PACKING' || focusField === 'print_code') && (
-  <Card icon="printer-outline" title="Print code by pack size">
-    <Text style={b.hint}>Printed in the packing code. Each pack size has its own code, e.g. 50 g = X1, 100 g = X2.</Text>
-    {Bx('print_codes', (
-      sizeList.length === 0 ? <Text style={b.hint}>No pack sizes yet. Add pack sizes in Product & MRP.</Text> : (
-        <View>
-          <View style={b.sizeGrid}>
-            {sizeList.map((sz) => (
-              <View key={sz} style={[b.sizeCell, { width: wide ? '25%' : '50%' }]}>
-                <FormField label={`${sz} g`} value={(f.print_codes || {})[sz] || ''} maxLength={10} placeholder="e.g. X1"
-                  error={errors[`code_${sz}`] || (dupOf[sz] ? `Same code as ${dupOf[sz]} g` : undefined)}
-                  onChangeText={(t) => setCode(sz, t)} />
-              </View>
-            ))}
-          </View>
-          {typeof errors.print_codes === 'string' && <Text style={{ color: COLORS.danger, fontSize: 12, fontWeight: '700', marginBottom: 8, paddingHorizontal: 6 }}>{errors.print_codes}</Text>}
-        </View>
-      )
-    ))}
-    {Bx('print_code', (
-<FormField label="Default print code (optional)" value={f.print_code} maxLength={10}
-  error={errors.print_code || (bothSet ? 'Use either the pack size codes or one default code, not both' : undefined)}
-  onChangeText={(t) => set('print_code')(t.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
-  hint="Use only if one code is printed for every pack size. Leave the pack size boxes empty then" />
-      ))}
-  </Card>
-)}
 
           <Card icon="wrench-clock" title="Maintenance">
           <Row wide={wide}>

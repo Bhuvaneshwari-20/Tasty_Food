@@ -13,8 +13,10 @@ import FadeIn from '../components/FadeIn';
 import Badge from '../components/Badge';
 import { NotificationBell } from '../components/NotificationCenter';
 import ChangePasswordModal from '../components/ChangePasswordModal';
+import TodayReceivedModal from '../components/TodayReceivedModal';
 import AppHeader from '../components/shell/AppHeader';
 import { COLORS, FONT, SHADOW, GRADIENT_INK } from '../theme';
+import TodayListModal from '../components/TodayListModal';
 
 const LOGO = require('../../assets/chilli-logo.png');
 
@@ -66,6 +68,8 @@ export default function HomeScreen({ navigation, route }) {
   const [d, setD] = useState({});
   const [pwOpen, setPwOpen] = useState(false);
   const [pwDone, setPwDone] = useState(false);
+  const [recvOpen, setRecvOpen] = useState(false);
+  const [listType, setListType] = useState(null);
   const weakPw = !!user.weak_password && !pwDone;
 
   // live numbers; each block fills in as its request finishes, a failed / not permitted one stays hidden or "—"
@@ -160,15 +164,16 @@ export default function HomeScreen({ navigation, route }) {
           </View>
           <Text style={s.heroSub}>{user.role_name} · here is what is happening in the factory today.</Text>
 
-          {tiles.length > 0 && (
+                  {tiles.length > 0 && (
             <View style={[s.tiles, isPhone && { marginHorizontal: -4 }]}>
               {tiles.map(([icon, label, value]) => (
                 <View key={label} style={{ width: isPhone ? '50%' : '25%', padding: isPhone ? 4 : 6 }}>
-                  <View style={s.tile}>
+                  <Pressable style={s.tile} disabled={label === 'Material received' && !can('grn', 'view')}
+                    onPress={() => (label === 'Material received' ? setRecvOpen(true) : setListType({ 'Batches started': 'batches', 'Material used': 'used', Packed: 'packed' }[label]))}>
                     <View style={s.tileIcon}><MCI name={icon} size={18} color={COLORS.accent} /></View>
                     <Text style={s.tileValue} numberOfLines={1}>{value}</Text>
                     <Text style={s.tileLabel} numberOfLines={1}>{label} today</Text>
-                  </View>
+                  </Pressable>
                 </View>
               ))}
             </View>
@@ -326,6 +331,8 @@ export default function HomeScreen({ navigation, route }) {
           </View>
         </View>
       </ScrollView>
+      <TodayReceivedModal visible={recvOpen} onDismiss={() => setRecvOpen(false)} />
+        <TodayListModal type={listType} onDismiss={() => setListType(null)} />
       <ChangePasswordModal visible={pwOpen} onDismiss={() => setPwOpen(false)} reason={weakPw ? 'Set a password of at least 6 characters with letters and numbers.' : ''}
         onSaved={() => { setPwOpen(false); setPwDone(true); }} />
     </View>

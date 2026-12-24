@@ -29,4 +29,26 @@ async function today() {
   };
 }
 
-module.exports = { today };
+const LISTS = {
+  batches: `SELECT b.batch_no AS 'Batch No', p.product_name AS 'Product', b.planned_qty_kg AS 'Planned kg',
+              b.current_stage AS 'Stage', b.status AS 'Status'
+            FROM batch_master b JOIN product_master p ON p.id = b.product_id
+            WHERE DATE(b.production_date) = CURDATE() ORDER BY b.id DESC`,
+  used: `SELECT m.material_name AS 'Material', t.despatch_qty AS 'Qty', m.unit AS 'Unit',
+           t.issue_type AS 'Type', t.reference_no AS 'Reference'
+         FROM material_stock_transactions t JOIN materials m ON m.id = t.material_id
+         WHERE t.txn_type = 'ISSUE' AND COALESCE(t.issue_type, '') <> 'RETURN_TO_VENDOR' AND UPPER(m.unit) IN ('KG','GRAM')
+           AND t.txn_date >= CURDATE() AND t.txn_date < DATE_ADD(CURDATE(), INTERVAL 1 DAY) ORDER BY t.id DESC`,
+  packed: `SELECT k.packing_code AS 'Packing Code', b.batch_no AS 'Batch No', p.product_name AS 'Product',
+             k.bag_size_grams AS 'Pack (g)', k.accepted_bag_count AS 'Packs', k.total_packing_weight AS 'Weight kg'
+           FROM packing_details k JOIN batch_master b ON b.id = k.batch_id JOIN product_master p ON p.id = k.product_id
+           WHERE DATE(k.packing_date) = CURDATE() AND k.status <> 'CANCELLED' ORDER BY k.id DESC`,
+};
+
+async function todayList(type) {
+  if (!LISTS[type]) return [];
+  const [rows] = await pool.query(LISTS[type]);
+  return rows;
+}
+
+module.exports = { today, todayList };

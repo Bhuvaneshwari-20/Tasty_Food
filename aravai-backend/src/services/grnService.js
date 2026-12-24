@@ -55,7 +55,7 @@ async function getById(idRaw, db = pool) {
   const [rows] = await db.query(`${HEAD_SELECT} WHERE g.id = ?`, [id]);
   if (!rows.length) throw new AppError('GRN not found', 404);
   const [lines] = await db.query(
-    `SELECT d.*, pd.material_description, pd.unit, pd.ordered_qty, m.material_code, lt.test_no AS lab_test_no
+   `SELECT d.*, pd.material_description, pd.unit, pd.ordered_qty, m.material_code, lt.test_no AS lab_test_no, lt.moisture_pct
    FROM grn_details d JOIN purchase_order_details pd ON pd.id = d.po_detail_id LEFT JOIN materials m ON m.id = d.material_id
    LEFT JOIN lab_tests lt ON lt.id = d.lab_test_id WHERE d.grn_id = ? ORDER BY d.id`, [id]);
   const num = ['received_qty', 'accepted_qty', 'rejected_qty', 'unit_cost', 'line_value', 'ordered_qty'];
@@ -115,13 +115,14 @@ async function report(q = {}) {
   const [rows] = await pool.query(
     `SELECT d.id, g.id AS grn_id, g.grn_no, g.grn_date, g.invoice_no, g.invoice_date, g.challan_no, g.vehicle_no, g.status,
             p.id AS po_id, p.po_number, i.indent_no, vn.vendor_name, pd.material_description, pd.unit, pd.ordered_qty,
-            d.received_qty, d.accepted_qty, d.rejected_qty, d.unit_cost, d.line_value, d.stock_txn_id, d.remarks
+                      d.received_qty, d.accepted_qty, d.rejected_qty, d.unit_cost, d.line_value, d.stock_txn_id, d.remarks, lt.moisture_pct 
        FROM grn_details d
        JOIN grn_master g ON g.id = d.grn_id
        JOIN purchase_order_details pd ON pd.id = d.po_detail_id
        JOIN purchase_order_master p ON p.id = g.po_id
        JOIN indent_master i ON i.id = p.indent_id
-       JOIN vendors vn ON vn.id = g.vendor_id
+           JOIN vendors vn ON vn.id = g.vendor_id
+       LEFT JOIN lab_tests lt ON lt.id = d.lab_test_id
       WHERE ${where.join(' AND ')}
       ORDER BY g.grn_date DESC, g.id DESC, d.id LIMIT 1000`, args);
   const items = rows.map((r) => {
