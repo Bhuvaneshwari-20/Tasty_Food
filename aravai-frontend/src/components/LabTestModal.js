@@ -3,7 +3,7 @@
 // PRE_BATCH        : raw material lot test before batching. The lab approver approves / rejects through /prebatch/tests/:id/approve|reject
 // RAW_MATERIAL     : purchase lab test (unchanged)
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { View, StyleSheet, TextInput, Pressable } from 'react-native';
+import { View, StyleSheet, TextInput, Pressable, Platform } from 'react-native';
 import { Text, Button } from 'react-native-paper';
 import api, { errMsg } from '../api';
 import { useAuth, LAB_MODULES } from '../AuthContext';
@@ -21,6 +21,7 @@ import { COLORS, fmt } from '../theme';
 import PurchaseTests from './lab/PurchaseTests';
 import ApprovalPanel from './lab/ApprovalPanel';
 import SegTabs from './ui/SegTabs';
+import { downloadLabTemplate } from './lab/excelTemplate';
 
 export const RESULT_TONE = { PENDING: 'warn', PASS: 'ok', FAIL: 'danger', HOLD: 'warn', RETEST_REQUIRED: 'warn' };
 export const RESULT_OPTS = ['PENDING', 'PASS', 'FAIL', 'HOLD', 'RETEST_REQUIRED'].map((v) => ({ value: v, label: v.replace(/_/g, ' ') }));
@@ -195,6 +196,13 @@ const autoResult = (p) => p;
               {!!qcLabel(t) && <Text style={[s.line, { fontWeight: '800' }]}>{qcLabel(t)}</Text>}
               {!!t.qc_remarks && <Text style={s.line}>Remarks: {t.qc_remarks}</Text>}
             </View>}
+            {selectMode && Platform.OS === 'web' && (
+  <Button mode="outlined" icon="file-excel-outline" style={{ marginBottom: 10 }}
+    onPress={() => downloadLabTemplate(t.po_id).catch((e) => setErr(errMsg(e)))}>
+    Download Excel Template (this PO)
+  </Button>
+)}
+
 {selectMode && <PurchaseTests t={t} editable={!!editable} onUpdated={(x) => { fill(x); onChanged && onChanged(); }} />}
             {/* Submit for Approval (Lab Technician) / Approve - Reject (Quality Engineer) of this test, right here */}
             {(t.stage === 'RAW_MATERIAL' || t.stage === 'PRE_BATCH') && t.is_current && (t.stage !== 'RAW_MATERIAL' || t.submit_state != null) && (

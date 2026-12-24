@@ -1,6 +1,7 @@
 const svc = require('../services/labTestService');
 const wrap = require('../utils/asyncWrap');
 const grn = require('../services/grnService');
+const excel = require('../services/labExcelService');
 
 exports.lookups = wrap(() => svc.lookups());
 exports.listConfigs = wrap((req) => svc.listConfigs(req.query));
@@ -22,3 +23,7 @@ exports.setRequirements = wrap((req) => svc.setRequirements(req.params.stage, re
 exports.getMaterialTests = wrap((req) => svc.getMaterialTests(req.params.materialId));
 exports.setMaterialTests = wrap((req) => svc.setMaterialTests(req.params.materialId, req.body, req.user.id, req.ip));
 exports.setSelection = wrap((req) => svc.setSelection(req.params.id, req.body, req.user.id, req.ip));
+exports.excelTemplate = wrap((req) => excel.template(req.query.po_id));
+exports.excelPreview = wrap((req) => excel.preview(req.body, req.user));
+exports.excelImport = wrap((req) => excel.importFile(req.body, req.user, req.ip));
+exports.excelHistory = wrap(() => excel.history());

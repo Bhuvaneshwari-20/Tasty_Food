@@ -1,7 +1,8 @@
 // Lab Testing & QC list. Path: same folder as your current LabTestListScreen.js (imports use ../../). The popup now lives in components/LabTestModal.js
 import React, { useEffect, useState } from 'react';
-import { View, StyleSheet } from 'react-native';
-import { Text } from 'react-native-paper';
+import { View, StyleSheet, Platform } from 'react-native';
+import { Text, Button } from 'react-native-paper';
+import LabExcelPreview from '../../components/lab/LabExcelPreview';
 import usePagedList from '../../hooks/usePagedList';
 import useDebounce from '../../hooks/useDebounce';
 import PageToolbar from '../../components/PageToolbar';
@@ -11,6 +12,8 @@ import LabTestModal, { RESULT_TONE, label, qcLabel, subOf } from '../../componen
 import DataTable, { CellMain } from '../../components/ui/DataTable';
 import { COLORS, fmt } from '../../theme';
 
+
+
 const APPROVAL_TONE = { PENDING: 'warn', WAITING_APPROVAL: 'info', APPROVED: 'ok', REJECTED: 'danger' };
 export default function LabTestListScreen({ fixedStage, route } = {}) {   // fixedStage = 'RAW_MATERIAL' when opened from Purchase > Raw Material Lab Test
   const [stage, setStage] = useState(fixedStage || 'FINISHED_PRODUCT');
@@ -19,6 +22,8 @@ export default function LabTestListScreen({ fixedStage, route } = {}) {   // fix
   const [search, setSearch] = useState('');
   const dSearch = useDebounce(search, 400);
   const [openId, setOpenId] = useState(null);
+  const [excelOpen, setExcelOpen] = useState(false);
+
   const raw = stage === 'RAW_MATERIAL';
   const list = usePagedList('/lab-tests', { stage, result: result === 'ALL' ? undefined : result, approval: raw && approval !== 'ALL' ? approval : undefined, search: dSearch || undefined });
   const linked = route && route.params && route.params.test_id;
@@ -43,8 +48,25 @@ export default function LabTestListScreen({ fixedStage, route } = {}) {   // fix
 
   return (
     <View style={s.wrap}>
-      <PageToolbar icon="flask-outline" title={fixedStage ? 'Raw Material Lab Test' : 'Lab Testing & QC'} desc={fixedStage ? 'Test raw material against the PO before GRN' : 'Test results, retests and QC approval'}
-        search={search} onSearch={setSearch} placeholder="Search test / batch / product / PO / material">
+<PageToolbar
+  icon="flask-outline"
+  title={fixedStage ? 'Raw Material Lab Test' : 'Lab Testing & QC'}
+  desc={fixedStage ? 'Test raw material against the PO before GRN' : 'Test results, retests and QC approval'}
+  search={search}
+  onSearch={setSearch}
+  placeholder="Search test / batch / product / PO / material"
+  actions={
+    raw && Platform.OS === 'web' ? (
+      <Button
+        mode="outlined"
+        icon="upload"
+        onPress={() => setExcelOpen(true)}
+      >
+        Upload Excel
+      </Button>
+    ) : undefined
+  }
+>
         {!fixedStage && <FilterChips
   options={[
   { value: 'FINISHED_PRODUCT', label: 'Finished products' },
@@ -91,6 +113,12 @@ export default function LabTestListScreen({ fixedStage, route } = {}) {   // fix
     })}
   />
       <LabTestModal id={openId} onDismiss={() => setOpenId(null)} onChanged={list.refresh} />
+        <LabExcelPreview
+  visible={excelOpen}
+  onDismiss={() => setExcelOpen(false)}
+
+  onDone={list.refresh}
+/>
     </View>
   );
 }

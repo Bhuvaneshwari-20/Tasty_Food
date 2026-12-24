@@ -765,7 +765,7 @@ async function createForPo(conn, poId, userId, ip) {
 }
 
 /* =============================== Record results =============================== */
-async function saveResults(idRaw, body, userId, ip, user = null) {
+async function saveResults(idRaw, body, userId, ip, user = null,guard = null) {
   const id = v.toId(idRaw, 'lab test');
   let toAlert = null;   // test submitted in this save: alert the approvers after the commit
   let before = null;    // result before this save (raw material PASS alert)
@@ -774,6 +774,7 @@ async function saveResults(idRaw, body, userId, ip, user = null) {
       `SELECT *, DATE_FORMAT(started_at, '%Y-%m-%d %H:%i:%s') AS started_s, DATE_FORMAT(ended_at, '%Y-%m-%d %H:%i:%s') AS ended_s
          FROM lab_tests WHERE id = ? FOR UPDATE`, [id]);
     if (!t) throw new AppError('Lab test not found', 404);
+     if (guard) await guard(conn, t);  
     if (t.stage === 'SAMPLE') throw new AppError('Enter this result in the sample test form', 409);
     if (!t.is_current) throw new AppError('This attempt was replaced by a retest. Open the latest attempt');
     // a pre-batch test that passed but is still waiting for lab approval can still be corrected
@@ -1177,4 +1178,4 @@ async function assertPurchaseTestsPassed(conn, testId) {
 
 module.exports = { lookups, listConfigs, getConfig, createConfig, updateConfig, list, get, createRawMaterial, createForBlending, createForFilterOnly,
   saveResults, createForLot, retest, qcApprove, qcReject, requiresRawTest, createForBatchDetail, createForPo,
-  REQ_TYPES, requirementsOf, moistureLimit, recordPreSensory, getRequirements, setRequirements ,getMaterialTests, setMaterialTests, setSelection, PURCHASE_TESTS,purchaseParentResult,assertPurchaseTestsPassed};
+  REQ_TYPES, requirementsOf, moistureLimit, recordPreSensory, getRequirements, setRequirements ,getMaterialTests, setMaterialTests, setSelection, PURCHASE_TESTS,purchaseParentResult,assertPurchaseTestsPassed,calcComponent};

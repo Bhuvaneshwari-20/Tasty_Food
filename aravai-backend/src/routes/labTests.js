@@ -33,6 +33,8 @@ router.get('/', authorizeAny(['qc', ...LAB], 'view'), c.list);
 router.post('/raw-material', authorizeAny(['lab_test', 'lab_raw'], 'create'), c.createRawMaterial);
 router.get('/material-tests/:materialId', authorizeAny(['lab_config', ...LAB], 'view'), c.getMaterialTests);
 router.put('/material-tests/:materialId', authorize('lab_config', 'edit'), c.setMaterialTests);
+router.get('/excel/template', authorizeAny(['lab_test', 'lab_raw'], 'create'), c.excelTemplate);
+router.post('/excel/preview', authorizeAny(['lab_test', 'lab_raw'], 'create'), c.excelPreview);
 router.put('/:id/selection', authorizeAny(['lab_test', 'lab_raw'], 'create'), c.setSelection);
 router.get('/:id', authorizeAny(['qc', ...LAB], 'view'), c.get);
 router.put('/:id/results', authorizeAny(LAB, 'create'), c.saveResults);
@@ -42,4 +44,6 @@ router.post('/:id/qc-reject', authorize('qc', 'approve'), c.qcReject);
 // Test requirements per material / product (admin toggles)
 router.get('/requirements/:stage/:refId', authorizeAny(['lab_config', ...LAB], 'view'), c.getRequirements);
 router.put('/requirements/:stage/:refId', authorize('lab_config', 'edit'), c.setRequirements);
+router.post('/excel/import', authorizeAny(['lab_test', 'lab_raw'], 'create'), c.excelImport);
+router.get('/excel/history', authorizeAny(['lab_test', 'lab_raw'], 'view'), c.excelHistory);
 module.exports = router;
