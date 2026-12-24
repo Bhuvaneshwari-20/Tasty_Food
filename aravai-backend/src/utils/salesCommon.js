@@ -10,6 +10,41 @@ const PAYMENT_MODES = P.PAYMENT_MODES;
 // order can be invoiced / produced for in these states
 const ORDER_OPEN = ['ACCEPTED', 'PARTIALLY_DELIVERED'];
 
+/* ---------- bag-wise lines ----------
+   quantity = paid packets, free_qty = free packets, pcs_per_bag + bag_rate = as on the day of the document (empty = priced per packet, old lines).
+   paid amount = quantity x bag_rate / pcs_per_bag, rounded once, at the end. The discount is on the paid amount only.
+   taxable = paid amount - discount + free_value (a small value for the free packets); GST is on the taxable. */
+const FREE_VALUE_PER_BAG = 10; // Rs for one bag of free packets, unless the user types another value
+const defaultFreeValue = (freeQty, pcs) => (pcs > 0 && freeQty > 0 ? r2((FREE_VALUE_PER_BAG * freeQty) / pcs) : 0);
+function priceSaleLine({ qty, bagRate, pcs, rate, disc = 0, gst = 0, freeValue = 0 }) {
+  const gross = pcs > 0 && bagRate !== null && bagRate !== undefined ? r2((qty * bagRate) / pcs) : r2(qty * rate);
+  const discount = r2(gross * (disc / 100));
+  const taxable = r2(gross - discount + Number(freeValue || 0));
+  const tax = r2(taxable * (gst / 100));
+  return { gross, discount, taxable, gst: tax, total: r2(taxable + tax) };
+}
+// price of a part of a saved line (invoice of an order line, return of an invoice line)
+const pricePart = (l, qty, freeValue) => priceSaleLine({ qty, freeValue, bagRate: l.bag_rate, pcs: l.pcs_per_bag, rate: l.rate, disc: l.disc_percent, gst: l.gst_percent });
+// free value of a part; what is left when everything that is left is taken, so the parts add up exactly
+const freeValuePart = (l, freeQty, leftQty, leftValue) => (freeQty <= 0 ? 0 : freeQty >= leftQty ? r2(leftValue) : Math.min(r2((Number(l.free_value) * freeQty) / l.free_qty), r2(leftValue)));
+const splitBags = (qty, pcs) => (pcs > 0 ? { bags: Math.floor(qty / pcs), loose_pkts: qty % pcs } : { bags: null, loose_pkts: null });
+// number fields of a bag-wise line read from the database
+const bagFields = (l) => ({ bags: l.bags === null || l.bags === undefined ? null : Number(l.bags), loose_pkts: l.loose_pkts === null || l.loose_pkts === undefined ? null : Number(l.loose_pkts),
+  free_qty: Number(l.free_qty || 0), free_value: Number(l.free_value || 0), pcs_per_bag: Number(l.pcs_per_bag) || null,
+  bag_rate: l.bag_rate === null || l.bag_rate === undefined ? null : Number(l.bag_rate), total_qty: Number(l.quantity) + Number(l.free_qty || 0) });
+// Paid packets of an entered line: bags + loose packets, or `quantity` (packets) when no bags are sent. pcs = packets per bag (null = bag size not set).
+function readPaid(x, pcs, label, v, AppError) {
+  if (x.bags === undefined && x.loose_pkts === undefined) return v.intRange(x.quantity, `${label}: packets`, 0, 10000000, 0);
+  const bags = v.intRange(x.bags, `${label}: bags`, 0, 1000000, 0);
+  const loose = v.intRange(x.loose_pkts, `${label}: loose packets`, 0, 10000000, 0);
+  if (!pcs && bags > 0) throw new AppError(`${label}: bag size not set. Enter packets, or set the packets per bag in Bundle sizes first`);
+  const qty = bags * (pcs || 0) + loose;
+  if (qty > 10000000) throw new AppError(`${label}: too many packets`);
+  return qty;
+}
+// HSN: the pack size's own code first, else the product's. Aliases r = product_packing_rates, p = product_master
+const HSN_SQL = "COALESCE(NULLIF(r.hsn_code, ''), NULLIF(p.hsn_code, ''))";
+
 // GST split of an invoice. Round off = to the nearest rupee.
 function invoiceTotals(lines, taxType) {
   const sub = r2(lines.reduce((s, l) => s + l.taxable, 0));
@@ -75,6 +110,6 @@ function hsnSummary(lines, taxType) {
 }
 
 module.exports = {
-  r2, r3, r4, EPS, priceLine, enumOf, cleanLines, TAX_TYPES, PAYMENT_MODES, ORDER_OPEN, invoiceTotals, packKg, unitFactor,
+  r2, r3, r4, EPS, priceLine, enumOf, cleanLines, TAX_TYPES, PAYMENT_MODES, ORDER_OPEN, FREE_VALUE_PER_BAG, defaultFreeValue, priceSaleLine, pricePart, freeValuePart, splitBags, bagFields, readPaid, HSN_SQL, invoiceTotals, packKg, unitFactor,
   CN_MONEY, CN_MONEY_SQL, cnBalanceSql, creditedSql, CUSTOMER_TYPES, GST_STATES, stateFromGstin, stateCode, panFromGstin, hsnSummary,
 };

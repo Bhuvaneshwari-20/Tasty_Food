@@ -9,7 +9,7 @@ import { ErrorBox, InfoBox } from '../FormBits';
 import AwardComparison from './AwardComparison';
 import { LONG, loadCompany, downloadXlsx, quotationsSheet } from '../../purchase';
 import { printQuotations } from '../../printDoc';
-import { COLORS } from '../../theme';
+import { COLORS, VIEW } from '../../theme';
 
 // One quotation = every vendor that quoted for the indent. Shows them side by side; the approver picks the best vendor
 // (tap a vendor card = all items from him, or pick per item) and presses "Approve selection".
@@ -55,7 +55,7 @@ const exportPdf = async () => { try { if (!printQuotations(await loadAll(), awai
   );
 
   return (
-    <ModalShell visible={visible} onDismiss={onDismiss} busy={busy} icon="file-document-multiple-outline" maxWidth={980}
+    <ModalShell visible={visible} onDismiss={onDismiss} busy={busy} icon="file-document-multiple-outline" color={VIEW.main} maxWidth={VIEW.xl}
       title={groupNo ? `Quotation ${groupNo}` : 'Quotation'}
       subtitle={cmp ? `Indent ${cmp.indent.indent_no} · ${cmp.quotations.length} vendor${cmp.quotations.length === 1 ? '' : 's'}` : ''}
 

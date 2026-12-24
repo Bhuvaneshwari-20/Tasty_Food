@@ -13,7 +13,7 @@ import { LabStateBadge, LAB_TONE, PlanStatusBox } from './LabStateBadge';
 import LabTestModal from './LabTestModal';
 import LotPickerModal from './LotPickerModal';
 import PreSensoryTabs from './lab/PreSensoryTabs';
-import { COLORS, fmt } from '../theme';
+import { COLORS, VIEW, fmt } from '../theme';
 
 const fac = (u) => (String(u || '').toUpperCase() === 'GRAM' ? 1000 : 1);
 
@@ -78,7 +78,7 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged, navigati
 
   return (
     <View>
-    <ModalShell visible={!!id} onDismiss={onDismiss} busy={busy} icon="flask-outline" maxWidth={820}
+    <ModalShell visible={!!id} onDismiss={onDismiss} busy={busy} icon="flask-outline" color={VIEW.main} maxWidth={VIEW.xl}
       title={p ? `${p.plan_no} · ${p.product_name}` : 'Pre Sensory plan'}
       subtitle={p ? `${p.recipe_no || ''}${p.version_no ? ` v${p.version_no}` : ''}${p.batch_no ? ` · Batch ${p.batch_no}` : ''}` : ''}
       footer={null}>
@@ -200,9 +200,9 @@ const s = StyleSheet.create({
   item: { borderWidth: 1, borderLeftWidth: 4, borderColor: COLORS.border, borderRadius: 12, padding: 12, marginTop: 12, backgroundColor: '#fff' },
   head: { flexDirection: 'row', alignItems: 'center' },
   lot: { borderTopWidth: 1, borderTopColor: COLORS.line, paddingTop: 10, marginTop: 10 },
-  lotNo: { fontSize: 14, fontWeight: '800', color: COLORS.text },
+  lotNo: { fontSize: 14, fontWeight: '800', color: VIEW.main },
   tiles: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 8, marginHorizontal: -4 },
-  tile: { flexGrow: 1, flexBasis: 120, margin: 4, borderRadius: 10, padding: 10, backgroundColor: COLORS.surface2 },
+  tile: { flexGrow: 1, flexBasis: 120, margin: 4, borderRadius: 10, padding: 10, backgroundColor: VIEW.soft },
   tileV: { fontSize: 18, fontWeight: '800', color: COLORS.text, marginVertical: 2 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', marginTop: 10 },
   btn: { marginRight: 8, marginBottom: 4 },

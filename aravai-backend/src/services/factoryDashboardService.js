@@ -172,7 +172,7 @@ async function main(q = {}, user) {
   const { from, to } = range(q);
   const rep = await salesReport.report({ from, to }, user);
   const [[ord]] = await pool.query(
-    `SELECT COALESCE(SUM(d.quantity), 0) AS packets FROM sales_order_details d JOIN sales_orders o ON o.id = d.order_id
+    `SELECT COALESCE(SUM(d.quantity + d.free_qty), 0) AS packets FROM sales_order_details d JOIN sales_orders o ON o.id = d.order_id
       WHERE o.status NOT IN ('REJECTED','CANCELLED') AND o.order_date BETWEEN ? AND ?`, [from, to]);
   const [[open]] = await pool.query("SELECT COUNT(*) AS c FROM sales_orders WHERE status IN ('PENDING','ACCEPTED','PARTIALLY_DELIVERED')");
   const [[pend]] = await pool.query("SELECT COUNT(*) AS c FROM sales_credit_notes WHERE status = 'POSTED' AND settlement_status = 'PENDING'");

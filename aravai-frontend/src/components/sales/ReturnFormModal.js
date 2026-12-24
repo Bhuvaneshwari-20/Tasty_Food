@@ -10,8 +10,8 @@ import SelectField from '../SelectField';
 import DateField from '../DateField';
 import { ErrorBox, ModalFooter, Label, InfoBox, todayStr } from '../FormBits';
 import { LineCard, TotalsBox, Segmented } from '../purchase/FormParts';
-import { priceLine, num } from '../../purchase';
-import { RESOLUTIONS, RETURN_REASONS } from '../../sales';
+import { num } from '../../purchase';
+import { RESOLUTIONS, RETURN_REASONS, lineName, lineRate, bagText, pricePart, freeValuePart } from '../../sales';
 import { COLORS, money } from '../../theme';
 
 const r2 = (n) => Math.round(Number(n || 0) * 100) / 100;
@@ -39,7 +39,7 @@ export default function ReturnFormModal({ visible, invoiceId, onDismiss, onSaved
     try {
       const d = (await api.get('/sales/returns/invoices', { params: { invoice_id: id } })).data.data.items[0];
       setInv(d);
-      setLines(d.lines.filter((l) => l.can_return > 0).map((l) => ({ ...l, qty: '', condition: 'RESALEABLE', reason: RETURN_REASONS[0] })));
+      setLines(d.lines.filter((l) => l.can_return + l.can_return_free > 0).map((l) => ({ ...l, qty: '', free: '', condition: 'RESALEABLE', reason: RETURN_REASONS[0] })));
     } catch (x) { setErr(errMsg(x)); }
   };
 
@@ -53,13 +53,13 @@ export default function ReturnFormModal({ visible, invoiceId, onDismiss, onSaved
 
   const invOpts = useMemo(() => invoices.map((i) => ({ value: i.id, label: `${i.invoice_no} · ${i.customer_name} · ${i.invoice_date} · ${i.returnable} pkt returnable` })), [invoices]);
   const setLine = (i, k) => (val) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: val } : l)));
-  const priced = lines.map((l) => priceLine(num(l.qty), l.rate, l.disc_percent, l.gst_percent));
+  const priced = lines.map((l) => pricePart(l, num(l.qty), freeValuePart(l, num(l.free), l.can_return_free, l.free_value_left)));
   const sub = r2(priced.reduce((a, p) => a + p.taxable, 0));
   const gst = r2(priced.reduce((a, p) => a + p.gst, 0));
   const exact = r2(sub + gst);
   // the server never lets credit notes exceed the invoice (rupee round-off), so show the same figure
   const rounded = Math.round(exact);
-  const full = lines.length > 0 && lines.every((l) => num(l.qty) === l.can_return);
+  const full = lines.length > 0 && lines.every((l) => num(l.qty) === l.can_return && num(l.free) === l.can_return_free);
   const cap = f.resolution !== 'REPLACEMENT' && inv?.creditable !== undefined ? Number(inv.creditable) : null;
   const total = cap === null ? rounded : full && Math.abs(cap - rounded) <= 1 ? cap : Math.min(rounded, cap);
   const intra = inv?.tax_type !== 'INTER';
@@ -70,8 +70,10 @@ export default function ReturnFormModal({ visible, invoiceId, onDismiss, onSaved
     let any = false;
     lines.forEach((l, i) => {
       const q = num(l.qty);
-      if (!q) return;
+      const fr = num(l.free);
+      if (!q && !fr) return;
       any = true;
+      if (fr > l.can_return_free) e[`f${i}`] = `Only ${l.can_return_free} can be returned`;
       if (!Number.isInteger(q) || q < 0) e[`q${i}`] = 'Whole packets';
       else if (q > l.can_return) e[`q${i}`] = `Only ${l.can_return} can be returned`;
     });
@@ -86,7 +88,7 @@ export default function ReturnFormModal({ visible, invoiceId, onDismiss, onSaved
     try {
       const r = await api.post('/sales/returns', {
         invoice_id: inv.id, cn_date: f.cn_date, resolution: f.resolution, settle_now: f.settle_now, remarks: f.remarks,
-        lines: lines.filter((l) => num(l.qty) > 0).map((l) => ({ invoice_detail_id: l.invoice_detail_id, quantity: num(l.qty), condition: l.condition, reason: l.reason })),
+        lines: lines.filter((l) => num(l.qty) + num(l.free) > 0).map((l) => ({ invoice_detail_id: l.invoice_detail_id, quantity: num(l.qty), free_qty: num(l.free), condition: l.condition, reason: l.reason })),
       });
       setSaving(false);
       onSaved && onSaved(r.data.data);
@@ -106,17 +108,18 @@ export default function ReturnFormModal({ visible, invoiceId, onDismiss, onSaved
             <Label>RETURNED PACKETS</Label>
             {!lines.length && <InfoBox tone="ok" text="Everything on this invoice is already returned." />}
             {lines.map((l, i) => (
-              <LineCard key={l.invoice_detail_id} index={i} title={`${l.product_name} · ${l.packing_size_label}`}
-                subtitle={`Sold ${l.sold} · returned ${l.returned} · can return ${l.can_return} · ${money(l.rate)}${l.disc_percent ? ` - ${l.disc_percent}%` : ''} + GST ${l.gst_percent}%`}>
+              <LineCard key={l.invoice_detail_id} index={i} title={lineName(l)}
+                subtitle={`Sold ${bagText(l.sold, l.pcs_per_bag)}${l.free_qty ? ` + ${l.free_qty} free` : ''} · can return ${l.can_return} pkt${l.free_qty ? ` + ${l.can_return_free} free` : ''} · ${lineRate(l)} + GST ${l.gst_percent}%`}>
                 <FormRow>
                   <FormField label="Packets returned" digits value={l.qty} onChangeText={setLine(i, 'qty')} error={errors[`q${i}`]} />
+                  {l.can_return_free > 0 && <FormField label="Free packets returned" digits value={l.free} onChangeText={setLine(i, 'free')} error={errors[`f${i}`]} />}
                   <SelectField label="Reason" value={l.reason} options={REASON_OPTS} onChange={setLine(i, 'reason')} />
                 </FormRow>
                 <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' }}>
                   <View style={{ flex: 1, minWidth: 220 }}><Segmented options={CONDITIONS} value={l.condition} onChange={setLine(i, 'condition')} /></View>
                   <Text style={{ fontWeight: '800', color: COLORS.text, marginBottom: 12 }}>{money(priced[i].total)}</Text>
                 </View>
-                {l.condition === 'DAMAGED' && num(l.qty) > 0 && <Text style={{ color: COLORS.warn, fontWeight: '700', fontSize: 12.5, marginTop: -6, marginBottom: 8 }}>Damaged packets do not go back to stock; their cost stays as a loss.</Text>}
+                {l.condition === 'DAMAGED' && num(l.qty) + num(l.free) > 0 && <Text style={{ color: COLORS.warn, fontWeight: '700', fontSize: 12.5, marginTop: -6, marginBottom: 8 }}>Damaged packets do not go back to stock; their cost stays as a loss.</Text>}
               </LineCard>
             ))}
             <ErrorBox text={errors.lines} />

@@ -7,7 +7,7 @@ import api, { errMsg } from '../api';
 import ModalShell from './ModalShell';
 import { COLORS, fmt } from '../theme';
 
-const FIELDS = [['hsn_code', 'HSN'], ['pcs_per_bundle', 'Packets'], ['bag_kg', 'Kg']];
+const FIELDS = [['hsn_code', 'HSN'], ['pcs_per_bundle', 'Packets'], ['bag_kg', 'Kg'], ['sack_weight_g', 'Empty bag grams']];
 const asText = (v) => (v == null ? '' : String(v));
 
 // "Bundle sizes": packets per bag and bag in kg, set for every pack size (SKU).
@@ -51,6 +51,7 @@ export default function BundleSizesModal({ visible, onDismiss, canEdit }) {
         }
         if (f === 'pcs_per_bundle' && !(Number(t) >= 1)) errs[k] = 'Pcs must be 1 or more';
         if (f === 'bag_kg' && !(Number(t) > 0 && Number(t) <= 100)) errs[k] = 'Bag kg must be more than 0 and up to 100';
+        if (f === 'sack_weight_g' && !(Number(t) >= 1 && Number(t) <= 5000)) errs[k] = 'Empty bag must be 1 to 5000 grams';
       });
     });
     setRowErr(errs);
@@ -84,7 +85,9 @@ export default function BundleSizesModal({ visible, onDismiss, canEdit }) {
     if (!pcs) return { text: 'Enter packets per bag', color: COLORS.grey };
     const w = Math.round(pcs * it.weight_grams) / 1000;
     const ok = !kg || Math.abs(kg - w) < 0.001;
-    return { text: `${fmt(pcs)} × ${it.weight_grams} g = ${w} kg${ok ? '' : ` · Bag kg says ${kg}`}`, color: ok ? COLORS.grey : COLORS.warn };
+    const sack = Number(draft[`${it.id}:sack_weight_g`]) || 0;   // empty bag, in grams
+    const scale = sack ? ` · with bag ${Math.round((kg || w) * 1000 + sack) / 1000} kg` : '';
+    return { text: `${fmt(pcs)} × ${it.weight_grams} g = ${w} kg${ok ? '' : ` · Bag kg says ${kg}`}${scale}`, color: ok ? COLORS.grey : COLORS.warn };
   };
   // typing packets fills "Bag kg" while it is empty or still the old automatic value
   const type = (it, field, text) => setDraft((p) => {
@@ -170,7 +173,7 @@ export default function BundleSizesModal({ visible, onDismiss, canEdit }) {
                 <View>
                   <View style={{ flexDirection: 'row', paddingHorizontal: 12, paddingVertical: 6 }}>
                     <Text style={[head, { width: 64, textAlign: 'left' }]}>Size</Text>
-                    {['HSN code', 'Packets / bag', 'Bag kg'].map((t) => <View key={t} style={col}><Text style={head}>{t}</Text></View>)}
+                    {['HSN code', 'Packets / bag', 'Bag kg', 'Empty bag (g)'].map((t) => <View key={t} style={col}><Text style={head}>{t}</Text></View>)}
                   </View>
                   {g.rows.map(row)}
                 </View>

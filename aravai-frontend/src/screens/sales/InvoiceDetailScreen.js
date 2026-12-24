@@ -18,7 +18,7 @@ import ReceiptFormModal from '../../components/sales/ReceiptFormModal';
 import ReturnFormModal from '../../components/sales/ReturnFormModal';
 import DispatchFormModal from '../../components/sales/DispatchFormModal';
 import { modeLabel } from '../../purchase';
-import { salesStatusOf, taxLabel, transportLabel } from '../../sales';
+import { salesStatusOf, taxLabel, transportLabel, lineName, lineRate, paidText, kgText } from '../../sales';
 import { printInvoice } from '../../salesPrint';
 import { COLORS, money } from '../../theme';
 
@@ -52,7 +52,7 @@ export default function InvoiceDetailScreen({ route, navigation }) {
   const liveReturns = (d.returns || []).filter((r) => r.status === 'POSTED').length;
   const liveDispatches = (d.dispatches || []).filter((x) => x.status !== 'CANCELLED').length;
   const toSend = d.lines.reduce((a, l) => a + (l.to_send || 0), 0);
-  const canReturn = d.lines.some((l) => l.quantity - (l.returned_qty || 0) > 0);
+  const canReturn = d.lines.some((l) => l.total_qty - (l.returned_qty || 0) > 0);
   const dst = d.delivery_status ? salesStatusOf('delivery', d.delivery_status) : null;
 
   const actions = (
@@ -70,13 +70,19 @@ export default function InvoiceDetailScreen({ route, navigation }) {
   const cols = [
     { key: 'p', label: 'Product', flex: 1.8, width: 170, render: (l) => (
       <View>
-        <Text style={s.item}>{`${l.product_name} · ${l.packing_size_label}`}</Text>
+        <Text style={s.item}>{lineName(l)}</Text>
         <Text style={s.sub}>{l.batches.map((b) => `${b.batch_no}: ${b.quantity}`).join(' · ')}</Text>
         {(l.returned_qty > 0 || l.sent_qty > 0) && <Text style={s.sub}>{[l.sent_qty > 0 && `sent ${l.sent_qty}`, l.returned_qty > 0 && `returned ${l.returned_qty}`].filter(Boolean).join(' · ')}</Text>}
       </View>
     ) },
-    { key: 'quantity', label: 'Packets', flex: 0.8, width: 75, align: 'right', bold: true },
-    { key: 'rate', label: 'Rate', flex: 1, width: 90, align: 'right', render: (l) => `${money(l.rate)}${l.disc_percent ? ` -${l.disc_percent}%` : ''}` },
+    { key: 'quantity', label: 'Quantity', flex: 1.3, width: 140, align: 'right', render: (l) => (
+      <View style={{ alignItems: 'flex-end' }}>
+        <Text style={s.item}>{paidText(l)}</Text>
+        {l.free_qty > 0 && <Text style={[s.sub, { color: COLORS.info }]}>{`+ ${l.free_qty} free (${money(l.free_value)})`}</Text>}
+        <Text style={s.sub}>{`${l.total_qty} pkt · ${kgText(l.total_kg)}`}</Text>
+      </View>
+    ) },
+    { key: 'rate', label: 'Rate', flex: 1.2, width: 130, align: 'right', render: lineRate },
     { key: 'taxable_amount', label: 'Taxable', flex: 1, width: 100, align: 'right', render: (l) => money(l.taxable_amount) },
     { key: 'gst', label: 'GST', flex: 0.9, width: 90, align: 'right', render: (l) => `${l.gst_percent}% ${money(l.gst_amount)}` },
     { key: 'line_total', label: 'Total', flex: 1.1, width: 105, align: 'right', bold: true, render: (l) => money(l.line_total) },
@@ -143,7 +149,7 @@ export default function InvoiceDetailScreen({ route, navigation }) {
                   <MCI name="truck-delivery-outline" size={20} color={TONE_COLOR[xs.tone]} />
                   <View style={{ flex: 1, marginLeft: 10, minWidth: 0 }}>
                     <Text style={s.item}>{`${x.dispatch_no} · ${x.dispatch_date}`}</Text>
-                    <Text style={s.sub}>{[transportLabel(x.transport_mode), x.vehicle_no, x.received_by && `received by ${x.received_by}`].filter(Boolean).join(' · ')}</Text>
+                    <Text style={s.sub}>{[transportLabel(x.transport_mode), x.vehicle_no, x.eway_no && `e-Way ${x.eway_no}${x.eway_expired ? ' (EXPIRED)' : ''}`, x.received_by && `received by ${x.received_by}`].filter(Boolean).join(' · ')}</Text>
                   </View>
                   <Text style={[s.item, { marginRight: 10 }]}>{`${x.total_qty} pkt`}</Text>
                   <Badge tone={xs.tone} text={xs.label} />

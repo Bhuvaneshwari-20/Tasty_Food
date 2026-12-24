@@ -78,9 +78,10 @@ export function StallListView({ navigation, dashboard }) {
     };
   };
 
+  // no accessibilityRole: the whole row is already a button, and a <button> may not contain another <button>
   const viewButton = (it) => (
     <Pressable onPress={(e) => { e?.stopPropagation?.(); setViewing(it); }} hitSlop={6}
-      accessibilityRole="button" accessibilityLabel={`View issued, sold and return details of ${it.stall_no}`}
+      accessibilityLabel={`View issued, sold and return details of ${it.stall_no}`}
       style={({ hovered }) => [s.viewBtn, hovered && { backgroundColor: COLORS.primarySoft }]}>
       <MCI name="eye-outline" size={15} color={COLORS.primary} />
       <Text style={s.viewText}>View</Text>

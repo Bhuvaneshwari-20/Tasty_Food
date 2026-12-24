@@ -120,7 +120,8 @@ async function consume(conn, { sample, test, grams, userId }) {
   } else {
     const [[b]] = await conn.query('SELECT current_output_kg, batch_no FROM batch_master WHERE id = ? FOR UPDATE', [sample.batch_id]);
     const [[pk]] = await conn.query("SELECT COALESCE(SUM(total_packing_weight), 0) AS p FROM packing_details WHERE batch_id = ? AND status <> 'CANCELLED'", [sample.batch_id]);
-    if (kg > Number(b.current_output_kg) - Number(pk.p) - EPS / 10) throw new AppError(`Batch ${b.batch_no}: the sample is more than the unpacked blended quantity`, 409);
+    const [[lm]] = await conn.query('SELECT COALESCE(SUM(quantity_kg), 0) AS k FROM loose_masala WHERE batch_id = ?', [sample.batch_id]);   // kept as remaining masala
+    if (kg > Number(b.current_output_kg) - Number(pk.p) - Number(lm.k) - EPS / 10) throw new AppError(`Batch ${b.batch_no}: the sample is more than the unpacked blended quantity`, 409);
     await conn.query('UPDATE batch_master SET current_output_kg = current_output_kg - ? WHERE id = ?', [kg, sample.batch_id]);
     await conn.query( // QC and Packing work on what is left
       "UPDATE lab_tests SET output_weight = GREATEST(output_weight - ?, 0), tested_qty = GREATEST(tested_qty - ?, 0) WHERE stage = 'FINISHED_PRODUCT' AND batch_id = ? AND is_current = 1 AND approved_at IS NULL", [kg, kg, sample.batch_id]);

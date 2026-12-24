@@ -26,8 +26,13 @@ api.interceptors.response.use(capture, (error) => {
   return Promise.reject(error);
 });
 
-export const errMsg = (e) =>
-  e.response?.data?.message ||
-  (e.request ? 'Unable to connect to the server. Please check your WiFi / IP address.' : e.message);
+// the last error text is remembered, so the message card (TopToast) can show it in red
+let lastErr = null;
+export const isErrMsg = (text) => !!text && text === lastErr;
+export const errMsg = (e) => {
+  lastErr = e.response?.data?.message ||
+    (e.request ? 'Unable to connect to the server. Please check your WiFi / IP address.' : e.message);
+  return lastErr;
+};
 
 export default api;

@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { View, ScrollView, StyleSheet } from 'react-native';
-import { Text, Snackbar } from 'react-native-paper';
+import { Text } from 'react-native-paper';
+import TopToast from '../../components/TopToast';
 import { useFocusEffect } from '@react-navigation/native';
 import api, { errMsg } from '../../api';
 import { useAuth } from '../../AuthContext';
@@ -139,7 +140,7 @@ export default function MaterialDetailScreen({ route }) {
         message={`${m.material_name} (${m.material_code}) - ${m.is_active ? 'deactivate' : 'activate'} this material?`}
         confirmText={m.is_active ? 'Deactivate' : 'Activate'}
         onConfirm={changeStatus} onCancel={() => setConfirm(false)} />
-      <Snackbar visible={!!msg} onDismiss={() => setMsg('')} duration={3000}>{msg}</Snackbar>
+      <TopToast msg={msg} onDismiss={() => setMsg('')} />
     </View>
   );
 }

@@ -5,7 +5,7 @@ import Container from '../Container';
 import FadeIn from '../FadeIn';
 import useLayout from '../../hooks/useLayout';
 import { DETAIL_W } from '../DetailLayout';
-import { COLORS, SHADOW } from '../../theme';
+import { COLORS, SHADOW, VIEW } from '../../theme';
 
 // White section card of detail / form pages (title + optional right-side actions)
 export default function Block({ title, right, children, maxWidth = DETAIL_W, delay = 80, flush }) {
@@ -28,6 +28,6 @@ export default function Block({ title, right, children, maxWidth = DETAIL_W, del
 const s = StyleSheet.create({
   card: { backgroundColor: '#fff', borderRadius: 16, marginBottom: 14, padding: 20, borderWidth: 1, borderColor: COLORS.border },
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', marginBottom: 12 },
-  title: { fontSize: 12, fontWeight: '700', letterSpacing: 0.8, color: COLORS.grey, textTransform: 'uppercase' },
+  title: { fontSize: 12, fontWeight: '800', letterSpacing: 0.8, color: VIEW.main, textTransform: 'uppercase' },
   right: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' },
 });

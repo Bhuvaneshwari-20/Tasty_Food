@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState } from 'react';
 import { View } from 'react-native';
-import { Snackbar } from 'react-native-paper';
+import TopToast from './components/TopToast';
 
 // App-wide toast ("coming soon" etc.) that works on web and phone
 const Ctx = createContext({ toast: () => {} });
@@ -12,7 +12,7 @@ export function UiProvider({ children }) {
     <Ctx.Provider value={{ toast: setMsg }}>
       <View style={{ flex: 1 }}>
         {children}
-        <Snackbar visible={!!msg} onDismiss={() => setMsg('')} duration={2500} action={{ label: 'OK', onPress: () => setMsg('') }}>{msg}</Snackbar>
+        <TopToast msg={msg} onDismiss={() => setMsg('')} />
       </View>
     </Ctx.Provider>
   );

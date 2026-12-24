@@ -4,9 +4,9 @@
 //   * "Materials" (Edit right): choose which materials may be packed directly, and as which product. Nothing is eligible by default.
 //   * "New direct packing" (Add right): pick an APPROVED GRN lot (PO / GRN / lot / lab reference shown), a pack size and the packs.
 //     The server checks everything again, takes the material out of stock once and puts the packets into Finished Goods once.
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { View, ScrollView, Pressable, StyleSheet } from 'react-native';
-import { Text, Button, Switch } from 'react-native-paper';
+import { Text } from 'react-native-paper';
 import api, { errMsg } from '../../api';
 import { useAuth } from '../../AuthContext';
 import { useUi } from '../../ui';
@@ -26,49 +26,15 @@ import { COLORS, fmt } from '../../theme';
 const today = () => new Date().toISOString().slice(0, 10);
 const newKey = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;   // one per form: a double press packs once
 
-/* ---------------- which materials may be packed directly ---------------- */
-function MaterialsModal({ visible, onDismiss }) {
-  const { toast } = useUi();
-  const [data, setData] = useState(null);
-  const [err, setErr] = useState('');
-  const [mat, setMat] = useState(null);
-  const [prod, setProd] = useState(null);
-  const { run, busy, error } = useSaveAction(toast);
-  const load = useCallback(async () => { try { setData((await api.get('/direct-packing/config')).data.data); setErr(''); } catch (e) { setErr(errMsg(e)); } }, []);
-  useEffect(() => { if (visible) { setMat(null); setProd(null); load(); } }, [visible, load]);
-  const save = (materialId, productId, active) => run(() => api.put(`/direct-packing/config/${materialId}`, { product_id: productId, is_active: active }),
-    { success: active ? 'Material can now be packed directly' : 'Direct Packing turned off for this material', onDone: () => { setMat(null); setProd(null); return load(); } });
-  return (
-    <ModalShell visible={visible} onDismiss={onDismiss} icon="cog-outline" title="Direct Packing materials" subtitle="Only these materials can be packed directly" maxWidth={680} busy={busy} footer={null}>
-      <ErrorBox text={err} />
-      {!!data && (
-        <View>
-          {data.items.length === 0 && <InfoBox text="No material is set up yet. Add one below (for example Turmeric Powder -> its product)." />}
-          {data.items.map((x) => (
-            <View key={x.material_id} style={s.cfgRow}>
-              <View style={{ flex: 1 }}>
-                <Text style={s.cfgT}>{`${x.material_name} (${x.material_code || '-'})`}</Text>
-                <Text style={s.sub}>{`Packed as ${x.product_name} · stock unit ${x.unit}`}</Text>
-              </View>
-              <Text style={s.sub}>{x.is_active ? 'On' : 'Off'}</Text>
-              <Switch value={x.is_active} disabled={busy} onValueChange={(on) => save(x.material_id, x.product_id, on)} color={COLORS.green} />
-            </View>
-          ))}
-          <Text style={s.h}>Add / change a material</Text>
-          <SelectField label="Material *" value={mat} onChange={setMat} options={data.materials.map((m) => ({ value: m.id, label: `${m.material_name} (${m.material_code || '-'}, ${m.unit})` }))} />
-          <SelectField label="Packed as product *" value={prod} onChange={setProd} options={data.products.map((p) => ({ value: p.id, label: p.product_name }))} />
-          <Button mode="contained" icon="check" buttonColor={COLORS.green} disabled={!mat || !prod || busy} loading={busy} onPress={() => save(mat, prod, true)} style={{ alignSelf: 'flex-start', marginTop: 8 }}>Save</Button>
-          <ErrorBox text={error} />
-        </View>
-      )}
-    </ModalShell>
-  );
-}
+const keyOf = (m) => `${m.material_id}:${m.product_id}`;
 
 /* ---------------- one direct packing ---------------- */
-function PackModal({ visible, onDismiss, onSaved, materials }) {
+function PackModal({ visible, onDismiss, onSaved, materials, initialKey }) {
   const { toast } = useUi();
-  const [materialId, setMaterialId] = useState(null);
+  const [pick, setPick] = useState(null);   // "materialId:productId"
+  const sel = materials.find((m) => keyOf(m) === pick) || null;
+  const materialId = sel ? sel.material_id : null;
+  const productId = sel ? sel.product_id : null;
   const [info, setInfo] = useState(null);
   const [loadErr, setLoadErr] = useState('');
   const [lotId, setLotId] = useState(null);
@@ -77,15 +43,15 @@ function PackModal({ visible, onDismiss, onSaved, materials }) {
   const [coverId, setCoverId] = useState(null);
   const key = useRef(newKey());
   const { run, busy, error, setError } = useSaveAction(toast);
-  useEffect(() => { if (visible) { key.current = newKey(); setMaterialId(materials.length === 1 ? materials[0].material_id : null); setInfo(null); setLotId(null); setRateId(null); setError('');
+  useEffect(() => { if (visible) { key.current = newKey(); setPick(initialKey || (materials.length === 1 ? keyOf(materials[0]) : null)); setInfo(null); setLotId(null); setRateId(null); setError('');
     setF({ total_packs: '', rejected_packs: '', cover_wastage: '', pack_date: today(), remarks: '' }); } }, [visible]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!materialId) { setInfo(null); return; }
     let live = true;
-    api.get(`/direct-packing/eligible/${materialId}`).then((r) => { if (live) { setInfo(r.data.data); setLoadErr(''); setLotId(null); setRateId(null); } })
+    api.get(`/direct-packing/eligible/${materialId}`, { params: { product_id: productId } }).then((r) => { if (live) { setInfo(r.data.data); setLoadErr(''); setLotId(null); setRateId(null); } })
       .catch((e) => { if (live) { setInfo(null); setLoadErr(errMsg(e)); } });
     return () => { live = false; };
-  }, [materialId]);
+  }, [materialId, productId]);
   const lot = info && info.lots.find((l) => l.id === lotId);
   const rate = info && info.sizes.find((x) => x.id === rateId);
   useEffect(() => { if (rate) setCoverId(rate.cover_material_id || null); }, [rateId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -95,17 +61,16 @@ function PackModal({ visible, onDismiss, onSaved, materials }) {
   const over = lot && need != null && need > lot.remaining_qty + 0.0005;
   const set = (k) => (v) => setF((p) => ({ ...p, [k]: v }));
   const save = () => run(() => api.post('/direct-packing', {
-    material_id: materialId, stock_lot_id: lotId, packing_rate_id: rateId, total_packs: f.total_packs, rejected_packs: f.rejected_packs || 0,
+    material_id: materialId, product_id: productId, stock_lot_id: lotId, packing_rate_id: rateId, total_packs: f.total_packs, rejected_packs: f.rejected_packs || 0,
     cover_material_id: coverId || undefined, cover_wastage: f.cover_wastage || 0, pack_date: f.pack_date, remarks: f.remarks || undefined, request_key: key.current,
   }), { success: 'Packed - Finished Goods stock updated', onDone: () => { onSaved(); onDismiss(); } });   // closes only after the server confirmed
 
   return (
     <ModalShell visible={visible} onDismiss={onDismiss} icon="package-variant-closed-check" title="New direct packing" subtitle="Approved purchased stock -> Finished Goods" maxWidth={760} busy={busy}
       footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={busy} disabled={!lot || !lot.eligible || !rate || !(packs > 0) || over} label="Pack" icon="package-variant-closed" />}>
-      {materials.length === 0 && <InfoBox text="No material is set up for Direct Packing yet. Use Materials to add one." />}
+      {materials.length === 0 && <InfoBox text="No material yet. In the product's recipe, tick only Packing for the material." />}
       {materials.length > 0 && (
-        <SelectField label="Material *" value={materialId} onChange={setMaterialId}
-          options={materials.filter((m) => m.is_active).map((m) => ({ value: m.material_id, label: `${m.material_name} -> ${m.product_name}` }))} />
+        <FilterChips value={pick} onChange={setPick} options={materials.map((m) => ({ value: keyOf(m), label: `${m.material_name} → ${m.product_name}` }))} />
       )}
       <ErrorBox text={loadErr} />
       {!!info && (
@@ -157,20 +122,18 @@ function PackModal({ visible, onDismiss, onSaved, materials }) {
 export default function DirectPackingScreen() {
   const { can } = useAuth();
   const [rows, setRows] = useState([]);
-  const [cfg, setCfg] = useState([]);
+  const [materials, setMaterials] = useState([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
-  const [packOpen, setPackOpen] = useState(false);
-  const [cfgOpen, setCfgOpen] = useState(false);
+  const [packOpen, setPackOpen] = useState(null);   // null = closed, '' = open, "m:p" = open with that material
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const [a, b] = await Promise.all([api.get('/direct-packing'), api.get('/direct-packing/config')]);
-      setRows(a.data.data); setCfg(b.data.data.items); setErr('');
+      setRows(a.data.data); setMaterials(b.data.data.items); setErr('');
     } catch (e) { setErr(errMsg(e)); } finally { setLoading(false); }
   }, []);
   useEffect(() => { load(); }, [load]);
-  const active = useMemo(() => cfg.filter((c) => c.is_active), [cfg]);
 
   const columns = [
     { key: 'pack_no', title: 'Packing', flex: 1.2, render: (r) => <CellMain title={r.pack_no} sub={r.pack_date} icon="package-variant-closed-check" color={COLORS.green} /> },
@@ -183,21 +146,34 @@ export default function DirectPackingScreen() {
   return (
     <View style={s.wrap}>
       <PageToolbar icon="package-variant-closed-check" title="Direct Packing" desc="Pack approved purchased material straight into Finished Goods (no batching)"
-        addLabel={can('direct_packing', 'create') ? 'New direct packing' : undefined} onAdd={can('direct_packing', 'create') ? () => setPackOpen(true) : undefined}
-        actions={can('direct_packing', 'edit') ? <Button mode="outlined" icon="cog-outline" onPress={() => setCfgOpen(true)}>Materials</Button> : undefined} />
-      {active.length > 0 && <ScrollView horizontal><View style={{ flexDirection: 'row', paddingHorizontal: 16 }}>{active.map((c) => <Badge key={c.material_id} tone="ok" text={`${c.material_name} -> ${c.product_name}`} style={{ marginRight: 6 }} />)}</View></ScrollView>}
+        addLabel={can('direct_packing', 'create') ? 'New direct packing' : undefined} onAdd={can('direct_packing', 'create') ? () => setPackOpen('') : undefined} />
+      {materials.length > 0 && (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }}>
+          <View style={s.picks}>
+            {materials.map((m) => (
+              <Pressable key={keyOf(m)} onPress={can('direct_packing', 'create') ? () => setPackOpen(keyOf(m)) : undefined}
+                accessibilityRole="button" accessibilityLabel={`Pack ${m.material_name}`}
+                style={({ hovered }) => [s.pick, hovered && { borderColor: COLORS.green }]}>
+                <Text style={s.cfgT}>{m.material_name}</Text>
+                <Text style={s.sub}>{`${m.product_name} · stock ${fmt(m.current_stock)} ${m.unit}`}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </ScrollView>
+      )}
       <DataTable columns={columns} data={rows} loading={loading} error={err} onRetry={load} refreshing={loading} onRefresh={load} noun="direct packing"
         emptyIcon="package-variant-closed-check" emptyTitle="No direct packing yet"
-        emptyMessage={active.length ? 'Press New direct packing to pack approved stock.' : 'First choose which materials can be packed directly (Materials).'}
+        emptyMessage={materials.length ? 'Tap a material above to pack it.' : 'In the recipe, tick only Packing for a material and it shows here.'}
         card={(r) => ({ icon: 'package-variant-closed-check', title: r.pack_no, subtitle: `${r.material_name} -> ${r.sku_code}`, right: `${r.accepted_packs} packs`,
           rightSub: `${fmt(r.qty_used)} ${r.stock_unit}`, meta: [{ icon: 'barcode', text: [r.lot_no, r.grn_no, r.po_number].filter(Boolean).join(' · ') }] })} />
-      <PackModal visible={packOpen} onDismiss={() => setPackOpen(false)} onSaved={load} materials={active} />
-      <MaterialsModal visible={cfgOpen} onDismiss={() => { setCfgOpen(false); load(); }} />
+      <PackModal visible={packOpen !== null} initialKey={packOpen} onDismiss={() => setPackOpen(null)} onSaved={load} materials={materials} />
     </View>
   );
 }
 
 const s = StyleSheet.create({
+  picks: { flexDirection: 'row', paddingHorizontal: 16, paddingVertical: 10 },
+  pick: { paddingHorizontal: 14, paddingVertical: 10, marginRight: 10, borderRadius: 12, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.surface },
   wrap: { flex: 1, backgroundColor: COLORS.bg },
   h: { fontSize: 13.5, fontWeight: '800', color: COLORS.text, marginTop: 14, marginBottom: 6 },
   sub: { fontSize: 12.5, fontWeight: '500', color: COLORS.grey, marginTop: 2 },

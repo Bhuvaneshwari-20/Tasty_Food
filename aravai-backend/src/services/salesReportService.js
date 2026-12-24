@@ -18,7 +18,7 @@ async function lookups() {
   const [customers] = await pool.query(
     `SELECT id, customer_code, customer_name, customer_type, mobile, city, state, gstin, tax_type, credit_days, credit_limit, address FROM customers WHERE is_active = 1 ORDER BY customer_name`);
   const [packs] = await pool.query(
-    `SELECT r.id AS packing_rate_id, r.sku_code, r.packing_size_label, r.weight_grams, r.mrp, p.id AS product_id, p.product_name, p.product_code, p.gst_percent, p.hsn_code
+    `SELECT r.id AS packing_rate_id, r.sku_code, r.packing_size_label, r.weight_grams, r.mrp, r.pcs_per_bundle, r.bag_rate, p.id AS product_id, p.product_name, p.product_code, p.gst_percent, ${S.HSN_SQL} AS hsn_code
        FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id
       WHERE r.is_active = 1 AND p.is_active = 1 ORDER BY p.product_name, r.weight_grams`);
   const stock = await fg.availableByRate(pool, packs.map((x) => x.packing_rate_id));
@@ -28,9 +28,9 @@ async function lookups() {
        FROM product_master p WHERE p.is_active = 1 ORDER BY p.product_name`);
   return {
     customers,
-    packs: packs.map((x) => ({ ...x, weight_grams: Number(x.weight_grams), mrp: Number(x.mrp), gst_percent: Number(x.gst_percent), in_stock: stock.get(x.packing_rate_id) || 0 })),
+    packs: packs.map((x) => ({ ...x, weight_grams: Number(x.weight_grams), mrp: Number(x.mrp), pcs_per_bundle: Number(x.pcs_per_bundle) || null, bag_rate: Number(x.bag_rate) || 0, gst_percent: Number(x.gst_percent), in_stock: stock.get(x.packing_rate_id) || 0 })),
     products: products.map((p) => ({ ...p, has_recipe: Number(p.has_recipe) > 0 })),
-    payment_modes: S.PAYMENT_MODES, tax_types: S.TAX_TYPES, customer_types: S.CUSTOMER_TYPES,
+    payment_modes: S.PAYMENT_MODES, tax_types: S.TAX_TYPES, customer_types: S.CUSTOMER_TYPES, free_value_per_bag: S.FREE_VALUE_PER_BAG,
   };
 }
 
@@ -56,7 +56,7 @@ async function returnsIn(from, to, db = pool) {
     `SELECT COUNT(*) AS n, COALESCE(SUM(sub_total), 0) AS taxable, COALESCE(SUM(gst_total), 0) AS gst, COALESCE(SUM(total_amount), 0) AS total
        FROM sales_credit_notes WHERE status = 'POSTED' AND resolution IN ${S.CN_MONEY_SQL} AND cn_date BETWEEN ? AND ?`, [from, to]);
   const [[all]] = await db.query(
-    `SELECT COUNT(DISTINCT cn.id) AS n, COALESCE(SUM(d.quantity), 0) AS packets, COALESCE(SUM(IF(d.item_condition = 'DAMAGED', d.quantity, 0)), 0) AS damaged
+    `SELECT COUNT(DISTINCT cn.id) AS n, COALESCE(SUM(d.quantity + d.free_qty), 0) AS packets, COALESCE(SUM(IF(d.item_condition = 'DAMAGED', d.quantity + d.free_qty, 0)), 0) AS damaged
        FROM sales_credit_notes cn JOIN sales_credit_note_details d ON d.credit_note_id = cn.id WHERE cn.status = 'POSTED' AND cn.cn_date BETWEEN ? AND ?`, [from, to]);
   const [[rs]] = await db.query(
     `SELECT COALESCE(SUM(k.quantity * k.unit_cost), 0) AS v, COALESCE(SUM(k.quantity), 0) AS q
@@ -152,7 +152,7 @@ async function report(q = {}, user) {
             COALESCE(SUM(cost_value), 0) AS cost
        FROM sales_invoices WHERE status = 'POSTED' AND invoice_date BETWEEN ? AND ?`, range);
   const [[pk]] = await pool.query(
-    `SELECT COALESCE(SUM(d.quantity), 0) AS packets, COALESCE(SUM(d.quantity * r.weight_grams) / 1000, 0) AS kg
+    `SELECT COALESCE(SUM(d.quantity + d.free_qty), 0) AS packets, COALESCE(SUM((d.quantity + d.free_qty) * r.weight_grams) / 1000, 0) AS kg
        FROM sales_invoice_details d JOIN sales_invoices i ON i.id = d.invoice_id JOIN product_packing_rates r ON r.id = d.packing_rate_id
       WHERE i.status = 'POSTED' AND i.invoice_date BETWEEN ? AND ?`, range);
   const [[rec]] = await pool.query("SELECT COALESCE(SUM(amount), 0) AS t, COUNT(*) AS n FROM customer_receipts WHERE status = 'POSTED' AND receipt_date BETWEEN ? AND ?", range);
@@ -177,7 +177,7 @@ async function report(q = {}, user) {
   const [[started]] = await pool.query("SELECT COUNT(*) AS n FROM batch_master WHERE status <> 'CANCELLED' AND production_date BETWEEN ? AND ?", range);
 
   const [byProductRaw] = await pool.query(
-    `SELECT r.id AS rate_id, p.product_name, r.sku_code, r.packing_size_label, SUM(d.quantity) AS packets, SUM(d.quantity * r.weight_grams) / 1000 AS kg,
+    `SELECT r.id AS rate_id, p.product_name, r.sku_code, r.packing_size_label, SUM(d.quantity + d.free_qty) AS packets, SUM((d.quantity + d.free_qty) * r.weight_grams) / 1000 AS kg,
             SUM(d.taxable_amount) AS sales, SUM(d.cost_value) AS cost
        FROM sales_invoice_details d JOIN sales_invoices i ON i.id = d.invoice_id
        JOIN product_master p ON p.id = d.product_id JOIN product_packing_rates r ON r.id = d.packing_rate_id
@@ -186,7 +186,7 @@ async function report(q = {}, user) {
   const [cnByRate] = await pool.query(
     `SELECT r.id AS rate_id, p.product_name, r.sku_code, r.packing_size_label, r.weight_grams,
             SUM(IF(cn.resolution IN ${S.CN_MONEY_SQL}, d.taxable_amount, 0)) AS sales,
-            SUM(IF(cn.resolution IN ${S.CN_MONEY_SQL}, d.quantity, 0)) AS packets,
+            SUM(IF(cn.resolution IN ${S.CN_MONEY_SQL}, d.quantity + d.free_qty, 0)) AS packets,
             COALESCE(SUM((SELECT SUM(k.quantity * k.unit_cost) FROM sales_credit_note_picks k WHERE k.credit_note_detail_id = d.id AND k.kind = 'RESTOCK')), 0) AS restock
        FROM sales_credit_note_details d JOIN sales_credit_notes cn ON cn.id = d.credit_note_id
        JOIN product_master p ON p.id = d.product_id JOIN product_packing_rates r ON r.id = d.packing_rate_id
@@ -325,7 +325,7 @@ async function dashboard(q = {}, user) {
   const rep = await report({ from: range.from, to: range.to }, user);
   const [[t]] = await pool.query(
     `SELECT COUNT(*) AS invoices, COALESCE(SUM(i.total_amount), 0) AS billed, COALESCE(SUM(i.sub_total), 0) AS taxable,
-            COALESCE((SELECT SUM(d.quantity) FROM sales_invoice_details d JOIN sales_invoices x ON x.id = d.invoice_id WHERE x.status = 'POSTED' AND x.invoice_date = ?), 0) AS packs
+            COALESCE((SELECT SUM(d.quantity + d.free_qty) FROM sales_invoice_details d JOIN sales_invoices x ON x.id = d.invoice_id WHERE x.status = 'POSTED' AND x.invoice_date = ?), 0) AS packs
        FROM sales_invoices i WHERE i.status = 'POSTED' AND i.invoice_date = ?`, [today, today]);
   // trend days, oldest first, zero-filled (taxable value; net = after refund / credit returns): last 14 days, or the chosen range (at most its last 92 days)
   let days;
@@ -360,7 +360,7 @@ async function dashboard(q = {}, user) {
   });
   const [recent] = await pool.query(
     `SELECT i.id, i.invoice_no, i.invoice_date, i.total_amount, c.customer_name,
-            (SELECT SUM(d.quantity) FROM sales_invoice_details d WHERE d.invoice_id = i.id) AS packets
+            (SELECT SUM(d.quantity + d.free_qty) FROM sales_invoice_details d WHERE d.invoice_id = i.id) AS packets
        FROM sales_invoices i JOIN customers c ON c.id = i.customer_id WHERE i.status = 'POSTED' ORDER BY i.id DESC LIMIT 5`);
   const [[pr]] = await pool.query("SELECT COUNT(*) AS n, COALESCE(SUM(total_amount), 0) AS v FROM sales_credit_notes WHERE status = 'POSTED' AND settlement_status = 'PENDING'");
   const [[o]] = await pool.query(
@@ -519,7 +519,7 @@ async function orderDispatch(q = {}) {
       ORDER BY o.order_date, c.customer_name, o.id`, cid ? [from, to, cid] : [from, to]);
   const ids = heads.map((h) => h.id);
   const [items] = ids.length ? await pool.query(
-    `SELECT d.id, d.order_id, p.product_name, r.packing_size_label, d.quantity AS ordered, COALESCE(x.dispatched, 0) AS dispatched, COALESCE(u.q, 0) AS unsent_returned
+    `SELECT d.id, d.order_id, p.product_name, r.packing_size_label, d.quantity + d.free_qty AS ordered, COALESCE(x.dispatched, 0) AS dispatched, COALESCE(u.q, 0) AS unsent_returned
        FROM sales_order_details d
        JOIN product_master p ON p.id = d.product_id
        JOIN product_packing_rates r ON r.id = d.packing_rate_id

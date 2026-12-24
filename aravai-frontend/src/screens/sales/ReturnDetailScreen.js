@@ -14,7 +14,7 @@ import Block from '../../components/purchase/Block';
 import LinesTable from '../../components/purchase/LinesTable';
 import ReasonDialog from '../../components/purchase/ReasonDialog';
 import { Figure } from '../../components/purchase/FormParts';
-import { salesStatusOf, taxLabel } from '../../sales';
+import { salesStatusOf, taxLabel, lineName, lineRate } from '../../sales';
 import { printCreditNote } from '../../salesPrint';
 import { COLORS, money } from '../../theme';
 
@@ -66,14 +66,14 @@ export default function ReturnDetailScreen({ route, navigation }) {
   const cols = [
     { key: 'p', label: 'Product', flex: 1.8, width: 170, render: (l) => (
       <View>
-        <Text style={s.item}>{`${l.product_name} · ${l.packing_size_label}`}</Text>
+        <Text style={s.item}>{lineName(l)}</Text>
         <Text style={s.sub}>{[l.reason, l.restocked.length && `back to stock: ${l.restocked.map((b) => `${b.batch_no} ${b.quantity}`).join(', ')}`,
           l.replaced.length && `replaced from: ${l.replaced.map((b) => `${b.batch_no} ${b.quantity}`).join(', ')}`].filter(Boolean).join(' · ')}</Text>
       </View>
     ) },
     { key: 'cond', label: 'Condition', flex: 0.9, width: 100, render: (l) => { const st = salesStatusOf('condition', l.item_condition); return <Badge tone={st.tone} text={st.label} />; } },
-    { key: 'quantity', label: 'Packets', flex: 0.7, width: 70, align: 'right', bold: true },
-    { key: 'rate', label: 'Rate', flex: 0.9, width: 90, align: 'right', render: (l) => `${money(l.rate)}${l.disc_percent ? ` -${l.disc_percent}%` : ''}` },
+    { key: 'quantity', label: 'Packets', flex: 0.9, width: 100, align: 'right', bold: true, render: (l) => `${l.quantity}${l.free_qty ? ` + ${l.free_qty} free` : ''}` },
+    { key: 'rate', label: 'Rate', flex: 1.1, width: 130, align: 'right', render: lineRate },
     { key: 'taxable_amount', label: 'Taxable', flex: 1, width: 100, align: 'right', render: (l) => money(l.taxable_amount) },
     { key: 'gst', label: 'GST', flex: 0.9, width: 90, align: 'right', render: (l) => `${l.gst_percent}% ${money(l.gst_amount)}` },
     { key: 'line_total', label: 'Total', flex: 1, width: 100, align: 'right', bold: true, render: (l) => money(l.line_total) },

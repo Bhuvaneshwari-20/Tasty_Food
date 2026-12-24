@@ -2,7 +2,7 @@ import React from 'react';
 import { View, Pressable, StyleSheet } from 'react-native';
 import { Text } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
-import { COLORS, FONT, money } from '../../theme';
+import { COLORS, FONT, VIEW, money } from '../../theme';
 
 // One item of a purchase form (indent / quotation / PO / GRN line)
 export function LineCard({ index, title, subtitle, onRemove, children, dim }) {
@@ -81,8 +81,9 @@ export function SmallBtn({ icon, label, color = COLORS.primary, onPress, inRow }
 
 // Small label/value cell used in summaries
 export function Figure({ label, value, color }) {
+  const tint = color || VIEW.main;
   return (
-    <View style={s.fig}>
+    <View style={[s.fig, { backgroundColor: `${tint}0F`, borderColor: `${tint}33` }]}>
       <Text style={s.figLabel}>{label}</Text>
       <Text style={[s.figValue, color && { color }]} numberOfLines={1}>{value}</Text>
     </View>

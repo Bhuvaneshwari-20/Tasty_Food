@@ -10,7 +10,7 @@ import DateField from '../DateField';
 import { ErrorBox, ModalFooter, Label, InfoBox, todayStr } from '../FormBits';
 import { LineCard, Segmented } from '../purchase/FormParts';
 import { num } from '../../purchase';
-import { TRANSPORT_MODES, kgText } from '../../sales';
+import { TRANSPORT_MODES, kgText, lineName, bagText, ewayErrors } from '../../sales';
 import { COLORS } from '../../theme';
 
 // New dispatch (delivery challan) for a posted invoice. Each line can be sent in parts.
@@ -33,7 +33,7 @@ export default function DispatchFormModal({ visible, invoiceId, onDismiss, onSav
   useEffect(() => {
     if (!visible) return;
     setErrors({}); setErr(''); setSaving(false); setInv(null); setLines([]);
-    setF({ invoice_id: invoiceId || null, dispatch_date: todayStr(), transport_mode: 'OWN_VEHICLE', vehicle_no: '', driver_name: '', driver_mobile: '', lr_no: '', delivery_address: '', remarks: '' });
+    setF({ invoice_id: invoiceId || null, dispatch_date: todayStr(), transport_mode: 'OWN_VEHICLE', vehicle_no: '', driver_name: '', driver_mobile: '', lr_no: '', delivery_address: '', remarks: '', eway_no: '', eway_date: todayStr(), eway_valid_until: '' });
     api.get('/sales/dispatches/pending-invoices', { params: { invoice_id: invoiceId || undefined } })
       .then((r) => { setPending(r.data.data.items); if (invoiceId) pick(r.data.data.items[0] || null); })
       .catch((x) => setErr(errMsg(x)));
@@ -57,12 +57,13 @@ export default function DispatchFormModal({ visible, invoiceId, onDismiss, onSav
     if (inv && !totalQty) e.lines = 'Enter the packets to send';
     if (needsVehicle && !f.vehicle_no?.trim()) e.vehicle_no = 'Vehicle no is needed for own vehicle';
     if (f.driver_mobile && !/^[0-9]{10}$/.test(f.driver_mobile)) e.driver_mobile = '10 digits';
+    Object.assign(e, ewayErrors(f, false));
     if (inv && f.dispatch_date < inv.invoice_date) e.date = 'Before the invoice date';
     setErrors(e);
     if (Object.keys(e).length) return;
     setSaving(true); setErr('');
     try {
-      const r = await api.post('/sales/dispatches', { ...f, invoice_id: inv.invoice_id,
+      const r = await api.post('/sales/dispatches', { ...f, eway_date: f.eway_no ? f.eway_date : undefined, eway_valid_until: f.eway_no ? f.eway_valid_until : undefined, invoice_id: inv.invoice_id,
         lines: lines.filter((l) => num(l.qty) > 0).map((l) => ({ invoice_detail_id: l.invoice_detail_id, quantity: num(l.qty) })) });
       setSaving(false);
       onSaved && onSaved(r.data.data);
@@ -80,8 +81,8 @@ export default function DispatchFormModal({ visible, invoiceId, onDismiss, onSav
           <>
             <Label>PACKETS TO SEND</Label>
             {lines.map((l, i) => (
-              <LineCard key={l.invoice_detail_id} index={i} title={`${l.product_name} · ${l.packing_size_label}`}
-                subtitle={`Invoiced ${l.quantity} · sent ${l.sent} · left ${l.remaining} (${kgText(l.remaining_kg)})`}>
+              <LineCard key={l.invoice_detail_id} index={i} title={lineName(l)}
+                subtitle={`Invoiced ${l.quantity}${l.free_qty ? ` (with ${l.free_qty} free)` : ''} · sent ${l.sent} · left ${bagText(l.remaining, l.pcs_per_bag)} (${kgText(l.remaining_kg)})`}>
                 <FormField label="Packets now" digits value={l.qty} onChangeText={setQty(i)} error={errors[`q${i}`]} />
               </LineCard>
             ))}
@@ -97,6 +98,13 @@ export default function DispatchFormModal({ visible, invoiceId, onDismiss, onSav
               <FormField label="Driver name" value={f.driver_name} onChangeText={set('driver_name')} maxLength={100} />
               <FormField label="Driver mobile" digits value={f.driver_mobile} onChangeText={set('driver_mobile')} error={errors.driver_mobile} maxLength={10} />
             </FormRow>
+            <FormField label="e-Way Bill no (if any)" digits value={f.eway_no} onChangeText={set('eway_no')} error={errors.eway_no} maxLength={12} hint="Can also be added later, with a photo" />
+            {!!f.eway_no && (
+              <FormRow>
+                <DateField label="e-Way Bill date *" value={f.eway_date} onChangeText={set('eway_date')} error={errors.eway_date} max={todayStr()} />
+                <DateField label="Valid until *" value={f.eway_valid_until} onChangeText={set('eway_valid_until')} error={errors.eway_valid_until} min={f.eway_date} />
+              </FormRow>
+            )}
             <FormField label="Delivery address" value={f.delivery_address} onChangeText={set('delivery_address')} maxLength={500} />
             <FormRow>
               <DateField label="Dispatch date *" value={f.dispatch_date} onChangeText={set('dispatch_date')} error={errors.date} min={inv.invoice_date} />

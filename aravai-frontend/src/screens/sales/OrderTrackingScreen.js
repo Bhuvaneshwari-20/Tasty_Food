@@ -184,7 +184,7 @@ function Detail({ o, onOpenOrder }) {
       <Section title="Products">
         {o.lines.map((l) => (
           <View key={l.id} style={s.lineCard}>
-            <Text style={s.lineName}>{`${l.product_name} ${l.pack || ''}`}</Text>
+            <Text style={s.lineName}>{`${l.product_name} ${l.pack || ''}${l.is_free ? ' (Free)' : ''}`}</Text>
             <View style={s.lineNums}>
               {[['Ordered', l.ordered], ['Invoiced', l.invoiced], ['Sent', l.dispatched], ['Delivered', l.delivered]].map(([k, val]) => (
                 <View key={k} style={s.lineNum}>

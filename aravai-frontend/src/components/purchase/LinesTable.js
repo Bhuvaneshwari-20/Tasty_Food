@@ -2,7 +2,8 @@ import React from 'react';
 import { View, Pressable, StyleSheet } from 'react-native';
 import { Text } from 'react-native-paper';
 import useLayout from '../../hooks/useLayout';
-import { COLORS } from '../../theme';
+import { GradBar } from '../ViewParts';
+import { COLORS, VIEW } from '../../theme';
 
 // Read-only table used by the purchase / sales detail screens.
 //   columns: [{ key, label, width, flex, align: 'right', bold, render(row) -> string | node, color(row) }]
@@ -54,11 +55,11 @@ export default function LinesTable({ columns, rows, empty = 'No items', footer, 
   const cell = (c) => [s.cell, c.flex ? { flex: c.flex } : { width: c.width || 100 }, c.align === 'right' && { alignItems: 'flex-end' }];
   return (
     <View style={s.wrap}>
-      <View style={[s.row, s.head]}>
+      <GradBar style={[s.row, s.head]}>
         {columns.map((c) => (
           <View key={c.key} style={cell(c)}><Text style={[s.th, c.align === 'right' && { textAlign: 'right' }]} numberOfLines={2}>{c.label}</Text></View>
         ))}
-      </View>
+      </GradBar>
       {!rows.length && <Text style={s.empty}>{empty}</Text>}
       {rows.map((r, i) => (
         <Pressable key={r.id ?? i} disabled={!onRowPress} onPress={onRowPress ? () => onRowPress(r) : undefined}
@@ -72,21 +73,21 @@ export default function LinesTable({ columns, rows, empty = 'No items', footer, 
 }
 
 const s = StyleSheet.create({
-  wrap: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, overflow: 'hidden', backgroundColor: '#fff' },
+  wrap: { borderWidth: 1, borderColor: VIEW.border, borderRadius: 12, overflow: 'hidden', backgroundColor: '#fff' },
   row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10 },
-  head: { backgroundColor: COLORS.surface2, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: COLORS.border },
+  head: { paddingVertical: 11 },
   line: { paddingVertical: 11, borderTopWidth: 1, borderTopColor: COLORS.line },
   cell: { paddingHorizontal: 8, justifyContent: 'center', minWidth: 0 },
-  th: { fontSize: 11.5, fontWeight: '700', color: COLORS.grey, letterSpacing: 0.5, textTransform: 'uppercase' },
+  th: { fontSize: 11.5, fontWeight: '800', color: '#fff', letterSpacing: 0.5, textTransform: 'uppercase' },
   td: { fontSize: 13.5, color: COLORS.textSoft, fontWeight: '500' },
   num: { textAlign: 'right', fontVariant: ['tabular-nums'] },
   bold: { fontWeight: '700', color: COLORS.text },
   empty: { padding: 18, textAlign: 'center', color: COLORS.grey },
   // phone cards
-  card: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, backgroundColor: '#fff', padding: 12, marginBottom: 8 },
+  card: { borderWidth: 1, borderColor: VIEW.border, borderRadius: 12, backgroundColor: '#fff', padding: 12, marginBottom: 8 },
   cardHead: { flexDirection: 'row', alignItems: 'center' },
-  no: { width: 24, height: 24, borderRadius: 7, backgroundColor: COLORS.greyBg, alignItems: 'center', justifyContent: 'center', marginRight: 10 },
-  noText: { fontSize: 12, fontWeight: '700', color: COLORS.grey },
+  no: { width: 24, height: 24, borderRadius: 7, backgroundColor: VIEW.main, alignItems: 'center', justifyContent: 'center', marginRight: 10 },
+  noText: { fontSize: 12, fontWeight: '700', color: '#fff' },
   cardTitle: { fontSize: 14.5, fontWeight: '700', color: COLORS.text },
   pairs: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: COLORS.line },
   pair: { width: '50%', paddingVertical: 4, paddingRight: 8 },

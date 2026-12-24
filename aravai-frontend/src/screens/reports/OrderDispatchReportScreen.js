@@ -10,6 +10,8 @@ import DateField from '../../components/DateField';
 import SelectField from '../../components/SelectField';
 import EmptyView from '../../components/EmptyView';
 import ModalShell from '../../components/ModalShell';
+import { GradBar } from '../../components/ViewParts';
+import { VIEW } from '../../theme';
 
 /* Orders & Dispatch Details: choose dates + customer, press "View Report".
  * Two views: Customer-wise (one row per customer: orders, dispatch status, deliveries) and Date-wise
@@ -156,9 +158,9 @@ function OrderCard({ o, onOpen }) {
           <Text style={[s.pillText, { color: o.fully ? '#166534' : '#92400E' }]}>{o.fully ? 'Fully dispatched' : 'Pending dispatch'}</Text>
         </View>
       </View>
-      <View style={s.mTr}>
+      <GradBar style={s.mHead}>
         {['Product', 'Ordered', 'Dispatched', 'Pending'].map((h, i) => <Text key={h} style={[s.mTh, i === 0 ? { flex: 3 } : { flex: 1, textAlign: 'center' }]}>{h}</Text>)}
-      </View>
+      </GradBar>
       {o.items.map((i, k) => (
         <View key={`${i.product}-${k}`} style={s.mTr}>
           <Text style={[s.mTd, { flex: 3, fontWeight: '600' }]}>{i.product}</Text>
@@ -435,16 +437,17 @@ const s = StyleSheet.create({
   btn: { flexDirection: 'row', alignItems: 'center', borderRadius: 8, paddingVertical: 12, paddingHorizontal: 20, marginLeft: 10, marginTop: 4 },
   btnText: { color: '#fff', fontWeight: '700', fontSize: 15, marginLeft: 8 },
   // popup
-  oCard: { borderWidth: 1, borderColor: LINE, borderRadius: 12, padding: 14, marginBottom: 12, backgroundColor: '#fff' },
+  oCard: { borderWidth: 1, borderColor: VIEW.border, borderRadius: 12, padding: 14, marginBottom: 12, backgroundColor: '#fff' },
   oHead: { flexDirection: 'row', alignItems: 'center', marginBottom: 10 },
   oNo: { fontSize: 16, fontWeight: '800', color: NAVY },
   oSub: { fontSize: 12.5, color: '#6B7280', marginTop: 1 },
   pill: { borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4, marginLeft: 8 },
   pillText: { fontSize: 12, fontWeight: '800' },
-  mTr: { flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: '#F1EAE7', paddingVertical: 6 },
-  mTh: { fontSize: 12, fontWeight: '800', color: '#6B7280', textTransform: 'uppercase' },
+  mTr: { flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: '#F1EAE7', paddingVertical: 8, paddingHorizontal: 8 },
+  mHead: { flexDirection: 'row', borderRadius: 8, overflow: 'hidden', paddingVertical: 9, paddingHorizontal: 8 },
+  mTh: { fontSize: 12, fontWeight: '800', color: '#fff', textTransform: 'uppercase' },
   mTd: { fontSize: 13.5, color: '#111827' },
-  oSecTitle: { fontSize: 12, fontWeight: '800', color: '#6B7280', textTransform: 'uppercase', marginTop: 12, marginBottom: 4 },
+  oSecTitle: { fontSize: 12, fontWeight: '800', color: VIEW.main, textTransform: 'uppercase', marginTop: 12, marginBottom: 4 },
   oNote: { fontSize: 13, color: '#374151', paddingVertical: 2 },
   openBtn: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', marginTop: 10, paddingVertical: 6, paddingHorizontal: 12, borderRadius: 6, borderWidth: 1, borderColor: NAVY },
   openText: { marginLeft: 6, color: NAVY, fontWeight: '700', fontSize: 13 },

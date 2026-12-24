@@ -4,6 +4,7 @@ import { Text, Switch } from 'react-native-paper';
 import api from '../../api';
 import PageToolbar from '../../components/PageToolbar';
 import ModalShell from '../../components/ModalShell';
+import LinesTable from '../../components/purchase/LinesTable';
 import FormField from '../../components/FormField';
 import FormRow from '../../components/FormRow';
 import SelectField from '../../components/SelectField';
@@ -17,7 +18,7 @@ import { useAuth } from '../../AuthContext';
 import { useUi } from '../../ui';
 import { todayStr, DATE_RE } from '../../productionUtils';
 import { JW_API, day, unitOf, n0, r3, newRef, useJwList, useJwLookups, useSaver, useSearch } from '../../jobwork';
-import { COLORS, fmt } from '../../theme';
+import { COLORS, VIEW, fmt } from '../../theme';
 
 /* SEMIYA (covers go to the vendor, filled packets come back)
  *   Cover Stock | Send Covers to Vendor | Receive Filled Semiya | Vendor Pending Balance | Semiya Finished Goods
@@ -330,22 +331,16 @@ export function ReceiveFilledTab({ canAdd, onToast }) {
 function VendorIssuesModal({ vendor, issues, onDismiss }) {
   const rows = vendor ? issues.filter((i) => i.vendor_id === vendor.vendor_id && i.status === 'OPEN') : [];
   return (
-    <ModalShell visible={!!vendor} onDismiss={onDismiss} icon="store-outline" maxWidth={620}
+    <ModalShell visible={!!vendor} onDismiss={onDismiss} icon="store-outline" color={VIEW.main} maxWidth={VIEW.lg}
       title={vendor ? vendor.vendor_name : 'Vendor'} subtitle={vendor ? `${fmt(vendor.pending)} covers pending · ${rows.length} open job works` : ''}>
       <View>
-        {!rows.length && <Text style={hint}>No open job work for this vendor.</Text>}
-        {rows.map((i) => (
-          <View key={i.id} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: COLORS.line }}>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={{ fontSize: 13.5, fontWeight: '700', color: COLORS.text }}>{i.issue_no}</Text>
-              <Text style={hint} numberOfLines={1}>{`${day(i.issue_date)} · ${i.material_name}${i.reference_no ? ` · ${i.reference_no}` : ''}`}</Text>
-            </View>
-            <View style={{ alignItems: 'flex-end' }}>
-              <Text style={{ fontSize: 14, fontWeight: '800', color: COLORS.warn }}>{fmt(i.balance)}</Text>
-              <Text style={hint}>{`of ${fmt(i.qty)} sent`}</Text>
-            </View>
-          </View>
-        ))}
+        <LinesTable rows={rows} empty="No open job work for this vendor" columns={[
+          { key: 'issue_no', label: 'Job work', flex: 1.2, bold: true },
+          { key: 'issue_date', label: 'Date', flex: 1, render: (i) => day(i.issue_date) },
+          { key: 'material_name', label: 'Cover', flex: 1.8, render: (i) => `${i.material_name}${i.reference_no ? ` · ${i.reference_no}` : ''}` },
+          { key: 'qty', label: 'Sent', flex: 0.8, align: 'right', render: (i) => fmt(i.qty) },
+          { key: 'balance', label: 'Pending', flex: 0.9, align: 'right', bold: true, render: (i) => fmt(i.balance), color: () => COLORS.warn },
+        ]} />
       </View>
     </ModalShell>
   );

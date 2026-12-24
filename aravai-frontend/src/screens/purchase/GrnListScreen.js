@@ -11,6 +11,7 @@ import useLayout from '../../hooks/useLayout';
 import PageToolbar from '../../components/PageToolbar';
 import Badge from '../../components/Badge';
 import ModalShell from '../../components/ModalShell';
+import { ViewLines } from '../../components/ViewParts';
 import { ErrorBox } from '../../components/FormBits';
 import DataTable, { CellMain, CellSub } from '../../components/ui/DataTable';
 import StatusFilter from '../../components/purchase/StatusFilter';
@@ -21,7 +22,7 @@ import ReasonDialog from '../../components/purchase/ReasonDialog';
 import GrnQcDialog, { RAW_QC } from '../../components/lab/GrnQcDialog';
 import { statusOf, qtyText, typeLabel, QC, loadCompany, downloadXlsx, grnSheet } from '../../purchase';
 import { printGrn } from '../../printDoc';
-import { COLORS, colorFor, money } from '../../theme';
+import { COLORS, VIEW, colorFor, money } from '../../theme';
 
 const GROUPS = [{ value: '', label: 'All' }, { value: 'POSTED', label: 'Posted' }, { value: 'CANCELLED', label: 'Cancelled' }];
 const initial = (t = '') => t.trim().charAt(0).toUpperCase();
@@ -38,7 +39,7 @@ function GrnViewModal({ visible, id, onDismiss, onCancel, onOpenPo, onQc }) {
   }, [visible, id]);
   const st = g ? statusOf('posted', g.status) : null;
   return (
-    <ModalShell visible={visible} onDismiss={onDismiss} icon="truck-check-outline" maxWidth={960}
+    <ModalShell visible={visible} onDismiss={onDismiss} icon="truck-check-outline" color={VIEW.main} maxWidth={VIEW.xl}
       title={g ? `${g.grn_no} · ${g.vendor_name}` : 'GRN'} subtitle={g ? `PO ${g.po_number} · ${typeLabel(g.indent_type)}` : ''}
       footer={g ? (
         <View style={{ flexDirection: 'row' }}>
@@ -84,10 +85,7 @@ function GrnViewModal({ visible, id, onDismiss, onCancel, onOpenPo, onQc }) {
               { key: 'line_value', label: 'Purchase value', flex: 1.2, width: 100, align: 'right', bold: true, render: (l) => money(l.line_value) },
             ]} />
             <TotalsBox rows={[{ label: 'GRN value (accepted goods)', value: g.grn_value, grand: true }]} />
-            {[['Remarks', g.remarks], ['Received by', g.created_by_name], ['Cancelled', g.cancelled_by_name && `${g.cancelled_by_name}: ${g.cancel_reason}`]]
-              .filter(([, v]) => v).map(([k, v]) => (
-                <Text key={k} style={{ fontSize: 13, color: COLORS.text, marginTop: 4 }}><Text style={{ color: COLORS.grey, fontWeight: '700' }}>{k}: </Text>{v}</Text>
-              ))}
+            <ViewLines rows={[['Remarks', g.remarks], ['Received by', g.created_by_name], ['Cancelled', g.cancelled_by_name && `${g.cancelled_by_name}: ${g.cancel_reason}`]]} />
           </>
         )}
       </View>

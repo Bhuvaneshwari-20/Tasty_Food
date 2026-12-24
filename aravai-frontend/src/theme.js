@@ -43,6 +43,12 @@ export const COLORS = {
 export const GRADIENT = ['#7A140D', COLORS.primary, '#D8461B'];
 export const GRADIENT_DANGER = ['#7f1d1d', '#C62828', '#E55353'];
 export const GRADIENT_INK = ['#1E1512', '#140E0C'];
+// view popups / detail pages: table header, section headings, outlines. Change the look of every view here.
+export const VIEW = {
+  grad: ['#0B4A5A', '#0F6F66', '#1B7F54'],   // table header, left to right (white text on it)
+  main: '#0F6F66', soft: '#EDF6F4', border: '#BFDCD6',
+  xl: 1140, lg: 960,   // popup width: details / short lists
+};
 export const GRADIENT_SAFFRON = ['#F4B740', '#E58A12'];
 
 export const FONT = {

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { View, ScrollView, KeyboardAvoidingView, Platform } from 'react-native';
-import { Text, Button, Switch, Snackbar } from 'react-native-paper';
+import { Text, Button, Switch } from 'react-native-paper';
+import TopToast from '../../components/TopToast';
 import api, { errMsg } from '../../api';
 import FormField from '../../components/FormField';
 import SelectField from '../../components/SelectField';
@@ -120,8 +121,7 @@ export default function MaterialFormScreen({ route, navigation }) {
           buttonColor={COLORS.primary} style={{ borderRadius: 16 }}>{isEdit ? 'Update' : 'Save'}</Button>
         </Container>
       </ScrollView>
-      <Snackbar visible={!!msg} onDismiss={() => setMsg('')} duration={4000}
-        action={{ label: 'OK', onPress: () => setMsg('') }}>{msg}</Snackbar>
+      <TopToast msg={msg} onDismiss={() => setMsg('')} />
     </KeyboardAvoidingView>
   );
 }

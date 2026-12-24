@@ -1,4 +1,5 @@
 const wrap = require('../utils/asyncWrap');
+const AppError = require('../utils/AppError');
 const report = require('../services/salesReportService');
 const customer = require('../services/customerService');
 const order = require('../services/salesOrderService');
@@ -57,4 +58,14 @@ exports.dispatch = {
   ...handlers(dispatch),
   pending: wrap((req) => dispatch.pendingInvoices(req.query)),
   status: wrap((req) => dispatch.setStatus(req.params.id, req.body, req.user.id, req.ip)),
+  eway: wrap((req) => dispatch.setEway(req.params.id, req.body, req.user.id, req.ip)),
+  photo: wrap((req) => dispatch.setPhoto(req.params.id, req.params.kind, req.file, req.user.id, req.ip), 201),
+  photoFile: async (req, res, next) => {
+    try {
+      const file = await dispatch.photoFile(req.params.id, req.params.kind);
+      res.set('Cross-Origin-Resource-Policy', 'cross-origin');   // the web build runs on another port
+      res.set('Cache-Control', 'private, no-cache');             // a photo can be replaced
+      res.type('image/jpeg').sendFile(file, (e) => { if (e && !res.headersSent) next(new AppError('Photo not found', 404)); });
+    } catch (e) { next(e); }
+  },
 };

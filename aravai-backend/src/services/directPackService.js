@@ -3,7 +3,7 @@
 // An ADDITIONAL production option: the normal Batching -> Packing flow is not touched.
 //
 // Rules (all checked here, inside one transaction):
-//   * only materials set up for it (direct_pack_materials, chosen by an admin) - nothing is eligible by default
+//   * only materials whose process in the product's ACTIVE recipe is "Packing" alone (no Filtering / Roasting / Grinding / Blending)
 //   * only GRN stock lots whose raw material lab test was accepted (stock_lots.po_approved = 1, the same rule Batching uses) and approved
 //     (new tests: approved by the Quality Engineer; tests from before the approval workflow: PASS)
 //   * the pack size must belong to the product the material is set up for
@@ -31,41 +31,28 @@ function gramsPerUnit(unit, name) {
 // the lab test of a lot is approved: new workflow = approved by the Quality Engineer; older tests = PASS (their old rule)
 const testOk = (t) => !!t && t.result === 'PASS' && (t.submit_state == null || (t.approved_at && Number(t.qc_approved_qty) > 0));
 
-/* ---------------- configuration: which material may be packed directly, as which product ---------------- */
+/* ---------------- which material may be packed directly: taken from the recipes, nothing to switch on ---------------- */
+// An ingredient of an ACTIVE recipe whose only ticked process is Packing. F = process_type other than ROAST_ONLY.
+const PAIR_SQL = `
+  SELECT DISTINCT d.material_id, r.product_id, m.material_code, m.material_name, m.unit, m.current_stock, p.product_name
+    FROM recipe_master r
+    JOIN recipe_details d ON d.recipe_id = r.id
+    JOIN materials m ON m.id = d.material_id
+    JOIN product_master p ON p.id = r.product_id
+   WHERE r.is_active = 1 AND p.is_active = 1 AND m.is_active = 1 AND (m.material_type IS NULL OR m.material_type <> 'COVER')
+     AND d.needs_packing = 1 AND d.process_type = 'ROAST_ONLY'
+     AND COALESCE(d.needs_roasting, 0) = 0 AND COALESCE(d.needs_grinding, 0) = 0 AND COALESCE(d.needs_blending, 0) = 0`;
+
 async function config() {
-  const [rows] = await pool.query(
-    `SELECT c.material_id, c.product_id, c.is_active, m.material_code, m.material_name, m.unit, p.product_name, u.full_name AS updated_by_name, c.updated_at
-       FROM direct_pack_materials c JOIN materials m ON m.id = c.material_id JOIN product_master p ON p.id = c.product_id
-       LEFT JOIN users u ON u.id = c.updated_by ORDER BY m.material_name`);
-  const [materials] = await pool.query(
-    "SELECT id, material_code, material_name, unit FROM materials WHERE is_active = 1 AND (material_type IS NULL OR material_type <> 'COVER') ORDER BY material_name");
-  const [products] = await pool.query(
-    `SELECT p.id, p.product_name FROM product_master p WHERE EXISTS (SELECT 1 FROM product_packing_rates r WHERE r.product_id = p.id AND r.is_active = 1)
-      ORDER BY p.product_name`);
-  return { items: rows.map((r) => ({ ...r, is_active: !!Number(r.is_active) })), materials, products };
+  const [rows] = await pool.query(`${PAIR_SQL} ORDER BY m.material_name, p.product_name`);
+  return { items: rows };
 }
 
-async function setConfig(materialIdRaw, body, userId, ip) {
-  const materialId = v.toId(materialIdRaw, 'material');
-  const active = body.is_active === undefined ? true : !!v.toBool(body.is_active);
-  return withTransaction(async (conn) => {
-    const [[m]] = await conn.query('SELECT id, material_name, unit FROM materials WHERE id = ?', [materialId]);
-    if (!m) throw new AppError('Material not found', 404);
-    const [[old]] = await conn.query('SELECT * FROM direct_pack_materials WHERE material_id = ? FOR UPDATE', [materialId]);
-    let productId = body.product_id !== undefined && body.product_id !== null && body.product_id !== '' ? v.toId(body.product_id, 'product') : (old ? old.product_id : null);
-    if (!productId) throw new AppError('Select the product this material is packed as');
-    const [[p]] = await conn.query('SELECT id, product_name FROM product_master WHERE id = ?', [productId]);
-    if (!p) throw new AppError('Product not found', 404);
-    if (active) gramsPerUnit(m.unit, m.material_name);
-    await conn.query(
-      `INSERT INTO direct_pack_materials (material_id, product_id, is_active, updated_by) VALUES (?,?,?,?)
-       ON DUPLICATE KEY UPDATE product_id = VALUES(product_id), is_active = VALUES(is_active), updated_by = VALUES(updated_by)`,
-      [materialId, productId, active ? 1 : 0, userId]);
-    await audit({ userId, action: old ? 'UPDATE' : 'CREATE', table: 'direct_pack_materials', recordId: materialId,
-      oldValues: old || null, newValues: { product_id: productId, is_active: active }, ip }, conn);
-    productId = p.id;
-    return { material_id: materialId, product_id: productId, product_name: p.product_name, is_active: active };
-  });
+// the material + product pair, only while the recipe still says "Packing only"
+async function pairOf(db, materialId, productId) {
+  const [[c]] = await db.query(`${PAIR_SQL} AND d.material_id = ? AND r.product_id = ?`, [materialId, productId]);
+  if (!c) throw new AppError('In the recipe of this product the material is not set to Packing only, so it cannot be packed directly', 409);
+  return c;
 }
 
 /* ---------------- what can be packed: lots with traceability, pack sizes, covers ---------------- */
@@ -80,12 +67,9 @@ const LOTS_SQL = `
     LEFT JOIN lab_tests t ON t.id = l.lab_test_id
     LEFT JOIN users au ON au.id = t.approved_by`;
 
-async function eligible(materialIdRaw) {
+async function eligible(materialIdRaw, productIdRaw) {
   const materialId = v.toId(materialIdRaw, 'material');
-  const [[c]] = await pool.query(
-    `SELECT c.*, m.material_name, m.material_code, m.unit, m.current_stock, p.product_name FROM direct_pack_materials c
-       JOIN materials m ON m.id = c.material_id JOIN product_master p ON p.id = c.product_id WHERE c.material_id = ?`, [materialId]);
-  if (!c || !Number(c.is_active)) throw new AppError('This material is not set up for Direct Packing', 409);
+  const c = await pairOf(pool, materialId, v.toId(productIdRaw, 'product'));
   const [lots] = await pool.query(`${LOTS_SQL}
      WHERE l.material_id = ? AND l.source = 'GRN' AND l.status = 'ACTIVE' AND l.remaining_qty > 0 ORDER BY l.id`, [materialId]);
   const [sizes] = await pool.query(
@@ -112,6 +96,7 @@ async function create(body, userId, ip) {
   const materialId = v.toId(body.material_id, 'material');
   const lotId = v.toId(body.stock_lot_id, 'stock lot');
   const rateId = v.toId(body.packing_rate_id, 'pack size');
+  const productId = v.toId(body.product_id, 'product');
   const total = v.intRange(body.total_packs, 'Number of packs', 1, 10000000);
   const rejected = body.rejected_packs === undefined || body.rejected_packs === '' || body.rejected_packs === null ? 0 : v.intRange(body.rejected_packs, 'Rejected packs', 0, total);
   const wastage = body.cover_wastage === undefined || body.cover_wastage === '' || body.cover_wastage === null ? 0 : v.intRange(body.cover_wastage, 'Wasted covers', 0, 10000000);
@@ -126,8 +111,7 @@ async function create(body, userId, ip) {
       const [[dup]] = await conn.query('SELECT id FROM direct_packings WHERE request_key = ?', [key]);
       if (dup) return get(dup.id, conn);
     }
-    const [[cfg]] = await conn.query('SELECT * FROM direct_pack_materials WHERE material_id = ? FOR UPDATE', [materialId]);
-    if (!cfg || !Number(cfg.is_active)) throw new AppError('This material is not set up for Direct Packing', 409);
+    const cfg = await pairOf(conn, materialId, productId);
     const [[m]] = await conn.query('SELECT id, material_name, unit FROM materials WHERE id = ?', [materialId]);
     const perUnitG = gramsPerUnit(m.unit, m.material_name);
     const [[rate]] = await conn.query('SELECT * FROM product_packing_rates WHERE id = ? AND is_active = 1', [rateId]);
@@ -214,4 +198,4 @@ async function list(q = {}) {
   return rows;
 }
 
-module.exports = { config, setConfig, eligible, create, list, get, gramsPerUnit, testOk };
+module.exports = { config, eligible, create, list, get, gramsPerUnit, testOk };

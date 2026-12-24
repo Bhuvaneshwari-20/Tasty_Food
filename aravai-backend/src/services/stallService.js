@@ -7,6 +7,7 @@
 const { pool, withTransaction } = require('../config/db');
 const { audit } = require('../utils/audit');
 const AppError = require('../utils/AppError');
+const { codeSql } = require('../utils/batchCode');
 const v = require('../utils/validate');
 const { nextNumber } = require('../utils/numbering');
 const fg = require('./finishedGoodsService');
@@ -277,13 +278,13 @@ async function getById(idRaw, user) {
     `SELECT s.*, cu.full_name AS created_by_name, ${TOTALS} FROM stalls s LEFT JOIN users cu ON cu.id = s.created_by WHERE s.id = ? AND s.company_id <=> ?`, [id, companyOf(user)]);
   if (!s) throw new AppError('Stall not found', 404);
   const [items] = await pool.query(
-    `SELECT i.id, i.product_id, i.rate_id AS packing_rate_id, i.batch_id, b.batch_no, p.product_name, r.sku_code, r.packing_size_label,
+    `SELECT i.id, i.product_id, i.rate_id AS packing_rate_id, i.batch_id, ${codeSql('i.batch_id', 'i.rate_id')} AS batch_no, p.product_name, r.sku_code, r.packing_size_label,
             i.issued_qty, i.sold_qty, i.returned_qty, (i.issued_qty - i.sold_qty - i.returned_qty) AS pending_qty, i.selling_price, i.status,
             COALESCE((SELECT SUM(e.total_amount) FROM stall_sales_entries e WHERE e.stall_item_id = i.id), 0) AS sales_amount
        FROM stall_items i JOIN product_master p ON p.id = i.product_id JOIN product_packing_rates r ON r.id = i.rate_id LEFT JOIN batch_master b ON b.id = i.batch_id
       WHERE i.stall_id = ? ORDER BY i.id`, [id]);
   const [picks] = await pool.query(
-    `SELECT k.id, k.stall_item_id, k.issue_id, k.stock_lot_id, k.batch_id, b.batch_no, k.issued_qty, k.returned_qty, k.unit_cost
+    `SELECT k.id, k.stall_item_id, k.issue_id, k.stock_lot_id, k.batch_id, ${codeSql('k.batch_id', 'i.rate_id')} AS batch_no, k.issued_qty, k.returned_qty, k.unit_cost
        FROM stall_stock_picks k JOIN stall_items i ON i.id = k.stall_item_id LEFT JOIN batch_master b ON b.id = k.batch_id WHERE i.stall_id = ? ORDER BY k.id`, [id]);
   const [issues] = await pool.query(
     `SELECT x.id, x.issue_date, x.total_qty, x.remarks, x.created_at, u.full_name AS created_by_name FROM stall_issues x LEFT JOIN users u ON u.id = x.created_by
@@ -297,7 +298,7 @@ async function getById(idRaw, user) {
     `SELECT t.id, t.return_no, t.return_date, t.total_return_qty, t.remarks, t.status, t.created_at, u.full_name AS created_by_name
        FROM stall_returns t LEFT JOIN users u ON u.id = t.created_by WHERE t.stall_id = ? ORDER BY t.id DESC`, [id]);
   const [retItems] = returns.length ? await pool.query(
-    `SELECT ri.return_id, ri.stall_item_id, ri.product_id, ri.rate_id AS packing_rate_id, ri.batch_id, b.batch_no, ri.stock_lot_id, ri.return_qty, p.product_name, r.sku_code
+    `SELECT ri.return_id, ri.stall_item_id, ri.product_id, ri.rate_id AS packing_rate_id, ri.batch_id, ${codeSql('ri.batch_id', 'ri.rate_id')} AS batch_no, ri.stock_lot_id, ri.return_qty, p.product_name, r.sku_code
        FROM stall_return_items ri JOIN product_master p ON p.id = ri.product_id JOIN product_packing_rates r ON r.id = ri.rate_id LEFT JOIN batch_master b ON b.id = ri.batch_id
       WHERE ri.return_id IN (?) ORDER BY ri.id`, [returns.map((x) => x.id)]) : [[]];
   const [payments] = await pool.query(

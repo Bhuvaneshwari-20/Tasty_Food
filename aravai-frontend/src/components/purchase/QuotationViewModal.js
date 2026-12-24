@@ -4,13 +4,14 @@ import { Text, Button } from 'react-native-paper';
 import api, { errMsg } from '../../api';
 import { useAuth } from '../../AuthContext';
 import ModalShell from '../ModalShell';
+import { ViewLines } from '../ViewParts';
 import Badge from '../Badge';
 import { ErrorBox } from '../FormBits';
 import LinesTable from './LinesTable';
 import { TotalsBox } from './FormParts';
 import { EmailChip, RejectionHistory } from './QuotationExtras';
 import { statusOf, qtyText } from '../../purchase';
-import { COLORS, money } from '../../theme';
+import { COLORS, VIEW, money } from '../../theme';
 
 // Read-only quotation with its actions. onAction(kind, quotation): 'select' | 'reject' | 'edit' | 'cancel' | 'po' | 'indent' | 'email'
 // reloadKey: change it to load the quotation again (after a resend)
@@ -33,7 +34,7 @@ export default function QuotationViewModal({ visible, id, onDismiss, onAction, r
       style={{ borderRadius: 10, marginLeft: 8, marginTop: 4, borderColor: color }}>{label}</Button>
   );
   return (
-    <ModalShell visible={visible} onDismiss={onDismiss} icon="file-document-multiple-outline" maxWidth={760}
+    <ModalShell visible={visible} onDismiss={onDismiss} icon="file-document-multiple-outline" color={VIEW.main} maxWidth={VIEW.xl}
       title={q ? `${q.quotation_no} · ${q.vendor_name}` : 'Quotation'} subtitle={q ? `Indent ${q.indent_no} · ${q.department}${q.revision > 1 ? ` · rev ${q.revision}` : ''}` : ''}
       footer={q ? (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', flex: 1 }}>
@@ -75,14 +76,11 @@ export default function QuotationViewModal({ visible, id, onDismiss, onAction, r
               q.additional_charges > 0 && { label: `Other charges${q.charges_note ? ` (${q.charges_note})` : ''}`, value: q.additional_charges },
               { label: 'Quotation total', value: q.total_amount, grand: true },
             ]} />
-            {[['Delivery', [q.delivery_days != null && `${q.delivery_days} days from PO`, q.delivery_period].filter(Boolean).join(' · ')], ['Payment terms', q.payment_terms],
+            <ViewLines rows={[['Delivery', [q.delivery_days != null && `${q.delivery_days} days from PO`, q.delivery_period].filter(Boolean).join(' · ')], ['Payment terms', q.payment_terms],
             ['Terms', q.standard_terms], ['Other terms', q.additional_terms],
               ['Remarks', q.remarks], [q.status === 'REJECTED' ? 'Rejection reason' : 'Approval remarks', q.approval_remarks],
               ['Vendor', [q.vendor_mobile, q.vendor_email, q.vendor_gst && `GST ${q.vendor_gst}`].filter(Boolean).join(' · ')],
-              ['Entered by', q.created_by_name], [q.status === 'REJECTED' ? 'Rejected by' : 'Approved by', q.approved_by_name]]
-              .filter(([, val]) => val).map(([k, val]) => (
-                <Text key={k} style={{ fontSize: 13, color: COLORS.text, marginTop: 4 }}><Text style={{ color: COLORS.grey, fontWeight: '700' }}>{k}: </Text>{val}</Text>
-              ))}
+              ['Entered by', q.created_by_name], [q.status === 'REJECTED' ? 'Rejected by' : 'Approved by', q.approved_by_name]]} />
             <RejectionHistory history={q.history} />
           </>
         )}

@@ -67,6 +67,8 @@ module.exports = async function ensureLooseMasala(pool, log = console) {
     await addCol('loose_masala_sales', 'paid_on', 'DATE NULL');
     await addCol('loose_masala_sales', 'remarks', 'VARCHAR(255) NULL');
   }
+  // 'SET_ASIDE' = kept as loose masala by hand before / during packing; NULL = what was left after packing
+  await addCol('loose_masala', 'source', 'VARCHAR(20) NULL');
   // who the remaining masala was given to (name) and a phone / other detail
   await addCol('loose_masala_sales', 'given_to', 'VARCHAR(100) NULL');
   await addCol('loose_masala_sales', 'given_contact', 'VARCHAR(100) NULL');

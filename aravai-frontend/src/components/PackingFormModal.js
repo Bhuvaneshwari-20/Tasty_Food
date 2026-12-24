@@ -129,8 +129,7 @@ export default function PackingFormModal({ visible, onDismiss, onSaved, initialB
     }
     if (c.aug > 0 && c.prd > 0 && c.aug - c.prd > tol(c.prd)) notes.push(`Auger count is ${fmt(c.aug - c.prd)} higher than production count: doses were delivered without a finished pouch (spill or jam).`);
     if (c.pul > 0 && c.aug > 0 && c.pul - c.aug > tol(c.aug)) notes.push(`Puller count is ${fmt(c.pul - c.aug)} higher than auger count: some pouches may be empty.`);
-    const suggestRejected = c.aug > 0 && c.prd > 0 && c.aug > c.prd && c.total > 0 ? Math.min(c.aug - c.prd, c.total) : 0;   // hint only, any gap
-    return { notes, suggestRejected, showSuggest: suggestRejected > 0 && suggestRejected !== c.rejected };
+    return { notes };
   };
   // ---- end counter cross-check ----
 
@@ -270,13 +269,6 @@ export default function PackingFormModal({ visible, onDismiss, onSaved, initialB
                     {cn.notes.slice(0, 4).map((n, k) => (
                       <Text key={k} style={{ color: COLORS.warn, fontSize: 12.5, fontWeight: '600', marginTop: 2 }}>• {n}</Text>
                     ))}
-                    {cn.showSuggest && (
-                      <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 6 }}>
-                        <Text style={{ color: COLORS.warn, fontSize: 12.5, fontWeight: '600', flex: 1 }}>About {fmt(cn.suggestRejected)} packets may have been rejected.</Text>
-                        <Button compact mode="outlined" onPress={() => setLine(c.l.key, { rejected_bag_count: String(cn.suggestRejected) })} textColor={COLORS.warn}
-                          style={{ borderRadius: 8, borderColor: COLORS.warn }}>Use {fmt(cn.suggestRejected)}</Button>
-                      </View>
-                    )}
                   </View>
                 )}
                 {c.total > 0 && !!c.rate && (

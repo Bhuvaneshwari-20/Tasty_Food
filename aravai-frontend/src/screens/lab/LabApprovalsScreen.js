@@ -17,7 +17,7 @@ import DataTable, { CellMain } from '../../components/ui/DataTable';
 import ApprovalHistory from '../../components/lab/ApprovalHistory';
 import { STATUS_TONE } from '../../components/lab/labStatus';
 import useSaveAction from '../../hooks/useSaveAction';
-import { COLORS } from '../../theme';
+import { COLORS, VIEW } from '../../theme';
 
 const MODULE_NAME = {
   lab_raw: 'Raw Material', lab_pre_cooking: 'Pre-Sensory Cooking', lab_pre_moisture: 'Pre-Sensory Moisture', lab_post_batch_moisture: 'Post-Batch Moisture',
@@ -65,7 +65,7 @@ function Detail({ id, onClose, onDecided }) {
   const readings = t ? [...lines(t.inputs), ...lines(t.results)] : [];
 
   return (
-    <ModalShell visible={!!id} onDismiss={onClose} busy={busy} icon="clipboard-check-outline" maxWidth={720}
+    <ModalShell visible={!!id} onDismiss={onClose} busy={busy} icon="clipboard-check-outline" color={VIEW.main} maxWidth={VIEW.lg}
       title={t ? `${t.test_name} · ${t.test_no}` : 'Lab test'} subtitle={t ? (t.material_name || t.product_name || '') : ''} footer={null}>
       {!t && !loadErr && <Text style={s.sub}>Loading...</Text>}
       <ErrorBox text={loadErr} />
@@ -191,11 +191,11 @@ const s = StyleSheet.create({
   sub: { fontSize: 12.5, color: COLORS.grey },
   badges: { flexDirection: 'row', flexWrap: 'wrap', marginBottom: 8 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -4 },
-  cell: { flexBasis: 200, flexGrow: 1, margin: 4, padding: 8, borderRadius: 8, backgroundColor: COLORS.surface2 },
+  cell: { flexBasis: 200, flexGrow: 1, margin: 4, padding: 10, borderRadius: 10, borderWidth: 1, borderColor: VIEW.border, backgroundColor: VIEW.soft },
   k: { fontSize: 11.5, fontWeight: '600', color: COLORS.grey },
   v: { fontSize: 14, fontWeight: '700', color: COLORS.text, marginTop: 2 },
-  box: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 10, padding: 10, marginTop: 10, backgroundColor: '#fff' },
-  h: { fontSize: 13, fontWeight: '800', color: COLORS.text, marginBottom: 4 },
+  box: { borderWidth: 1, borderColor: VIEW.border, borderRadius: 10, padding: 10, marginTop: 10, backgroundColor: '#fff' },
+  h: { fontSize: 13, fontWeight: '800', color: VIEW.main, marginBottom: 4 },
   line: { fontSize: 13, color: COLORS.textSoft, marginTop: 2 },
   row: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 6 },
   btn: { marginRight: 8, marginBottom: 4 },

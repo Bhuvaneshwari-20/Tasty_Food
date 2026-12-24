@@ -7,3 +7,5 @@ exports.list = wrap((req) => svc.list(req.query));
 exports.create = wrap((req) => svc.create(req.body, req.user.id, req.ip), 201);
 exports.get = wrap((req) => svc.get(req.params.id));
 exports.closeBatch = wrap((req) => svc.closeBatch(req.params.id, req.user.id, req.ip));
+exports.putBack = wrap((req) => svc.putBack(req.params.id, req.params.looseId, req.user.id, req.ip));
+exports.setAside = wrap((req) => svc.setAside(req.params.id, req.body, req.user.id, req.ip), 201);

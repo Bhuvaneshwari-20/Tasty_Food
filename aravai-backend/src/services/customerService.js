@@ -71,7 +71,7 @@ async function getById(idRaw, db = pool) {
     'SELECT id, order_no, order_date, status, total_amount FROM sales_orders WHERE customer_id = ? ORDER BY id DESC LIMIT 50', [id]);
   const [returns] = await db.query(
     `SELECT cn.id, cn.credit_note_no, cn.cn_date, cn.resolution, cn.settlement_status, cn.status, cn.total_amount, i.invoice_no,
-            (SELECT COALESCE(SUM(d.quantity), 0) FROM sales_credit_note_details d WHERE d.credit_note_id = cn.id) AS packets
+            (SELECT COALESCE(SUM(d.quantity + d.free_qty), 0) FROM sales_credit_note_details d WHERE d.credit_note_id = cn.id) AS packets
        FROM sales_credit_notes cn JOIN sales_invoices i ON i.id = cn.invoice_id WHERE cn.customer_id = ? ORDER BY cn.id DESC LIMIT 50`, [id]);
   const day = (d) => (d ? String(d).slice(0, 10) : null);
   return {

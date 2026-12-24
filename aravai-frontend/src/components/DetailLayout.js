@@ -5,7 +5,7 @@ import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import FadeIn from './FadeIn';
 import Container from './Container';
 import useLayout from '../hooks/useLayout';
-import { COLORS, FONT, SHADOW } from '../theme';
+import { COLORS, FONT, SHADOW, VIEW } from '../theme';
 
 export const DETAIL_W = 1100; // detail pages: same width for the header and every section
 
@@ -86,7 +86,7 @@ const s = StyleSheet.create({
   btnPhone: { flexGrow: 1, marginRight: 8, minWidth: 130, height: 44 },
   btnText: { fontWeight: '700', marginLeft: 7, fontSize: 13.5 },
   info: { backgroundColor: '#fff', borderRadius: 16, marginBottom: 14, padding: 20, borderWidth: 1, borderColor: COLORS.border },
-  infoTitle: { fontSize: 12, fontWeight: '700', letterSpacing: 0.8, color: COLORS.grey, marginBottom: 4, textTransform: 'uppercase' },
+  infoTitle: { fontSize: 12, fontWeight: '800', letterSpacing: 0.8, color: VIEW.main, marginBottom: 4, textTransform: 'uppercase' },
   grid: { flexDirection: 'row', flexWrap: 'wrap' },
   cell: { paddingVertical: 11, paddingRight: 16, borderBottomWidth: 1, borderBottomColor: COLORS.line },
   cellLabel: { color: COLORS.grey, fontSize: 12.5, fontWeight: '500' },

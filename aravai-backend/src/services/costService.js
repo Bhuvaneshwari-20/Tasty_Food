@@ -21,7 +21,8 @@ async function batchCosts(db, batchIds) {
       WHERE t.batch_id IN (?) GROUP BY t.batch_id`, [ids]);
   const [pk] = await db.query(
     `SELECT b.id AS batch_id, b.current_output_kg, b.status, b.fp_qc_status, b.fp_qc_approved_kg,
-            COALESCE((SELECT SUM(pd.accepted_weight) FROM packing_details pd WHERE pd.batch_id = b.id AND pd.status <> 'CANCELLED'), 0) AS good_kg
+            COALESCE((SELECT SUM(pd.accepted_weight) FROM packing_details pd WHERE pd.batch_id = b.id AND pd.status <> 'CANCELLED'), 0) AS good_kg,
+            COALESCE((SELECT SUM(la.quantity_kg) FROM loose_masala la WHERE la.batch_id = b.id AND la.source = 'SET_ASIDE'), 0) AS aside_kg
        FROM batch_master b WHERE b.id IN (?)`, [ids]);
   const cost = new Map(mat.map((r) => [r.batch_id, Math.max(Number(r.cost) || 0, 0)]));
   pk.forEach((r) => {
@@ -29,7 +30,8 @@ async function batchCosts(db, batchIds) {
     // the first packets would otherwise carry the whole batch cost. Completed batch -> the real good (accepted) packed kg.
     const packed = Number(r.good_kg);
     const approved = ['APPROVED', 'PARTIAL'].includes(r.fp_qc_status) && Number(r.fp_qc_approved_kg) > 0 ? Number(r.fp_qc_approved_kg) : Number(r.current_output_kg);
-    const good = r.status === 'COMPLETED' && packed > 0 ? packed : Math.max(packed, approved || 0);
+    const good = r.status === 'COMPLETED' && packed > 0 ? packed + Number(r.aside_kg) :   // powder kept as remaining masala carries its own share
+       Math.max(packed, approved || 0);
     const c = cost.get(r.batch_id) || 0;
     out.set(r.batch_id, { material_cost: c, good_kg: good, per_kg: good > 0 ? c / good : 0 });
   });

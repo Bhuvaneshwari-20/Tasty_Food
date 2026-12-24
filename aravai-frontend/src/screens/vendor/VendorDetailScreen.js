@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { View, ScrollView, Linking } from 'react-native';
-import { Text, Snackbar } from 'react-native-paper';
+import { Text } from 'react-native-paper';
+import TopToast from '../../components/TopToast';
 import { useFocusEffect } from '@react-navigation/native';
 import api, { errMsg } from '../../api';
 import { useAuth } from '../../AuthContext';
@@ -123,7 +124,7 @@ export default function VendorDetailScreen({ route }) {
       <ConfirmDialog visible={!!target} busy={busy} title="Change status?"
         message={`${v.vendor_name} (${v.vendor_code}) - ${v.status} -> ${target}`}
         confirmText="Yes, change" onConfirm={changeStatus} onCancel={() => setTarget(null)} />
-      <Snackbar visible={!!msg} onDismiss={() => setMsg('')} duration={3000}>{msg}</Snackbar>
+      <TopToast msg={msg} onDismiss={() => setMsg('')} />
     </View>
   );
 }

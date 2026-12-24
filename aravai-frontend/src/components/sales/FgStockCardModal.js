@@ -9,7 +9,7 @@ import { ErrorBox } from '../FormBits';
 import { Figure } from '../purchase/FormParts';
 import LinesTable from '../purchase/LinesTable';
 import useLayout from '../../hooks/useLayout';
-import { COLORS, fmt } from '../../theme';
+import { COLORS, VIEW, fmt } from '../../theme';
 
 // Finished goods stock card of one pack size: every movement with a running balance (oldest first).
 //   sku = { packing_rate_id, product_name, packing_size_label, sku_code }
@@ -27,7 +27,7 @@ export default function FgStockCardModal({ sku, onDismiss }) {
   }, [sku, range]);
 
   return (
-    <ModalShell visible={!!sku} onDismiss={onDismiss} icon="book-open-outline" maxWidth={880}
+    <ModalShell visible={!!sku} onDismiss={onDismiss} icon="book-open-outline" color={VIEW.main} maxWidth={VIEW.xl}
       title={sku ? `${sku.product_name} · ${sku.packing_size_label}` : 'Stock card'} subtitle={sku ? 'Finished goods stock card' : ''}>
       <View>
         <View style={{ maxWidth: 520 }}>

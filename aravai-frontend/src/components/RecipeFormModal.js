@@ -417,7 +417,7 @@ const none = !st.F && !st.R && !st.G && !st.B && !st.P;
                           );
                         })}
                       </ScrollView>
-                   <Text style={s.hint}>{`KG PER 1 KG = how much of the material is needed to make 1 kg of the finished product. It is saved with the recipe for reference only. Total now: ${(Math.round(items.reduce((a, x) => a + (Number(x.qty) || 0), 0) * 1000) / 1000)} kg per kg.`}</Text>
+                   <Text style={s.hint}>{`KG PER 1 KG = how much of the material is needed to make 1 kg of the finished product. Optional. Production Request uses it to estimate material need; batching uses the kg you weigh. Total now: ${(Math.round(items.reduce((a, x) => a + (Number(x.qty) || 0), 0) * 1000) / 1000)} kg per kg.`}</Text>
                       <Text style={s.hint}>Open PROCESSES and tick the steps the material goes through. The material goes through the ticked processes only, in the order Filtering, Roasting, Grinding, Blending, Packing. Nothing is ticked automatically. Tick at least one. Every change is saved as a new recipe version.</Text>
                     </View>
                   )}

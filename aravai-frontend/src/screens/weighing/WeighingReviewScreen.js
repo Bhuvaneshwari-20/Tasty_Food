@@ -19,7 +19,7 @@ import usePagedList from '../../hooks/usePagedList';
 import useDebounce from '../../hooks/useDebounce';
 import useOptions from '../../hooks/useOptions';
 import { W_STATUS_OPTIONS, wStatus, fmtW, imageUri, DATE_RE } from '../../weighing';
-import { COLORS } from '../../theme';
+import { COLORS, VIEW } from '../../theme';
 
 const when = (v) => (v ? String(v).replace('T', ' ').slice(0, 16) : '-');
 const ALL = { value: null, label: 'All' };
@@ -73,7 +73,7 @@ function DetailModal({ id, onDismiss, onChanged }) {
   const canAct = t && can('weighing_review', 'approve');
 
   return (
-    <ModalShell visible={!!id} onDismiss={onDismiss} busy={busy} icon="scale-balance" maxWidth={640} title={t ? t.txn_no : 'Weighing'} subtitle={t ? `${t.machine_code} • ${t.machine_name}` : ''}>
+    <ModalShell visible={!!id} onDismiss={onDismiss} busy={busy} icon="scale-balance" color={VIEW.main} maxWidth={VIEW.lg} title={t ? t.txn_no : 'Weighing'} subtitle={t ? `${t.machine_code} • ${t.machine_name}` : ''}>
       {error && !t ? <EmptyView error={error} onRetry={load} /> : !t ? <ActivityIndicator style={{ margin: 30 }} color={COLORS.primary} /> : (
         <View>
           <View style={[d.badge, { backgroundColor: st.bg }]}><Text style={[d.badgeText, { color: st.color }]}>{st.label}</Text></View>
@@ -268,7 +268,7 @@ const d = StyleSheet.create({
   line: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: COLORS.line },
   k: { color: COLORS.grey, fontWeight: '500' },
   v: { color: COLORS.text, fontWeight: '600', flexShrink: 1, textAlign: 'right', marginLeft: 12, fontVariant: ['tabular-nums'] },
-  sec: { fontSize: 11.5, fontWeight: '700', letterSpacing: 0.8, color: COLORS.grey, marginBottom: 6, textTransform: 'uppercase' },
+  sec: { fontSize: 11.5, fontWeight: '800', letterSpacing: 0.8, color: VIEW.main, marginBottom: 6, textTransform: 'uppercase' },
   help: { color: COLORS.textSoft, fontWeight: '500', marginBottom: 8, lineHeight: 19 },
   hist: { paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: COLORS.line },
   histMain: { color: COLORS.text, fontWeight: '600', fontSize: 13 },

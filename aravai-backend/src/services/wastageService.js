@@ -14,7 +14,8 @@ async function report(q) {
   const [b] = await pool.query(
     `SELECT b.id AS batch_id, b.batch_no, b.status, b.completed_at, b.current_output_kg, b.total_wastage_kg, p.product_name,
             COALESCE((SELECT SUM(pd.total_packing_weight) FROM packing_details pd WHERE pd.batch_id = b.id AND pd.status <> 'CANCELLED'), 0) AS packed_kg,
-            COALESCE((SELECT SUM(pd.rejected_weight) FROM packing_details pd WHERE pd.batch_id = b.id AND pd.status <> 'CANCELLED'), 0) AS rejected_kg
+            COALESCE((SELECT SUM(pd.rejected_weight) FROM packing_details pd WHERE pd.batch_id = b.id AND pd.status <> 'CANCELLED'), 0) AS rejected_kg,
+            COALESCE((SELECT SUM(la.quantity_kg) FROM loose_masala la WHERE la.batch_id = b.id AND la.source = 'SET_ASIDE'), 0) AS aside_kg
        FROM batch_master b JOIN product_master p ON p.id = b.product_id
       WHERE b.total_wastage_kg > 0${like} ORDER BY b.id DESC LIMIT 200`, args);
   const batches = b.map((r) => {
@@ -22,7 +23,7 @@ async function report(q) {
     return {
       batch_id: r.batch_id, batch_no: r.batch_no, product_name: r.product_name, status: r.status,
       output_kg: r3(out), packed_kg: r3(packed), rejected_kg: r3(num(r.rejected_kg)),
-      unpacked_kg: r.status === 'COMPLETED' ? r3(Math.max(out - packed, 0)) : 0,   // powder left when the batch was completed
+      unpacked_kg: r.status === 'COMPLETED' ? r3(Math.max(out - packed - num(r.aside_kg), 0)) : 0,   // powder left when the batch was completed
       wastage_kg: r3(num(r.total_wastage_kg)),
     };
   });

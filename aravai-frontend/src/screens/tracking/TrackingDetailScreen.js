@@ -9,7 +9,7 @@ import LoadingView from '../../components/LoadingView';
 import EmptyView from '../../components/EmptyView';
 import useLayout from '../../hooks/useLayout';
 import { DETAIL_W } from '../../components/DetailLayout';
-import { COLORS, FONT, SHADOW, fmt } from '../../theme';
+import { COLORS, VIEW, FONT, SHADOW, fmt } from '../../theme';
 
 const dt = (x) => (x ? String(x).slice(0, 16).replace('T', ' ') : '-');
 const STEP_STYLE = {
@@ -167,7 +167,7 @@ export default function TrackingDetailScreen({ route }) {
           <Total label="IN PROCESS" value={`${fmt(b.current_output_kg)} kg`} />
           <Total label="WASTAGE" value={`${fmt(t.wastage_kg)} kg`} color={t.wastage_kg > 0 ? COLORS.warn : undefined} />
           <Total label="PACKED" value={t.packed_kg !== null ? `${fmt(t.packed_kg)} kg` : '-'} sub={t.packed_kg !== null ? `${t.accepted_bags} bags OK · ${t.rejected_bags} rejected` : undefined} />
-          <Total label="YIELD" value={t.yield_pct !== null ? `${t.yield_pct}%` : '-'} color={t.yield_pct !== null ? COLORS.ok : undefined} sub="packed ÷ weighed" />
+          <Total label="YIELD" value={t.yield_pct !== null ? `${t.yield_pct}%` : '-'} color={t.yield_pct !== null ? COLORS.ok : undefined} sub={t.loose_kg > 0 ? `packed + ${fmt(t.loose_kg)} kg loose ÷ weighed` : 'packed ÷ weighed'} />
         </View>
 
         <View style={s.card}>
@@ -195,7 +195,7 @@ const s = StyleSheet.create({
   pillText: { fontSize: 11, fontWeight: '700', letterSpacing: 0.3 },
   alert: { color: COLORS.danger, fontWeight: '700', fontSize: 12.5, marginTop: 6 },
   muted: { color: COLORS.grey, fontWeight: '500' },
-  sec: { fontSize: 12, fontWeight: '700', letterSpacing: 0.8, color: COLORS.grey, marginBottom: 12 },
+  sec: { fontSize: 12, fontWeight: '800', letterSpacing: 0.8, color: VIEW.main, marginBottom: 12 },
   trackLabel: { fontSize: 12, fontWeight: '600', marginTop: 4 },
   totals: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 6, marginTop: 6 },
   total: { backgroundColor: '#fff', borderRadius: 14, borderWidth: 1, borderColor: COLORS.border, padding: 14, margin: 6, minWidth: 130, flexGrow: 1, ...SHADOW.sm },

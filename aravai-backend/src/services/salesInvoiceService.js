@@ -7,6 +7,7 @@ const { pool, withTransaction } = require('../config/db');
 const { nextNumber, fyStart, fyLabel } = require('../utils/numbering');
 const { audit } = require('../utils/audit');
 const AppError = require('../utils/AppError');
+const { codeSql } = require('../utils/batchCode');
 const v = require('../utils/validate');
 const S = require('../utils/salesCommon');
 const fg = require('./finishedGoodsService');
@@ -56,16 +57,18 @@ async function getById(idRaw, db = pool) {
   const [rows] = await db.query(`${HEAD_SELECT} WHERE i.id = ?`, [id]);
   if (!rows.length) throw new AppError('Invoice not found', 404);
   const [lines] = await db.query(
-    `SELECT d.*, p.product_code, p.product_name, p.hsn_code, r.sku_code, r.packing_size_label, r.weight_grams
+    `SELECT d.*, p.product_code, p.product_name, ${S.HSN_SQL} AS hsn_code, r.sku_code, r.packing_size_label, r.weight_grams,
+            COALESCE(d.mrp, r.mrp) AS mrp, r.pcs_per_bundle
        FROM sales_invoice_details d JOIN product_master p ON p.id = d.product_id JOIN product_packing_rates r ON r.id = d.packing_rate_id
       WHERE d.invoice_id = ? ORDER BY d.id`, [id]);
   const [picks] = lines.length ? await db.query(
-    `SELECT k.invoice_detail_id, k.quantity, k.unit_cost, b.batch_no FROM sales_invoice_picks k LEFT JOIN batch_master b ON b.id = k.batch_id
+    `SELECT k.invoice_detail_id, k.quantity, k.unit_cost, ${codeSql('k.batch_id', 'kd.packing_rate_id')} AS batch_no
+       FROM sales_invoice_picks k JOIN sales_invoice_details kd ON kd.id = k.invoice_detail_id LEFT JOIN batch_master b ON b.id = k.batch_id
       WHERE k.invoice_detail_id IN (?) ORDER BY k.id`, [lines.map((l) => l.id)]) : [[]];
   const [receipts] = await db.query(
     `SELECT r.id, r.receipt_no, r.receipt_date, r.amount, r.payment_mode, r.reference_no, r.status, u.full_name AS created_by_name
        FROM customer_receipts r JOIN users u ON u.id = r.created_by WHERE r.invoice_id = ? ORDER BY r.id`, [id]);
-  const num = ['rate', 'disc_percent', 'gst_percent', 'gross_amount', 'discount_amount', 'taxable_amount', 'gst_amount', 'line_total', 'unit_cost', 'cost_value', 'weight_grams'];
+  const num = ['rate', 'disc_percent', 'gst_percent', 'gross_amount', 'discount_amount', 'taxable_amount', 'gst_amount', 'line_total', 'unit_cost', 'cost_value', 'weight_grams', 'mrp'];
   const ret = await returns.returnedByDetail(db, lines.map((l) => l.id));
   const [sent] = lines.length ? await db.query(
     `SELECT dd.invoice_detail_id AS id, SUM(dd.quantity) AS q FROM sales_dispatch_details dd JOIN sales_dispatches d ON d.id = dd.dispatch_id
@@ -77,12 +80,15 @@ async function getById(idRaw, db = pool) {
   const unsentMap = new Map(unsent.map((x) => [x.id, Number(x.q)]));
   const [head] = await withDelivery(db, [shapeHead(rows[0])]);
   const shaped = lines.map((l) => {
-      const o = { ...l };
+      const o = { ...l, ...S.bagFields(l) };
       num.forEach((k) => { o[k] = Number(l[k]); });
+      o.is_free = Number(l.is_free) === 1;
+      o.pcs_per_bundle = Number(l.pcs_per_bundle) || null;
       o.batches = picks.filter((p) => p.invoice_detail_id === l.id).map((p) => ({ batch_no: p.batch_no || 'Opening stock', quantity: p.quantity, unit_cost: Number(p.unit_cost) }));
       o.returned_qty = ret.get(l.id) || 0;
       o.sent_qty = sentMap.get(l.id) || 0;
-      o.to_send = Math.max(l.quantity - o.sent_qty - (unsentMap.get(l.id) || 0), 0);
+      o.total_kg = S.r3(o.total_qty * S.packKg(l.weight_grams));
+      o.to_send = Math.max(o.total_qty - o.sent_qty - (unsentMap.get(l.id) || 0), 0);
       return o;
   });
   return {
@@ -160,10 +166,13 @@ async function create(body, user, ip) {
       if (!l) throw new AppError(`Item ${i + 1} is not an item of order ${o.order_no}`);
       if (seen.has(l.id)) throw new AppError(`${l.product_name} ${l.packing_size_label} is added twice`);
       seen.add(l.id);
-      const qty = v.intRange(x.quantity, `${l.product_name} ${l.packing_size_label}: packets`, 0, 10000000, 0);
-      if (qty > l.pending_qty) throw new AppError(`${l.product_name} ${l.packing_size_label}: only ${l.pending_qty} packets are pending on this order`);
-      return { l, qty };
-    }).filter((x) => x.qty > 0);
+      const label = `${l.product_name} ${l.packing_size_label}`;
+      const qty = S.readPaid(x, l.pcs_per_bag, label, v, AppError);
+      const free = v.intRange(x.free_qty, `${label}: free packets`, 0, 10000000, 0);
+      if (qty > l.pending_qty) throw new AppError(`${label}: only ${l.pending_qty} packets are pending on this order`);
+      if (free > l.pending_free) throw new AppError(`${label}: only ${l.pending_free} free packets are pending on this order`);
+      return { l, qty, free, all: qty + free };
+    }).filter((x) => x.all > 0);
     if (!want.length) throw new AppError('Enter the packets to deliver for at least one item');
 
     const no = await nextNumber(conn, 'INVOICE');
@@ -176,20 +185,23 @@ async function create(body, user, ip) {
     const priced = [];
     const warnings = [];
     let costTotal = 0;
-    for (const { l, qty } of want) {
-      const pr = S.priceLine(qty, l.rate, l.disc_percent, l.gst_percent);
-      const picks = await fg.pick(conn, { rateId: l.packing_rate_id, qty, label: `${l.product_name} ${l.packing_size_label}`, txnDate: date, reference: no, invoiceId, userId });
+    for (const { l, qty, free, all } of want) {
+      const freeValue = S.freeValuePart(l, free, l.pending_free, l.pending_free_value);
+      const pr = S.pricePart(l, qty, freeValue);
+      // paid and free packets leave stock together, and the cost of both is in the cost of this line
+      const picks = await fg.pick(conn, { rateId: l.packing_rate_id, qty: all, label: `${l.product_name} ${l.packing_size_label}`, txnDate: date, reference: no, invoiceId, userId });
       const costValue = S.r2(picks.reduce((a, p) => a + p.quantity * p.unit_cost, 0));
       costTotal += costValue;
       // selling below cost is allowed, but the user is told (net selling price per packet = taxable / packets)
-      if (costValue > 0 && pr.taxable + 0.004 < costValue) {
-        warnings.push(`${l.product_name} ${l.packing_size_label}: sold at ${S.r2(pr.taxable / qty).toFixed(2)} per packet (without GST), below its cost ${S.r2(costValue / qty).toFixed(2)}`);
+      if (!l.is_free && costValue > 0 && pr.taxable + 0.004 < costValue) {
+        warnings.push(`${l.product_name} ${l.packing_size_label}: sold at ${S.r2(pr.taxable / all).toFixed(2)} per packet (without GST${free ? ', free packets included' : ''}), below its cost ${S.r2(costValue / all).toFixed(2)}`);
       }
       const [d] = await conn.query(
         `INSERT INTO sales_invoice_details (invoice_id, order_detail_id, product_id, packing_rate_id, quantity, rate, disc_percent, gst_percent,
-           gross_amount, discount_amount, taxable_amount, gst_amount, line_total, unit_cost, cost_value) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+           gross_amount, discount_amount, taxable_amount, gst_amount, line_total, unit_cost, cost_value, is_free, mrp,
+           bags, loose_pkts, free_qty, free_value, pcs_per_bag, bag_rate) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [invoiceId, l.id, l.product_id, l.packing_rate_id, qty, l.rate, l.disc_percent, l.gst_percent, pr.gross, pr.discount, pr.taxable, pr.gst, pr.total,
-          S.r4(costValue / qty), costValue]);
+          S.r4(costValue / all), costValue, l.is_free ? 1 : 0, l.mrp, ...Object.values(S.splitBags(qty, l.pcs_per_bag)), free, freeValue, l.pcs_per_bag, l.bag_rate]);
       for (const p of picks) {
         await conn.query('INSERT INTO sales_invoice_picks (invoice_detail_id, fg_stock_id, batch_id, quantity, unit_cost) VALUES (?,?,?,?,?)',
           [d.insertId, p.fg_stock_id, p.batch_id, p.quantity, p.unit_cost]);
@@ -206,7 +218,7 @@ async function create(body, user, ip) {
       [t.sub_total, t.cgst, t.sgst, t.igst, t.gst_total, t.round_off, t.total_amount, S.r2(costTotal), invoiceId]);
     const orderStatus = await orders.refreshDelivery(conn, orderId);
     await audit({ userId, action: 'CREATE', table: 'sales_invoices', recordId: invoiceId,
-      newValues: { invoice_no: no, order_id: orderId, total: t.total_amount, lines: want.map((x) => ({ order_detail_id: x.l.id, qty: x.qty })), warnings }, ip }, conn);
+      newValues: { invoice_no: no, order_id: orderId, total: t.total_amount, lines: want.map((x) => ({ order_detail_id: x.l.id, qty: x.qty, free: x.free })), warnings }, ip }, conn);
     return { ...(await getById(invoiceId, conn)), order_status: orderStatus, warnings };
   });
 }

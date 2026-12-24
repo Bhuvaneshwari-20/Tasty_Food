@@ -383,6 +383,46 @@ module.exports = async function ensureSales(pool, log = console) {
       CONSTRAINT fk_dcd_invd     FOREIGN KEY (invoice_detail_id) REFERENCES sales_invoice_details (id)
     ) ${TAIL}`);
 
+  /* ---------- free packets, 4-decimal rates, e-Way Bill and proof of delivery ---------- */
+  // is_free = 1: free packets as their own line (an earlier version). New documents keep them on the paid line: free_qty / free_value.
+  await addCol('sales_order_details', 'is_free', 'TINYINT(1) NOT NULL DEFAULT 0');
+  await addCol('sales_invoice_details', 'is_free', 'TINYINT(1) NOT NULL DEFAULT 0');
+  // printed on the invoice: kept as they were on the invoice day, so a reprint never changes
+  await addCol('sales_invoice_details', 'mrp', 'DECIMAL(12,2) NULL');
+  for (const t of ['sales_order_details', 'sales_invoice_details', 'sales_credit_note_details']) {
+    const c = await col(t, 'rate');
+    if (c && String(c.ct).toLowerCase() === 'decimal(12,2)') {
+      await q(`ALTER TABLE ${t} MODIFY COLUMN rate DECIMAL(12,4) NOT NULL`);
+      log.log(`Sales: ${t}.rate keeps 4 decimals`);
+    }
+  }
+  /* bag-wise lines. quantity stays the PAID PACKETS (= bags x pcs_per_bag + loose_pkts); packets that leave stock = quantity + free_qty.
+     pcs_per_bag / bag_rate are what they were on that day. Lines written before this have them empty and are priced per packet (rate). */
+  for (const t of ['sales_order_details', 'sales_invoice_details', 'sales_credit_note_details']) {
+    if (t !== 'sales_credit_note_details') {
+      await addCol(t, 'bags', 'INT UNSIGNED NULL');
+      await addCol(t, 'loose_pkts', 'INT UNSIGNED NULL');
+    }
+    await addCol(t, 'free_qty', 'INT UNSIGNED NOT NULL DEFAULT 0');
+    await addCol(t, 'free_value', 'DECIMAL(14,2) NOT NULL DEFAULT 0.00');
+    await addCol(t, 'pcs_per_bag', 'INT UNSIGNED NULL');
+    await addCol(t, 'bag_rate', 'DECIMAL(14,4) NULL');
+  }
+  // an HSN code has up to 8 digits (09103030); the column was 7 long. Only the length changes, no code is edited.
+  const hsnCol = await col('product_packing_rates', 'hsn_code');
+  if (!hsnCol) await addCol('product_packing_rates', 'hsn_code', 'VARCHAR(10) NULL');
+  else if (/^varchar\([0-7]\)$/i.test(hsnCol.ct)) {
+    await q('ALTER TABLE product_packing_rates MODIFY COLUMN hsn_code VARCHAR(10) NULL');
+    log.log('Sales: product_packing_rates.hsn_code can hold 8 digits');
+  }
+  await addCol('sales_dispatches', 'eway_no', 'VARCHAR(12) NULL');
+  await addCol('sales_dispatches', 'eway_date', 'DATE NULL');
+  await addCol('sales_dispatches', 'eway_valid_until', 'DATE NULL');
+  await addCol('sales_dispatches', 'eway_file', 'VARCHAR(255) NULL');
+  await addCol('sales_dispatches', 'pod_file', 'VARCHAR(255) NULL');
+  await addCol('sales_dispatches', 'pod_condition', "ENUM('GOOD','SHORT','DAMAGED','INTERCHANGED') NULL");
+  await addCol('sales_dispatches', 'received_qty', 'INT UNSIGNED NULL');
+
   /* ---------- production request: several batches, and the indents raised per material ---------- */
   if (!(await hasTable('production_request_batches'))) {
     await create('production_request_batches', `

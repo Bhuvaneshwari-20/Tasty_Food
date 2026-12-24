@@ -3,6 +3,7 @@
 const { pool, withTransaction } = require('../config/db');
 const { audit } = require('../utils/audit');
 const AppError = require('../utils/AppError');
+const { codeSql } = require('../utils/batchCode');
 const v = require('../utils/validate');
 const S = require('../utils/salesCommon');
 const cost = require('./costService');
@@ -45,9 +46,9 @@ async function demandByRate(db, rateIds, excludeOrderId = 0) {
   const ids = [...new Set(rateIds.filter(Boolean))];
   if (!ids.length) return out;
   const [rows] = await db.query(
-    `SELECT d.packing_rate_id, SUM(GREATEST(d.quantity - COALESCE(x.q, 0), 0)) AS pending
+    `SELECT d.packing_rate_id, SUM(GREATEST(d.quantity + d.free_qty - COALESCE(x.q, 0), 0)) AS pending
        FROM sales_order_details d JOIN sales_orders o ON o.id = d.order_id
-       LEFT JOIN (SELECT id2.order_detail_id, SUM(id2.quantity) AS q FROM sales_invoice_details id2
+       LEFT JOIN (SELECT id2.order_detail_id, SUM(id2.quantity + id2.free_qty) AS q FROM sales_invoice_details id2
                     JOIN sales_invoices i ON i.id = id2.invoice_id AND i.status = 'POSTED' GROUP BY id2.order_detail_id) x ON x.order_detail_id = d.id
       WHERE d.packing_rate_id IN (?) AND o.status IN (?) AND o.id <> ? GROUP BY d.packing_rate_id`, [ids, S.ORDER_OPEN, excludeOrderId]);
   rows.forEach((r) => out.set(r.packing_rate_id, Number(r.pending)));
@@ -124,7 +125,7 @@ async function bundledStock(search) {
 // replace the whole `if (rows.length) { [ents] = ... }` block with:
 if (rows.length) {
   [ents] = await pool.query(
-    `SELECT d.id, d.packing_rate_id, b.batch_no, DATE_FORMAT(d.bundle_date, '%Y-%m-%d') AS bundle_date, d.bundle_count, d.pcs_per_bundle, d.total_pcs,
+    `SELECT d.id, d.packing_rate_id, d.batch_id, ${codeSql('d.batch_id', 'd.packing_rate_id')} AS batch_no, DATE_FORMAT(d.bundle_date, '%Y-%m-%d') AS bundle_date, d.bundle_count, d.pcs_per_bundle, d.total_pcs,
             d.expected_weight_kg, d.difference_kg, d.fill_status, u.full_name AS operator_name,
             (SELECT GROUP_CONCAT(w.weight_kg ORDER BY w.bag_no SEPARATOR ', ') FROM bundling_bag_weights w WHERE w.bundling_id = d.id) AS bag_weights
        FROM bundling_details d JOIN batch_master b ON b.id = d.batch_id LEFT JOIN users u ON u.id = d.operator_id
@@ -135,7 +136,7 @@ if (rows.length) {
   let batchRows = [];
   if (rows.length) {
     [batchRows] = await pool.query(
-      `SELECT pk.packing_rate_id, pk.batch_id, b.batch_no, pk.packed,
+      `SELECT pk.packing_rate_id, pk.batch_id, ${codeSql('pk.batch_id', 'pk.packing_rate_id')} AS batch_no, pk.packed,
               COALESCE(bd.bags, 0) AS bags, COALESCE(bd.pcs, 0) AS bundled,
               COALESCE((SELECT SUM(CASE WHEN t.stall_txn_type = 'STALL_ISSUE' THEN t.quantity ELSE -t.quantity END)
                           FROM finished_goods_transactions t JOIN finished_goods_stock f ON f.id = t.fg_stock_id
@@ -221,7 +222,7 @@ async function list(q = {}) {
   let w = 'WHERE r.is_active = 1';
   if (search) { w += ' AND (p.product_name LIKE ? OR r.sku_code LIKE ?)'; args.push(`%${search}%`, `%${search}%`); }
   const [skus] = await pool.query(
-    `SELECT r.id AS packing_rate_id, r.sku_code, r.packing_size_label, r.weight_grams, r.mrp, p.id AS product_id, p.product_name, p.product_code,
+    `SELECT r.id AS packing_rate_id, r.sku_code, r.packing_size_label, r.weight_grams, r.mrp, r.pcs_per_bundle, p.id AS product_id, p.product_name, p.product_code,
             (p.product_type = 'BOUGHT_OUT' OR r.id IN (SELECT packing_rate_id FROM jw_asa_material UNION SELECT packing_rate_id FROM jw_asa_receipt)) AS is_asafoetida,
             p.product_type = 'JOB_WORK' AS is_semiya,
             COALESCE(SUM(fg.available_qty), 0) AS available, COALESCE(SUM(fg.stock_inward), 0) AS produced,
@@ -231,7 +232,7 @@ async function list(q = {}) {
             LEFT JOIN ${STALL_NET} sx ON sx.fg_stock_id = fg.id
        ${w} GROUP BY r.id ORDER BY p.product_name, r.weight_grams`, args);
   const [rows] = await pool.query(
-    `SELECT ${cost.FG_COST_SELECT}, fg.available_qty, ${SELLABLE} AS sellable_qty, fg.stock_inward, fg.remarks, b.batch_no, b.production_date, b.status AS batch_status,
+    `SELECT ${cost.FG_COST_SELECT}, fg.available_qty, ${SELLABLE} AS sellable_qty, fg.stock_inward, fg.remarks, ${codeSql('fg.batch_id', 'fg.packing_rate_id')} AS batch_no, b.production_date, b.status AS batch_status,
             DATE_FORMAT(fg.updated_at, '%Y-%m-%d') AS updated_on,
             (SELECT COUNT(*) FROM finished_goods_transactions xt WHERE xt.fg_stock_id = fg.id AND NOT (xt.txn_type = 'ADJUSTMENT' AND xt.reference_no = 'OPENING')) AS used_txns,
             (SELECT CASE WHEN ft.txn_type = 'INWARD' THEN ft.reference_no END FROM finished_goods_transactions ft WHERE ft.fg_stock_id = fg.id ORDER BY ft.id LIMIT 1) AS received_ref
@@ -254,7 +255,10 @@ async function list(q = {}) {
     const need = demand.get(s.packing_rate_id) || 0;
     // bundled = ready to sell; loose = still waiting in Bundling (a stall can take both)
     const bundledPkts = rows.filter((r) => r.packing_rate_id === s.packing_rate_id).reduce((a, r) => a + Number(r.sellable_qty), 0);
-    return { ...s, bundled_available: bundledPkts, loose_pkts: Math.max(available - bundledPkts, 0), is_asafoetida: !!Number(s.is_asafoetida), is_semiya: !!Number(s.is_semiya), weight_grams: Number(s.weight_grams), mrp: Number(s.mrp), available, produced: Number(s.produced),
+    // the same packets seen as bags: full bags + packets over (null = bag size not set)
+    const per = Number(s.pcs_per_bundle) || null;
+    const asBags = S.splitBags(bundledPkts, per);
+    return { ...s, pcs_per_bundle: per, full_bags: asBags.bags, odd_pkts: asBags.loose_pkts, sellable_kg: S.r3(bundledPkts * S.packKg(s.weight_grams)), bundled_available: bundledPkts, loose_pkts: Math.max(available - bundledPkts, 0), is_asafoetida: !!Number(s.is_asafoetida), is_semiya: !!Number(s.is_semiya), weight_grams: Number(s.weight_grams), mrp: Number(s.mrp), available, produced: Number(s.produced),
       sold: Number(s.sold) + (stallSold.get(s.packing_rate_id) || 0),                         // invoices + sold at stalls
       at_stalls: Math.max(Number(s.at_stalls) - (stallSold.get(s.packing_rate_id) || 0), 0),   // still with the stalls (issued - returned - sold)
       available_kg: S.r3(available * S.packKg(s.weight_grams)), stock_value: value, order_demand: need, shortage: Math.max(need - bundledPkts, 0), lots };
@@ -369,8 +373,8 @@ async function ledger(rateIdRaw, q = {}) {
   if (!sku) throw new AppError('Pack size not found', 404);
   const SIGNED = "CASE WHEN t.txn_type = 'OUTWARD' THEN -t.quantity ELSE t.quantity END";
   const card = `
-    SELECT t.id, t.txn_date, t.txn_type, t.quantity, t.reference_no, t.remarks, t.invoice_id, t.credit_note_id, t.packing_id, t.stall_id, t.stall_txn_type, t.stall_return_id,
-           b.batch_no, u.full_name AS entered_by_name,
+    SELECT t.id, t.txn_date, t.txn_type, t.quantity, CASE WHEN t.packing_id IS NULL OR fg.batch_id IS NULL THEN t.reference_no END AS reference_no, t.remarks, t.invoice_id, t.credit_note_id, t.packing_id, t.stall_id, t.stall_txn_type, t.stall_return_id,
+           ${codeSql('fg.batch_id', 'fg.packing_rate_id')} AS batch_no, u.full_name AS entered_by_name,
            CASE WHEN t.txn_type = 'OUTWARD' THEN t.quantity WHEN t.quantity < 0 THEN -t.quantity ELSE 0 END AS issue_qty,
            CASE WHEN t.txn_type = 'OUTWARD' THEN 0 WHEN t.quantity > 0 THEN t.quantity ELSE 0 END AS received_qty,
            SUM(${SIGNED}) OVER (ORDER BY t.txn_date, t.id) AS balance,

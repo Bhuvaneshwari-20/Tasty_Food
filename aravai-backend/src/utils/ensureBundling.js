@@ -18,6 +18,7 @@ module.exports = async (pool) => {
   await addColumn('product_packing_rates', 'hsn_code', 'VARCHAR(7) NULL AFTER bag_kg');
   await addColumn('product_packing_rates', 'cover_material_id', 'INT NULL AFTER hsn_code');
   await addColumn('product_packing_rates', 'cover_weight_g', 'DECIMAL(10,3) NULL AFTER cover_material_id');
+  await addColumn('product_packing_rates', 'sack_weight_g', 'INT NULL');   // weight of one EMPTY bag, in grams
   // Material Master: Raw material / Cover. Existing materials with "cover" in the name become Cover once, when the column is first added.
   const [mt] = await pool.query(
     `SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'materials' AND COLUMN_NAME = 'material_type'`);

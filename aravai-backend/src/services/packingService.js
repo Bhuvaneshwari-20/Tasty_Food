@@ -1,6 +1,7 @@
 const { pool, withTransaction } = require('../config/db');
 const { audit } = require('../utils/audit');
 const AppError = require('../utils/AppError');
+const { codeSql, entryCodeSql } = require('../utils/batchCode');
 const v = require('../utils/validate');
 const h = require('../utils/productionHelpers');
 
@@ -11,6 +12,12 @@ const PACK_OK_SQL = "b.fp_qc_status IN ('APPROVED','PARTIAL','LEGACY_APPROVED')"
 const CAP_SQL = "(CASE WHEN b.fp_qc_status IN ('APPROVED','PARTIAL') THEN COALESCE(b.fp_qc_approved_kg, 0) ELSE b.current_output_kg END)";
 // kg already packed in a batch (cancelled entries do not count)
 const PACKED_SQL = "COALESCE((SELECT SUM(pd.total_packing_weight) FROM packing_details pd WHERE pd.batch_id = b.id AND pd.status <> 'CANCELLED'), 0)";
+// kg kept as remaining masala before / during packing: this powder is not available for packets any more
+const ASIDE_SQL = "COALESCE((SELECT SUM(la.quantity_kg) FROM loose_masala la WHERE la.batch_id = b.id AND la.source = 'SET_ASIDE'), 0)";
+const asideKg = async (conn, batchId) => {
+  const [[r]] = await conn.query("SELECT COALESCE(SUM(quantity_kg), 0) AS kg FROM loose_masala WHERE batch_id = ? AND source = 'SET_ASIDE'", [batchId]);
+  return Number(r.kg);
+};
 const packLimit = (b) => (['APPROVED', 'PARTIAL'].includes(b.fp_qc_status) ? Number(b.fp_qc_approved_kg || 0) : Number(b.current_output_kg));
 function assertQc(b) {
   if (!PACK_OK.includes(b.fp_qc_status)) {
@@ -23,14 +30,14 @@ async function lookups() {
   const [batches] = await pool.query(
     `SELECT b.id, b.batch_no, b.product_id, p.product_name, ${CAP_SQL} AS current_output_kg, b.fp_qc_status,
             wm.id AS weighing_machine_id, wm.machine_code AS weighing_machine_code, wm.machine_name AS weighing_machine_name,
-            ${PACKED_SQL} AS packed_kg,
+            ${PACKED_SQL} + ${ASIDE_SQL} AS packed_kg,   -- packed + kept as remaining masala
             COALESCE((SELECT SUM(bd.weighed_qty) FROM batching_details bd WHERE bd.batch_id = b.id), 0) AS batching_kg,
             (SELECT DATE_FORMAT(MAX(g.grind_date), '%Y-%m-%d') FROM grinding_details g
               WHERE g.batch_id = b.id AND g.status <> 'REJECTED') AS grinding_date
        FROM batch_master b JOIN product_master p ON p.id = b.product_id
        LEFT JOIN machine_master wm ON wm.id = b.weighing_machine_id
       WHERE b.current_stage = 'PACKING' AND b.status IN ('OPEN','IN_PROGRESS') AND ${PACK_OK_SQL}
-        AND ${CAP_SQL} - ${PACKED_SQL} > 0.001   -- nothing left to pack = not offered
+        AND ${CAP_SQL} - ${PACKED_SQL} - ${ASIDE_SQL} > 0.001   -- nothing left to pack = not offered
       ORDER BY b.id DESC`);
   const [machines] = await pool.query(
     "SELECT id, machine_code, machine_name, print_code, print_codes FROM machine_master WHERE machine_type = 'PACKING' AND status IN ('ACTIVE','IDLE') ORDER BY machine_name");
@@ -97,7 +104,7 @@ async function create(body, userId, ip) {
     const outKg = packLimit(batch);
     const unapprovedKg = h.r3(Math.max(Number(batch.current_output_kg) - outKg, 0)); // blended but not QC approved
     if (!(outKg > 0)) throw new AppError(`Batch ${batch.batch_no} has no QC approved output, so nothing can be packed. Finish blending, Lab Test and QC approval first`);
-    let remaining = h.r3(outKg - Number(packed));
+    let remaining = h.r3(outKg - Number(packed) - await asideKg(conn, batch.id));
     if (remaining <= 0.001) throw new AppError(`Batch ${batch.batch_no} is fully packed. Nothing is left to pack`);
 
     const made = [];
@@ -202,7 +209,7 @@ async function create(body, userId, ip) {
 async function get(id) {
   const pid = v.toId(id, 'packing entry');
   const [rows] = await pool.query(
-    `SELECT pd.*, b.batch_no, b.current_stage AS batch_stage, b.status AS batch_status, b.current_output_kg AS batch_output_kg,
+    `SELECT pd.*, ${entryCodeSql} AS batch_no, b.batch_no AS bat_no, b.current_stage AS batch_stage, b.status AS batch_status, b.current_output_kg AS batch_output_kg,
             p.product_name, r.sku_code, r.packing_size_label, m.machine_code, m.machine_name, u.full_name AS operator_name,
             COALESCE((SELECT SUM(bd.weighed_qty) FROM batching_details bd WHERE bd.batch_id = b.id), 0) AS batching_kg,
             COALESCE((SELECT SUM(x.total_packing_weight) FROM packing_details x WHERE x.batch_id = b.id AND x.status <> 'CANCELLED'), 0) AS batch_packed_kg,
@@ -225,8 +232,8 @@ async function list(q) {
   const conds = [];
   const search = v.clean(q.search);
   if (search) {
-    conds.push('(b.batch_no LIKE ? OR p.product_name LIKE ? OR r.sku_code LIKE ?)');
-    args.push(`%${search}%`, `%${search}%`, `%${search}%`);
+    conds.push('(b.batch_no LIKE ? OR p.product_name LIKE ? OR r.sku_code LIKE ? OR pd.packing_code LIKE ?)');
+    args.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
   }
   if (q.batch_id) {
     conds.push('pd.batch_id = ?');
@@ -238,7 +245,7 @@ async function list(q) {
     JOIN users u ON u.id = pd.operator_id ${w}`;
   const [[{ total }]] = await pool.query(`SELECT COUNT(*) AS total ${from}`, args);
   const [items] = await pool.query(
-    `SELECT pd.id, pd.packing_date, pd.use_by_date, pd.packing_code, b.batch_no, p.product_name, r.sku_code, r.packing_size_label,
+    `SELECT pd.id, pd.packing_date, pd.use_by_date, pd.packing_code, ${entryCodeSql} AS batch_no, b.batch_no AS bat_no, p.product_name, r.sku_code, r.packing_size_label,
             m.machine_name, u.full_name AS operator_name,
             pd.total_bag_count, pd.rejected_bag_count, pd.cover_wastage_count, pd.accepted_bag_count, pd.total_packing_weight, pd.status,
             b.current_output_kg AS batch_output_kg, b.status AS batch_status,
@@ -260,17 +267,18 @@ async function queue(q) {
   if (search) {
     like = ` AND (b.batch_no LIKE ? OR p.product_name LIKE ?
                   OR EXISTS (SELECT 1 FROM packing_details sd JOIN product_packing_rates sr ON sr.id = sd.packing_rate_id
-                              WHERE sd.batch_id = b.id AND sd.status <> 'CANCELLED' AND (sr.sku_code LIKE ? OR sr.packing_size_label LIKE ?)))`;
-    args.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+                              WHERE sd.batch_id = b.id AND sd.status <> 'CANCELLED' AND (sr.sku_code LIKE ? OR sr.packing_size_label LIKE ? OR sd.packing_code LIKE ?)))`;
+    args.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
   }
   const [rows] = await pool.query(
-    `SELECT b.id AS batch_id, b.batch_no, b.product_id, p.product_name, b.status AS batch_status, b.hold_reason,
+    `SELECT b.id AS batch_id, ${codeSql('b.id')} AS batch_no, b.batch_no AS bat_no, b.product_id, p.product_name, b.status AS batch_status, b.hold_reason,
             ${CAP_SQL} AS output_kg, b.current_output_kg AS blended_kg, b.fp_qc_status,
             COALESCE(pk.packed_kg, 0) AS packed_kg, COALESCE(pk.runs, 0) AS runs,
             COALESCE(pk.accepted_bags, 0) AS accepted_bags, COALESCE(pk.rejected_bags, 0) AS rejected_bags,
             COALESCE(pk.cover_wastage, 0) AS cover_wastage,
             COALESCE((SELECT SUM(lm.quantity_kg) FROM loose_masala lm WHERE lm.batch_id = b.id), 0) AS loose_kg,
             COALESCE((SELECT SUM(lm.quantity_kg) FROM loose_masala lm WHERE lm.batch_id = b.id AND lm.given_to IS NULL), 0) AS loose_pending_kg,
+            ${ASIDE_SQL} AS aside_kg,
             pk.sizes, DATE_FORMAT(pk.last_date, '%Y-%m-%d') AS last_date,
             (SELECT MIN(r.weight_grams) FROM product_packing_rates r WHERE r.product_id = b.product_id AND r.is_active = 1) AS min_pack_g
        FROM batch_master b
@@ -288,31 +296,38 @@ async function queue(q) {
        ) pk ON pk.batch_id = b.id
       WHERE b.status <> 'CANCELLED'
         AND ((b.current_stage = 'PACKING' AND b.status IN ('OPEN','IN_PROGRESS','ON_HOLD') AND ${PACK_OK_SQL} AND ${CAP_SQL} > 0.001)
-          OR (b.status = 'COMPLETED' AND COALESCE(pk.runs, 0) > 0 AND b.completed_at >= NOW() - INTERVAL 2 DAY))${like}
+          OR (b.status = 'COMPLETED' AND (COALESCE(pk.runs, 0) > 0 OR ${ASIDE_SQL} > 0) AND b.completed_at >= NOW() - INTERVAL 2 DAY))${like}
       ORDER BY b.id DESC`, args);
 
+  // powder kept by hand, shown with "Put back" while nothing of it is given out
+  const asideRows = rows.length ? (await pool.query(
+    `SELECT la.id, la.batch_id, la.quantity_kg, la.remarks, DATE_FORMAT(la.created_at, '%Y-%m-%d') AS kept_on,
+            COALESCE((SELECT SUM(x.quantity_kg) FROM loose_masala_sales x WHERE x.loose_masala_id = la.id), 0) AS sold_kg
+       FROM loose_masala la WHERE la.source = 'SET_ASIDE' AND la.batch_id IN (?) ORDER BY la.id`, [rows.map((r) => r.batch_id)]))[0] : [];
   const ORDER = { IN_PROGRESS: 0, PENDING: 1, WAITING: 2, COMPLETED: 3 };
   const items = rows.map((r) => {
     const runs = Number(r.runs);
     const output = Number(r.output_kg);
     const packed = Number(r.packed_kg);
-    const left = Math.max(h.r3(output - packed), 0);
+    const aside = Number(r.aside_kg);   // kept as remaining masala by hand
+    const left = Math.max(h.r3(output - packed - aside), 0);
     const minG = r.min_pack_g == null ? 0 : Number(r.min_pack_g);
     const done = r.batch_status === 'COMPLETED';
     const hold = !done && r.batch_status === 'ON_HOLD';
     return {
-      batch_id: r.batch_id, batch_no: r.batch_no, product_id: r.product_id, product_name: r.product_name, batch_status: r.batch_status,
+      batch_id: r.batch_id, batch_no: r.batch_no, bat_no: r.bat_no, product_id: r.product_id, product_name: r.product_name, batch_status: r.batch_status,
       status: done ? 'COMPLETED' : hold ? 'WAITING' : runs > 0 ? 'IN_PROGRESS' : 'PENDING',
       reason: hold ? `Batch is on hold${r.hold_reason ? ` (${r.hold_reason})` : ''}` : '',
       qc_status: r.fp_qc_status,
       runs, sizes: r.sizes || '', last_date: r.last_date || null,
-      output_kg: output, packed_kg: packed, left_kg: left,
+      output_kg: output, packed_kg: packed, aside_kg: aside, left_kg: left,
+      aside_entries: asideRows.filter((x) => x.batch_id === r.batch_id).map((x) => ({ id: x.id, quantity_kg: Number(x.quantity_kg), sold_kg: Number(x.sold_kg), kept_on: x.kept_on, remarks: x.remarks })),
       unapproved_kg: Math.max(h.r3(Number(r.blended_kg) - output), 0),   // blended but not QC approved
       accepted_bags: Number(r.accepted_bags), rejected_bags: Number(r.rejected_bags), cover_wastage: Number(r.cover_wastage),
       loose_kg: Number(r.loose_kg), loose_pending_kg: Number(r.loose_pending_kg),
       min_pack_g: minG,
       // "Complete batch" opens once less than one (smallest) packet of powder is left; that rest becomes remaining masala
-      can_complete: !done && !hold && runs > 0 && minG > 0 && left * 1000 < minG,
+      can_complete: !done && !hold && (runs > 0 || aside > 0) && minG > 0 && left * 1000 < minG,
     };
   }).sort((a, b) => (ORDER[a.status] - ORDER[b.status]) || (b.batch_id - a.batch_id));
 
@@ -332,13 +347,14 @@ async function closeBatch(id, userId, ip) {
     assertQc(batch);
     const [[{ packed, runs }]] = await conn.query(
       "SELECT COALESCE(SUM(total_packing_weight), 0) AS packed, COUNT(*) AS runs FROM packing_details WHERE batch_id = ? AND status <> 'CANCELLED'", [batch.id]);
-    if (!Number(runs)) throw new AppError(`Nothing is packed from batch ${batch.batch_no} yet. Add a packing entry first`);
+    const aside = await asideKg(conn, batch.id);
+    if (!Number(runs) && !(aside > 0)) throw new AppError(`Nothing is packed from batch ${batch.batch_no} yet. Add a packing entry first`);
 
     const [[{ min_g }]] = await conn.query(
       'SELECT MIN(weight_grams) AS min_g FROM product_packing_rates WHERE product_id = ? AND is_active = 1', [batch.product_id]);
     const limit = packLimit(batch);
     const unapprovedKg = h.r3(Math.max(Number(batch.current_output_kg) - limit, 0));   // blended but not QC approved
-    const left = Math.max(h.r3(limit - Number(packed)), 0);
+    const left = Math.max(h.r3(limit - Number(packed) - aside), 0);
     if (min_g != null && left * 1000 >= Number(min_g)) {
       throw new AppError(`${left} kg is still left in batch ${batch.batch_no}. Pack it, or complete the batch once less than ${Number(min_g)} g (one packet) is left`);
     }
@@ -354,6 +370,68 @@ async function closeBatch(id, userId, ip) {
 
     const result = { batch_id: batch.id, batch_no: batch.batch_no, loose_kg: left, unapproved_kg: unapprovedKg };
     await audit({ userId, action: 'UPDATE', table: 'batch_master', recordId: batch.id, newValues: { ...result, completed_from: 'PACKING' }, ip }, conn);
+    return result;
+  });
+}
+
+/* ---------- Keep some powder as remaining masala BEFORE it is packed (sold loose, e.g. to a college) ---------- */
+// Same gate as packing: QC approved and every mandatory Post-Sensory test done. The kg leaves "left to pack" at once.
+async function setAside(id, body, userId, ip) {
+  const batchId = v.toId(id, 'batch');
+  const kg = v.num(body.quantity_kg, 'Quantity (kg)', { max: 1000000, decimals: 3 });
+  if (!(kg > 0)) throw new AppError('Enter the kg to keep as remaining masala');
+  const remarks = v.optStr(body.remarks, 'Remarks', 255);
+  return withTransaction(async (conn) => {
+    const batch = await h.lockBatch(conn, batchId, 'PACKING');
+    assertQc(batch);
+    if (batch.lab_snapshot) await require('./labSampleService').assertBlendTestsDone(conn, batch.id);
+    const [[{ packed }]] = await conn.query(
+      "SELECT COALESCE(SUM(total_packing_weight), 0) AS packed FROM packing_details WHERE batch_id = ? AND status <> 'CANCELLED'", [batch.id]);
+    const limit = packLimit(batch);
+    const before = Math.max(h.r3(limit - Number(packed) - await asideKg(conn, batch.id)), 0);
+    if (kg > before + 0.0005) throw new AppError(`Only ${before} kg is left in batch ${batch.batch_no}`);
+    const left = Math.max(h.r3(before - kg), 0);
+    const [r] = await conn.query(
+      "INSERT INTO loose_masala (batch_id, product_id, quantity_kg, source, remarks, created_by) VALUES (?,?,?,'SET_ASIDE',?,?)",
+      [batch.id, batch.product_id, kg, remarks, userId]);
+    // nothing left to pack = the batch is finished (same rule as a packing entry)
+    const closed = left <= 0.001;
+    if (closed) {
+      const unapprovedKg = h.r3(Math.max(Number(batch.current_output_kg) - limit, 0));
+      await conn.query(
+        `UPDATE batch_master SET total_wastage_kg = total_wastage_kg + ?, current_stage = 'COMPLETED', status = 'COMPLETED',
+           completed_at = NOW() WHERE id = ?`, [unapprovedKg, batch.id]);
+    }
+    const result = { id: r.insertId, batch_id: batch.id, batch_no: batch.batch_no, quantity_kg: kg, left_kg: left, batch_closed: closed };
+    await audit({ userId, action: 'CREATE', table: 'loose_masala', recordId: r.insertId, newValues: result, ip }, conn);
+    return result;
+  });
+}
+
+/* ---------- Put kept powder back to "left to pack" (wrong entry). Only while nothing of it is given out ---------- */
+async function putBack(id, looseIdRaw, userId, ip) {
+  const batchId = v.toId(id, 'batch');
+  const looseId = v.toId(looseIdRaw, 'remaining masala');
+  return withTransaction(async (conn) => {
+    const [[batch]] = await conn.query('SELECT * FROM batch_master WHERE id = ? FOR UPDATE', [batchId]);
+    if (!batch) throw new AppError('Batch not found', 404);
+    const [[lm]] = await conn.query("SELECT id, quantity_kg, given_to FROM loose_masala WHERE id = ? AND batch_id = ? AND source = 'SET_ASIDE' FOR UPDATE", [looseId, batchId]);
+    if (!lm) throw new AppError('This remaining masala entry does not exist any more', 404);
+    const [[s]] = await conn.query('SELECT COUNT(*) AS n FROM loose_masala_sales WHERE loose_masala_id = ?', [looseId]);
+    if (Number(s.n) > 0 || lm.given_to) throw new AppError('Some of this masala is already given out, so it cannot be put back', 409);
+    const reopen = batch.status === 'COMPLETED';
+    if (reopen) {
+      // completed with a rest recorded after packing: that rest is stock now, so the batch stays closed
+      const [[r]] = await conn.query('SELECT COUNT(*) AS n FROM loose_masala WHERE batch_id = ? AND source IS NULL', [batchId]);
+      if (Number(r.n) > 0) throw new AppError(`Batch ${batch.batch_no} is already completed, so this cannot be put back`, 409);
+      const unapprovedKg = h.r3(Math.max(Number(batch.current_output_kg) - packLimit(batch), 0));   // was counted as wastage at completion
+      await conn.query(
+        `UPDATE batch_master SET status = 'IN_PROGRESS', current_stage = 'PACKING', completed_at = NULL,
+           total_wastage_kg = GREATEST(total_wastage_kg - ?, 0) WHERE id = ?`, [unapprovedKg, batchId]);
+    } else if (batch.status === 'CANCELLED') throw new AppError(`Batch ${batch.batch_no} is cancelled`, 409);
+    await conn.query('DELETE FROM loose_masala WHERE id = ?', [looseId]);
+    const result = { batch_id: batchId, batch_no: batch.batch_no, quantity_kg: Number(lm.quantity_kg), reopened: reopen };
+    await audit({ userId, action: 'DELETE', table: 'loose_masala', recordId: looseId, oldValues: result, ip }, conn);
     return result;
   });
 }
@@ -382,4 +460,4 @@ async function packSizes() {
   return { items: rows.map((r) => Number(r.weight_grams)) };   // 50.000 -> 50
 }
 
-module.exports = { lookups, create, list, get, queue, closeBatch, giveLoose, packSizes };
+module.exports = { lookups, create, list, get, queue, closeBatch, setAside, putBack, giveLoose, packSizes };

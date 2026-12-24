@@ -1,6 +1,6 @@
 import React from 'react';
 import { View, ScrollView, Pressable, StyleSheet, KeyboardAvoidingView, Platform } from 'react-native';
-import { Text, Portal } from 'react-native-paper';
+import { Text, Portal, Button } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import useLayout, { SIDEBAR_W } from '../hooks/useLayout';
@@ -14,7 +14,7 @@ const renderSafeContent = (node) => React.Children.map(node, (child) => {
     return <Text>{String(child)}</Text>;
   }
   if (!React.isValidElement(child)) return child;
-  if (child.type === Text) return child;
+  if (child.type === Text || child.type === Button) return child;   // a Button colours its own label
   if (child.props?.children !== undefined) return React.cloneElement(child, { children: renderSafeContent(child.props.children) });
   return child;
 });

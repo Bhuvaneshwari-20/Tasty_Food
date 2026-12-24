@@ -3,6 +3,7 @@
 //   rounded to the rupee), so the credit note is a proper GST document.
 //   RESALEABLE packets go back to finished goods stock, to the same lots they were sold from (newest pick first) - RESTOCK picks.
 //   DAMAGED packets do not move stock: their cost stays in the cost of goods sold (a loss).
+//   Paid and free packets are returned separately (quantity / free_qty). Free packets take back only their own small value.
 //   Resolution:
 //     CREDIT       the amount is taken off what the customer owes (settled at once)
 //     REFUND       money is paid back - PENDING until Settle (refund paid)
@@ -13,6 +14,7 @@ const { pool, withTransaction } = require('../config/db');
 const { nextNumber } = require('../utils/numbering');
 const { audit } = require('../utils/audit');
 const AppError = require('../utils/AppError');
+const { codeSql } = require('../utils/batchCode');
 const v = require('../utils/validate');
 const S = require('../utils/salesCommon');
 const fg = require('./finishedGoodsService');
@@ -23,30 +25,37 @@ const REASONS = ['Damaged / torn pack', 'Expired / near expiry', 'Quality compla
 const day = (d) => (d ? String(d).slice(0, 10) : null);
 const MONEY = ['sub_total', 'cgst_amount', 'sgst_amount', 'igst_amount', 'gst_total', 'round_off', 'total_amount', 'cost_value'];
 
-// packets already returned per invoice line (posted credit notes)
-async function returnedByDetail(db, detailIds) {
+// already returned per invoice line (posted credit notes): Map(id -> { paid, free, free_value })
+async function returnedSplit(db, detailIds) {
   const out = new Map();
   if (!detailIds.length) return out;
   const [rows] = await db.query(
-    `SELECT d.invoice_detail_id AS id, SUM(d.quantity) AS q FROM sales_credit_note_details d JOIN sales_credit_notes cn ON cn.id = d.credit_note_id
+    `SELECT d.invoice_detail_id AS id, SUM(d.quantity) AS q, SUM(d.free_qty) AS f, SUM(d.free_value) AS fv FROM sales_credit_note_details d JOIN sales_credit_notes cn ON cn.id = d.credit_note_id
       WHERE d.invoice_detail_id IN (?) AND cn.status = 'POSTED' GROUP BY d.invoice_detail_id`, [detailIds]);
-  rows.forEach((r) => out.set(r.id, Number(r.q)));
+  rows.forEach((r) => out.set(r.id, { paid: Number(r.q), free: Number(r.f), free_value: Number(r.fv) }));
   return out;
+}
+// all packets (paid + free) returned per invoice line
+async function returnedByDetail(db, detailIds) {
+  return new Map([...(await returnedSplit(db, detailIds))].map(([id, x]) => [id, x.paid + x.free]));
 }
 
 // invoice lines with sold / returned / can return
 async function invoiceLines(db, invoiceId) {
   const [lines] = await db.query(
-    `SELECT d.id, d.product_id, d.packing_rate_id, d.quantity, d.rate, d.disc_percent, d.gst_percent, d.unit_cost, d.taxable_amount, d.line_total,
-            p.product_name, p.hsn_code, r.sku_code, r.packing_size_label, r.weight_grams
+    `SELECT d.id, d.product_id, d.packing_rate_id, d.quantity, d.rate, d.disc_percent, d.gst_percent, d.unit_cost, d.taxable_amount, d.line_total, d.is_free,
+            d.free_qty, d.free_value, d.pcs_per_bag, d.bag_rate, p.product_name, ${S.HSN_SQL} AS hsn_code, r.sku_code, r.packing_size_label, r.weight_grams
        FROM sales_invoice_details d JOIN product_master p ON p.id = d.product_id JOIN product_packing_rates r ON r.id = d.packing_rate_id
       WHERE d.invoice_id = ? ORDER BY d.id`, [invoiceId]);
-  const ret = await returnedByDetail(db, lines.map((l) => l.id));
+  const ret = await returnedSplit(db, lines.map((l) => l.id));
   return lines.map((l) => {
-    const returned = ret.get(l.id) || 0;
-    return { invoice_detail_id: l.id, product_id: l.product_id, packing_rate_id: l.packing_rate_id, product_name: l.product_name, hsn_code: l.hsn_code,
+    const back = ret.get(l.id) || { paid: 0, free: 0, free_value: 0 };
+    const returned = back.paid;
+    return { invoice_detail_id: l.id, product_id: l.product_id, packing_rate_id: l.packing_rate_id, product_name: l.product_name, hsn_code: l.hsn_code, is_free: Number(l.is_free) === 1,
       sku_code: l.sku_code, packing_size_label: l.packing_size_label, weight_grams: Number(l.weight_grams),
       sold: Number(l.quantity), returned, can_return: Math.max(Number(l.quantity) - returned, 0),
+      free_qty: Number(l.free_qty), free_value: Number(l.free_value), returned_free: back.free, can_return_free: Math.max(Number(l.free_qty) - back.free, 0),
+      free_value_left: Math.max(S.r2(Number(l.free_value) - back.free_value), 0), pcs_per_bag: Number(l.pcs_per_bag) || null, bag_rate: l.bag_rate === null ? null : Number(l.bag_rate),
       rate: Number(l.rate), disc_percent: Number(l.disc_percent), gst_percent: Number(l.gst_percent), unit_cost: Number(l.unit_cost) };
   });
 }
@@ -85,7 +94,7 @@ async function returnableInvoices(q = {}) {
   if (s) { w.push('(i.invoice_no LIKE ? OR c.customer_name LIKE ?)'); a.push(`%${s}%`, `%${s}%`); }
   const [rows] = await pool.query(
     `SELECT i.id, i.invoice_no, i.invoice_date, i.total_amount, c.customer_name,
-            SUM(d.quantity) - COALESCE((SELECT SUM(x.quantity) FROM sales_credit_note_details x JOIN sales_credit_notes cn ON cn.id = x.credit_note_id
+            SUM(d.quantity + d.free_qty) - COALESCE((SELECT SUM(x.quantity + x.free_qty) FROM sales_credit_note_details x JOIN sales_credit_notes cn ON cn.id = x.credit_note_id
                                           JOIN sales_invoice_details y ON y.id = x.invoice_detail_id
                                          WHERE y.invoice_id = i.id AND cn.status = 'POSTED'), 0) AS returnable
        FROM sales_invoices i JOIN customers c ON c.id = i.customer_id JOIN sales_invoice_details d ON d.invoice_id = i.id
@@ -99,7 +108,7 @@ const HEAD_SELECT = `
   SELECT cn.*, i.invoice_no, i.invoice_date, i.order_id, c.customer_code, c.customer_name, c.gstin AS customer_gstin, c.mobile AS customer_mobile,
          c.address AS customer_address, c.city AS customer_city, c.state AS customer_state,
          u.full_name AS created_by_name, cu.full_name AS cancelled_by_name,
-         (SELECT COALESCE(SUM(d.quantity), 0) FROM sales_credit_note_details d WHERE d.credit_note_id = cn.id) AS packets,
+         (SELECT COALESCE(SUM(d.quantity + d.free_qty), 0) FROM sales_credit_note_details d WHERE d.credit_note_id = cn.id) AS packets,
          (SELECT GROUP_CONCAT(DISTINCT r.sku_code ORDER BY r.sku_code SEPARATOR ', ') FROM sales_credit_note_details d
             JOIN product_packing_rates r ON r.id = d.packing_rate_id WHERE d.credit_note_id = cn.id) AS skus,
          (SELECT GROUP_CONCAT(DISTINCT d.reason SEPARATOR '; ') FROM sales_credit_note_details d WHERE d.credit_note_id = cn.id) AS reasons
@@ -121,16 +130,18 @@ async function getById(idRaw, db = pool) {
   const [rows] = await db.query(`${HEAD_SELECT} WHERE cn.id = ?`, [id]);
   if (!rows.length) throw new AppError('Sales return not found', 404);
   const [lines] = await db.query(
-    `SELECT d.*, p.product_code, p.product_name, p.hsn_code, r.sku_code, r.packing_size_label, r.weight_grams
-       FROM sales_credit_note_details d JOIN product_master p ON p.id = d.product_id JOIN product_packing_rates r ON r.id = d.packing_rate_id
+    `SELECT d.*, x.is_free, p.product_code, p.product_name, ${S.HSN_SQL} AS hsn_code, r.sku_code, r.packing_size_label, r.weight_grams
+       FROM sales_credit_note_details d JOIN sales_invoice_details x ON x.id = d.invoice_detail_id
+       JOIN product_master p ON p.id = d.product_id JOIN product_packing_rates r ON r.id = d.packing_rate_id
       WHERE d.credit_note_id = ? ORDER BY d.id`, [id]);
   const [picks] = lines.length ? await db.query(
-    `SELECT k.credit_note_detail_id, k.quantity, k.unit_cost, k.kind, b.batch_no FROM sales_credit_note_picks k LEFT JOIN batch_master b ON b.id = k.batch_id
+    `SELECT k.credit_note_detail_id, k.quantity, k.unit_cost, k.kind, ${codeSql('k.batch_id', 'kd.packing_rate_id')} AS batch_no
+       FROM sales_credit_note_picks k JOIN sales_credit_note_details kd ON kd.id = k.credit_note_detail_id LEFT JOIN batch_master b ON b.id = k.batch_id
       WHERE k.credit_note_detail_id IN (?) ORDER BY k.id`, [lines.map((l) => l.id)]) : [[]];
   const num = ['rate', 'disc_percent', 'gst_percent', 'taxable_amount', 'gst_amount', 'line_total', 'unit_cost', 'cost_value', 'weight_grams'];
   const head = shapeHead(rows[0]);
   const shaped = lines.map((l) => {
-    const o = { ...l };
+    const o = { ...l, ...S.bagFields(l), is_free: Number(l.is_free) === 1 };
     num.forEach((k) => { o[k] = Number(l[k]); });
     const mine = picks.filter((p) => p.credit_note_detail_id === l.id);
     o.restocked = mine.filter((p) => p.kind === 'RESTOCK').map((p) => ({ batch_no: p.batch_no || 'Opening stock', quantity: p.quantity, unit_cost: Number(p.unit_cost) }));
@@ -164,7 +175,7 @@ async function list(q = {}) {
             COALESCE(SUM(cn.status = 'POSTED' AND cn.settlement_status = 'COMPLETED'), 0) AS settled,
             COALESCE(SUM(cn.status = 'CANCELLED'), 0) AS cancelled,
             COALESCE(SUM(IF(cn.status = 'POSTED' AND cn.resolution IN ${S.CN_MONEY_SQL}, cn.total_amount, 0)), 0) AS credited,
-            COALESCE(SUM(IF(cn.status = 'POSTED', (SELECT SUM(d.quantity) FROM sales_credit_note_details d WHERE d.credit_note_id = cn.id), 0)), 0) AS packets
+            COALESCE(SUM(IF(cn.status = 'POSTED', (SELECT SUM(d.quantity + d.free_qty) FROM sales_credit_note_details d WHERE d.credit_note_id = cn.id), 0)), 0) AS packets
        ${from} ${where}`, a);
   return { items: rows.map(shapeHead), page, limit, total, total_pages: Math.max(Math.ceil(total / limit), 1),
     summary: { count: Number(sum.n), PENDING: Number(sum.pending), COMPLETED: Number(sum.settled), CANCELLED: Number(sum.cancelled),
@@ -184,12 +195,13 @@ function cleanInput(b) {
     if (!l) throw new AppError(`Line ${i + 1} is empty`);
     const label = `Line ${i + 1}`;
     const qty = v.intRange(l.quantity ?? l.qty, `${label}: packets returned`, 0, 10000000, 0);
+    const free = v.intRange(l.free_qty, `${label}: free packets returned`, 0, 10000000, 0);
     return {
-      invoice_detail_id: v.toId(l.invoice_detail_id, `${label}: invoice item`), qty,
+      invoice_detail_id: v.toId(l.invoice_detail_id, `${label}: invoice item`), qty, free, all: qty + free,
       condition: S.enumOf(l.condition ?? l.item_condition, CONDITIONS, `${label}: condition`, 'RESALEABLE'),
-      reason: qty > 0 ? v.reqStr(l.reason, `${label}: reason`, 150) : null,
+      reason: qty + free > 0 ? v.reqStr(l.reason, `${label}: reason`, 150) : null,
     };
-  }).filter((l) => l.qty > 0);
+  }).filter((l) => l.all > 0);
   if (!d.lines.length) throw new AppError('Enter the packets returned for at least one item');
   return d;
 }
@@ -224,11 +236,13 @@ async function create(body, userId, ip) {
     d.lines.forEach((x) => {
       const l = byId.get(x.invoice_detail_id);
       if (!l) throw new AppError(`Item ${x.invoice_detail_id} is not on invoice ${inv.invoice_no}`);
-      asked.set(l.invoice_detail_id, (asked.get(l.invoice_detail_id) || 0) + x.qty);
+      const t0 = asked.get(l.invoice_detail_id) || { qty: 0, free: 0 };
+      asked.set(l.invoice_detail_id, { qty: t0.qty + x.qty, free: t0.free + x.free });
     });
-    for (const [lid, qty] of asked) {
+    for (const [lid, { qty, free }] of asked) {
       const l = byId.get(lid);
       if (qty > l.can_return) throw new AppError(`${l.product_name} ${l.packing_size_label}: only ${l.can_return} packet(s) can be returned (sold ${l.sold}, already returned ${l.returned}), but ${qty} entered`);
+      if (free > l.can_return_free) throw new AppError(`${l.product_name} ${l.packing_size_label}: only ${l.can_return_free} free packet(s) can be returned (given ${l.free_qty}, already returned ${l.returned_free}), but ${free} entered`);
     }
 
     const no = await nextNumber(conn, 'CREDIT_NOTE');
@@ -243,10 +257,12 @@ async function create(body, userId, ip) {
     let costTotal = 0;
     for (const x of d.lines) {
       const l = byId.get(x.invoice_detail_id);
-      const pr = S.priceLine(x.qty, l.rate, l.disc_percent, l.gst_percent);
+      const freeValue = S.freeValuePart(l, x.free, l.can_return_free, l.free_value_left);
+      l.can_return_free -= x.free; l.free_value_left = S.r2(l.free_value_left - freeValue);   // the same item can be on two lines (good / damaged)
+      const pr = S.pricePart(l, x.qty, freeValue);
       let restock = [];
       if (x.condition === 'RESALEABLE') {
-        let left = x.qty;
+        let left = x.all;
         for (const p of await restockable(conn, l.invoice_detail_id)) {
           if (left <= 0) break;
           const take = Math.min(left, p.left);
@@ -260,9 +276,9 @@ async function create(body, userId, ip) {
       costTotal += costValue;
       const [dl] = await conn.query(
         `INSERT INTO sales_credit_note_details (credit_note_id, invoice_detail_id, product_id, packing_rate_id, quantity, rate, disc_percent, gst_percent,
-           taxable_amount, gst_amount, line_total, item_condition, reason, unit_cost, cost_value) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+           taxable_amount, gst_amount, line_total, item_condition, reason, unit_cost, cost_value, free_qty, free_value, pcs_per_bag, bag_rate) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [cnId, l.invoice_detail_id, l.product_id, l.packing_rate_id, x.qty, l.rate, l.disc_percent, l.gst_percent,
-          pr.taxable, pr.gst, pr.total, x.condition, x.reason, l.unit_cost, costValue]);
+          pr.taxable, pr.gst, pr.total, x.condition, x.reason, l.unit_cost, costValue, x.free, freeValue, l.pcs_per_bag, l.bag_rate]);
       if (restock.length) {
         await fg.restock(conn, restock, { txnDate: d.cn_date, reference: no, invoiceId: inv.id, creditNoteId: cnId, userId, remarks: `Sales return ${no} (${inv.invoice_no})` });
         for (const p of restock) {
@@ -274,10 +290,10 @@ async function create(body, userId, ip) {
       const [[dp]] = await conn.query(
         `SELECT (SELECT COALESCE(SUM(dd.quantity), 0) FROM sales_dispatch_details dd JOIN sales_dispatches s ON s.id = dd.dispatch_id
                   WHERE dd.invoice_detail_id = ? AND s.status <> 'CANCELLED') AS sent,
-                (SELECT COALESCE(SUM(d.quantity - d.undispatched_qty), 0) FROM sales_credit_note_details d JOIN sales_credit_notes cn ON cn.id = d.credit_note_id
+                (SELECT COALESCE(SUM(d.quantity + d.free_qty - d.undispatched_qty), 0) FROM sales_credit_note_details d JOIN sales_credit_notes cn ON cn.id = d.credit_note_id
                   WHERE d.invoice_detail_id = ? AND cn.status = 'POSTED' AND d.id <> ?) AS back`, [l.invoice_detail_id, l.invoice_detail_id, dl.insertId]);
-      const fromSent = Math.min(x.qty, Math.max(Number(dp.sent) - Number(dp.back), 0));
-      if (x.qty > fromSent) await conn.query('UPDATE sales_credit_note_details SET undispatched_qty = ? WHERE id = ?', [x.qty - fromSent, dl.insertId]);
+      const fromSent = Math.min(x.all, Math.max(Number(dp.sent) - Number(dp.back), 0));
+      if (x.all > fromSent) await conn.query('UPDATE sales_credit_note_details SET undispatched_qty = ? WHERE id = ?', [x.all - fromSent, dl.insertId]);
       priced.push(pr);
     }
     const t = S.invoiceTotals(priced, inv.tax_type);
@@ -285,8 +301,8 @@ async function create(body, userId, ip) {
     if (S.CN_MONEY.includes(d.resolution)) {
       const left = await creditable(conn, inv.id, inv.total_amount, cnId);
       const [[q]] = await conn.query(
-        `SELECT (SELECT SUM(quantity) FROM sales_invoice_details WHERE invoice_id = ?) AS sold,
-                (SELECT COALESCE(SUM(x.quantity), 0) FROM sales_credit_note_details x JOIN sales_credit_notes cn ON cn.id = x.credit_note_id
+        `SELECT (SELECT SUM(quantity + free_qty) FROM sales_invoice_details WHERE invoice_id = ?) AS sold,
+                (SELECT COALESCE(SUM(x.quantity + x.free_qty), 0) FROM sales_credit_note_details x JOIN sales_credit_notes cn ON cn.id = x.credit_note_id
                   WHERE cn.invoice_id = ? AND cn.status = 'POSTED' AND cn.resolution IN ${S.CN_MONEY_SQL}) AS back`, [inv.id, inv.id]);
       const total = Number(q.back) >= Number(q.sold) ? left : Math.min(t.total_amount, left);
       t.round_off = S.r2(t.round_off + total - t.total_amount);
@@ -316,7 +332,7 @@ async function settleIn(conn, id, userId) {
   if (cn.settlement_status === 'COMPLETED') throw new AppError(`${cn.credit_note_no} is already settled`);
   if (cn.resolution === 'REPLACEMENT') {
     const [lines] = await conn.query(
-      `SELECT d.id, d.packing_rate_id, d.quantity, p.product_name, r.packing_size_label FROM sales_credit_note_details d
+      `SELECT d.id, d.packing_rate_id, d.quantity + d.free_qty AS quantity, p.product_name, r.packing_size_label FROM sales_credit_note_details d
          JOIN product_master p ON p.id = d.product_id JOIN product_packing_rates r ON r.id = d.packing_rate_id
         WHERE d.credit_note_id = ? ORDER BY d.packing_rate_id, d.id`, [id]);
     for (const l of lines) {

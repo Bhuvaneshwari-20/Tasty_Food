@@ -6,8 +6,20 @@ const router = require('express').Router();
 const c = require('../controllers/salesController');
 const { authenticate, authorize, authorizeAny } = require('../middleware/auth');
 const finishedGoods = require('../services/finishedGoodsService');
+const multer = require('multer');
+const { authenticateImage } = require('../middleware/weighingAuth');
+const AppError = require('../utils/AppError');
+
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1 } });
+const takeImage = (req, res, next) => upload.single('image')(req, res, (err) => {
+  if (!err) return next();
+  next(err.code === 'LIMIT_FILE_SIZE' ? new AppError('The photo is too large (max 10 MB)') : new AppError('Could not read the uploaded photo'));
+});
 
 const ANY = ['customer', 'sales_order', 'production_request', 'sales_invoice', 'customer_receipt', 'sales_return', 'sales_dispatch'];
+
+// before router.use(authenticate): <Image> cannot send headers, so this one GET also accepts ?token=
+router.get('/dispatches/:id/photo/:kind/file', authenticateImage, authorize('sales_dispatch', 'view'), c.dispatch.photoFile);
 
 router.use(authenticate);
 router.get('/lookups', authorizeAny(ANY, 'view'), c.lookups);
@@ -115,5 +127,7 @@ router.get('/dispatches', authorize('sales_dispatch', 'view'), c.dispatch.list);
 router.post('/dispatches', authorize('sales_dispatch', 'create'), c.dispatch.create);
 router.get('/dispatches/:id', authorize('sales_dispatch', 'view'), c.dispatch.get);
 router.patch('/dispatches/:id/status', authorize('sales_dispatch', 'edit'), c.dispatch.status);
+router.patch('/dispatches/:id/eway', authorize('sales_dispatch', 'edit'), c.dispatch.eway);                  // e-Way Bill number, date, valid until
+router.post('/dispatches/:id/photo/:kind', authorize('sales_dispatch', 'edit'), takeImage, c.dispatch.photo);   // kind = eway | pod (signed copy)
 
 module.exports = router;

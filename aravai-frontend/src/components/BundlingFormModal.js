@@ -23,7 +23,7 @@ const BLOCK_ON_MISMATCH = false;
 // false = weight and photo are optional (bags can be left empty)
 const REQUIRE_BAG_ENTRY = false;
 const NO_BAG = { weight: '', photo: '', ocr: null, reads: null, shown: '' };
-const EMPTY = { lot: null, bundle_date: todayStr(), total: '', pick: 0, remarks: '' };
+const EMPTY = { lot: null, bundle_date: todayStr(), total: '', pick: 0, sack: '', remarks: '' };
 
 const Label = ({ children, style }) => <Text style={[{ fontSize: 11, fontWeight: '900', letterSpacing: 1.4, color: COLORS.grey, marginBottom: 8 }, style]}>{children}</Text>;
 
@@ -79,7 +79,9 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
   const count = plan ? plan.count : 0;
   const per = plan ? plan.per : 0;
   const packetsKg = r3((per * packG) / 1000);
-  const expectedKg = !plan || !bagKg ? 0 : per === std ? bagKg : packetsKg;   // a smaller bag weighs its packets
+  const netKg = !plan || !bagKg ? 0 : per === std ? bagKg : packetsKg;   // a smaller bag weighs its packets
+  const sackG = Math.floor(num(f.sack));   // one empty bag, in grams
+  const expectedKg = netKg ? r3(netKg + sackG / 1000) : 0;   // what the scale should show
   const quick = std && lot ? [...new Set([std / 4, std / 2, std, std * 2, lot.available_pcs])]
     .filter((x) => Number.isInteger(x) && x > 0 && x <= lot.available_pcs && x <= std * MAX_BAGS) : [];
   const setTotal = (v) => { setF((p) => ({ ...p, total: v, pick: 0 })); setBags([]); setCamFor(null); setErrors((p) => ({ ...p, total: undefined })); };
@@ -101,6 +103,7 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
     if (!(totalPcs > 0)) e.total = 'Enter how many packets to bundle';
     else if (lot && totalPcs > lot.available_pcs) e.total = `Only ${fmt(lot.available_pcs)} packets are left`;
     else if (lot && std && !plan) e.total = `${fmt(totalPcs)} cannot be split into equal bags (at most ${MAX_BAGS} bags of ${fmt(std)}). Try another number`;
+    if (sackG > 5000) e.sack = 'Enter grams, up to 5000';
     if (REQUIRE_BAG_ENTRY && bagList.some((b) => !(num(b.weight) > 0) || !b.photo)) e.bags = 'Enter the weight and take a photo for every bag';
     else if (reading) e.bags = 'Wait a moment: the photos are still being read';
     else if (BLOCK_ON_MISMATCH && mismatches.length) e.bags = `Photo does not match the typed weight for bag ${mismatches.map((m) => m.no).join(', ')}. Correct the weight or retake the photo`;
@@ -116,7 +119,7 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
     try {
       await api.post('/bundling', {
         batch_id: lot.batch_id, packing_rate_id: lot.packing_rate_id, bundle_date: f.bundle_date,
-        bundle_count: count, pcs_per_bundle: per, remarks: f.remarks.trim(),
+        bundle_count: count, pcs_per_bundle: per, sack_weight_g: sackG, remarks: f.remarks.trim(),
         bags: bagList.map((b, i) => ({
           weight_kg: b.weight || null, photo: b.photo || null,
           photo_match: checks[i].status === 'match' ? 1 : checks[i].status === 'mismatch' ? 0 : null,   // null = could not be checked
@@ -143,7 +146,11 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
           )}
 
           <Label>PACKED LOT</Label>
-          <SelectField label="Batch & pack size *" value={f.lot} options={lotOptions} onChange={(v) => { set('lot')(v); setTotal(''); }} error={errors.lot} />
+          <SelectField label="Batch & pack size *" value={f.lot} options={lotOptions} onChange={(v) => {
+            const x = lots.find((l) => key(l) === v);
+            set('lot')(v); setTotal('');
+            set('sack')(x && x.last_sack_kg ? String(Math.round(x.last_sack_kg * 1000)) : '');   // same as last time
+          }} error={errors.lot} />
           <DateField label="Bundle date *" value={f.bundle_date} onChangeText={set('bundle_date')} error={errors.bundle_date} />
 
           <Label style={{ marginTop: 6 }}>HOW MANY PACKETS?</Label>
@@ -182,6 +189,10 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
                 );
               })}
             </View>
+          )}
+          {!!plan && (
+            <FormField label="Empty bag weight (g)" digits maxLength={4} value={f.sack} onChangeText={set('sack')} error={errors.sack}
+              hint={sackG ? `Scale should show: ${fmt(netKg)} kg + ${fmt(sackG)} g = ${fmt(expectedKg)} kg` : 'Optional. Weight of one empty bag, e.g. 50'} />
           )}
           {bagList.map((b, i) => (
             <BagWeightCard key={i} no={i + 1} bag={b} open={camFor === i}

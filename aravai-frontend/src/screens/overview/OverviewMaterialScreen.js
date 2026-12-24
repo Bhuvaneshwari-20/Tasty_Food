@@ -9,11 +9,12 @@ import PressableScale from '../../components/PressableScale';
 import LoadingView from '../../components/LoadingView';
 import EmptyView from '../../components/EmptyView';
 import Badge from '../../components/Badge';
+import { GradBar } from '../../components/ViewParts';
 import StockBar from '../../components/StockBar';
 import FilterChips from '../../components/FilterChips';
 import useLayout from '../../hooks/useLayout';
 import { costOf, txnRate, txnValue } from '../../purchase';
-import { COLORS, RADIUS, SHADOW, fmt, money, categoryStyle, FONT as THEME_FONT } from '../../theme';
+import { COLORS, VIEW, RADIUS, SHADOW, fmt, money, categoryStyle, FONT as THEME_FONT } from '../../theme';
 /* ------------------------------------------------------------------ helpers */
 const FONT = THEME_FONT.body;
 const CAT_ICON = (name = '') => { const n = name.toLowerCase(); return n.includes('spice') ? 'chili-mild' : n.includes('pack') ? 'package-variant' : n.includes('consum') ? 'hand-back-left-outline' : 'shaker-outline'; };
@@ -116,9 +117,9 @@ function Note({ children }) {
 
 function Head({ cols }) {
   return (
-    <View style={s.thead}>
+    <GradBar style={s.thead}>
       {cols.map((c) => <Text key={c.key} style={[s.th, { flex: c.flex, textAlign: c.right ? 'right' : 'left' }]}>{c.label}</Text>)}
-    </View>
+    </GradBar>
   );
 }
 
@@ -367,7 +368,7 @@ const s = StyleSheet.create({
   kpiUnit: { fontSize: 14, fontWeight: '800', color: COLORS.grey },
   kpiSub: { fontSize: 12, fontWeight: '600', color: COLORS.grey, marginTop: 4 },
 
-  sec: { fontSize: 15, fontWeight: '900', color: COLORS.text },
+  sec: { fontSize: 15, fontWeight: '900', color: VIEW.main },
   secSide: { fontSize: 12.5, fontWeight: '700', color: COLORS.grey },
   stack: { flexDirection: 'row', height: 18, borderRadius: 9, overflow: 'hidden', marginTop: 14 },
   legend: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 14 },
@@ -391,8 +392,8 @@ const s = StyleSheet.create({
   searchBox: { flexDirection: 'row', alignItems: 'center', height: 38, borderRadius: 19, borderWidth: 1.5, borderColor: COLORS.border, backgroundColor: COLORS.surface, paddingHorizontal: 12, marginLeft: 8 },
   searchInput: { flex: 1, marginLeft: 8, fontSize: 13.5, fontWeight: '600', color: COLORS.text, paddingVertical: 0, ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : {}) },
 
-  thead: { flexDirection: 'row', alignItems: 'center', borderRadius: 10, paddingVertical: 11, paddingHorizontal: 10, backgroundColor: COLORS.surface2, borderWidth: 1, borderColor: COLORS.line },
-  th: { fontSize: 11.5, fontWeight: '700', color: COLORS.grey, letterSpacing: 0.5, textTransform: 'uppercase', fontFamily: FONT },
+  thead: { flexDirection: 'row', alignItems: 'center', borderRadius: 10, paddingVertical: 11, paddingHorizontal: 10, overflow: 'hidden' },
+  th: { fontSize: 11.5, fontWeight: '800', color: '#fff', letterSpacing: 0.5, textTransform: 'uppercase', fontFamily: FONT },
   tr: { flexDirection: 'row', alignItems: 'center', paddingVertical: 14, paddingHorizontal: 10, borderBottomWidth: 1, borderBottomColor: COLORS.line },
   td: { fontSize: 13.5, fontWeight: '500', color: COLORS.textSoft, paddingRight: 8, fontFamily: FONT },
   tdMuted: { fontSize: 12.5, fontWeight: '500', color: COLORS.grey, fontFamily: FONT },

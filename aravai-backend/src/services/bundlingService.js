@@ -1,6 +1,7 @@
 const { pool, withTransaction } = require('../config/db');
 const { audit } = require('../utils/audit');
 const AppError = require('../utils/AppError');
+const { codeSql } = require('../utils/batchCode');
 const v = require('../utils/validate');
 const h = require('../utils/productionHelpers');
 const { checkPhoto } = require('../utils/scaleOcr');
@@ -12,7 +13,7 @@ const REQUIRE_BAG_ENTRY = false;
 
 /* A "lot" = one batch + one pack size: what Packing accepted, minus what is already bundled and what went to stalls. */
 const LOT_SELECT = `
-  SELECT pd.batch_id, b.batch_no, pd.product_id, p.product_name, pd.packing_rate_id,
+  SELECT pd.batch_id, ${codeSql('pd.batch_id', 'pd.packing_rate_id')} AS batch_no, b.batch_no AS bat_no, pd.product_id, p.product_name, pd.packing_rate_id,
          r.sku_code, r.packing_size_label, r.weight_grams, r.pcs_per_bundle, r.bag_kg, r.hsn_code,
          SUM(pd.accepted_bag_count) AS packed_pcs,
          COALESCE(bd.bundled_pcs, 0) AS bundled_pcs,
@@ -63,13 +64,20 @@ async function lookups() {
      ${LOT_GROUP}
      HAVING SUM(pd.accepted_bag_count) - COALESCE(bd.bundled_pcs, 0) - COALESCE(sl.stall_pcs, 0) > 0
      ORDER BY pd.batch_id DESC, r.weight_grams`);
-  return { lots: rows.map(lotShape) };
+  // empty bag weight for the form: the one set in "Bundle sizes", else the one typed last time
+  const [set] = await pool.query('SELECT id, sack_weight_g FROM product_packing_rates WHERE sack_weight_g IS NOT NULL');
+  const [sacks] = await pool.query(
+    `SELECT packing_rate_id, sack_weight_kg FROM bundling_details
+      WHERE id IN (SELECT MAX(id) FROM bundling_details WHERE status <> 'CANCELLED' GROUP BY packing_rate_id)`);
+  const last = Object.fromEntries(sacks.map((s) => [s.packing_rate_id, Number(s.sack_weight_kg) || 0]));
+  set.forEach((s) => { last[s.id] = Number(s.sack_weight_g) / 1000; });
+  return { lots: rows.map((r) => ({ ...lotShape(r), last_sack_kg: last[r.packing_rate_id] || 0 })) };
 }
 
 /* ---------- fixed pieces and bag kg, per pack size ---------- */
 async function bundleSizes() {
   const [rows] = await pool.query(
-    `SELECT r.id, r.sku_code, r.packing_size_label, r.weight_grams, r.pcs_per_bundle, r.bag_kg, r.hsn_code, p.product_name
+    `SELECT r.id, r.sku_code, r.packing_size_label, r.weight_grams, r.pcs_per_bundle, r.bag_kg, r.sack_weight_g, r.hsn_code, p.product_name
        FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id
       WHERE r.is_active = 1 ORDER BY p.product_name, r.weight_grams`);
   return {
@@ -78,6 +86,7 @@ async function bundleSizes() {
       weight_grams: Number(r.weight_grams),
       pcs_per_bundle: numOrNull(r.pcs_per_bundle),
       bag_kg: numOrNull(r.bag_kg),
+      sack_weight_g: numOrNull(r.sack_weight_g),
       bundle_kg: r.pcs_per_bundle ? h.r3((Number(r.pcs_per_bundle) * Number(r.weight_grams)) / 1000) : null,
       total_kg: r.pcs_per_bundle && r.bag_kg != null
         ? Number(r.bag_kg)
@@ -100,6 +109,10 @@ async function setBundleSize(rateIdRaw, body = {}, userId, ip) {
 
     if (changes.bag_kg !== null && changes.bag_kg <= 0) throw new AppError('Bag in kg must be more than 0');
   }
+  if (body.sack_weight_g !== undefined) {
+    changes.sack_weight_g = v.clean(body.sack_weight_g)
+      ? v.intRange(body.sack_weight_g, 'Empty bag weight (g)', 1, 5000) : null;
+  }
   if (body.hsn_code !== undefined) {
     const t = String(body.hsn_code || '').trim();
     if (t && !/^\d{4,8}$/.test(t)) throw new AppError('HSN code must be 4 to 8 digits');
@@ -109,7 +122,7 @@ async function setBundleSize(rateIdRaw, body = {}, userId, ip) {
 
   return withTransaction(async (conn) => {
     const [rows] = await conn.query(
-      'SELECT id, sku_code, pcs_per_bundle, bag_kg, hsn_code FROM product_packing_rates WHERE id = ? FOR UPDATE', [rateId]);
+      'SELECT id, sku_code, pcs_per_bundle, bag_kg, sack_weight_g, hsn_code FROM product_packing_rates WHERE id = ? FOR UPDATE', [rateId]);
     if (!rows.length) throw new AppError('Pack size not found', 404);
     const old = rows[0];
     try {
@@ -120,11 +133,11 @@ async function setBundleSize(rateIdRaw, body = {}, userId, ip) {
     }
         await audit({
       userId, action: 'UPDATE', table: 'product_packing_rates', recordId: rateId,
-      oldValues: { pcs_per_bundle: old.pcs_per_bundle, bag_kg: old.bag_kg, hsn_code: old.hsn_code },
+      oldValues: { pcs_per_bundle: old.pcs_per_bundle, bag_kg: old.bag_kg, sack_weight_g: old.sack_weight_g, hsn_code: old.hsn_code },
       newValues: changes, ip
     }, conn);
 
-    return { id: rateId, sku_code: old.sku_code, pcs_per_bundle: old.pcs_per_bundle, bag_kg: old.bag_kg, hsn_code: old.hsn_code, ...changes };
+    return { id: rateId, sku_code: old.sku_code, pcs_per_bundle: old.pcs_per_bundle, bag_kg: old.bag_kg, sack_weight_g: old.sack_weight_g, hsn_code: old.hsn_code, ...changes };
   });
 }
 
@@ -137,6 +150,8 @@ function cleanInput(body) {
     bundle_count: h.wholeNum(body.bundle_count, 'Number of bundles', { max: 1000000 }),
     // optional: a smaller bag than the standard one (empty = the standard count of the pack size)
     pcs_per_bundle: v.clean(body.pcs_per_bundle) ? v.intRange(body.pcs_per_bundle, 'Packets per bag', 1, 1000000) : null,
+    // optional: weight of ONE empty bag in grams (typed in g, saved in kg)
+    sack_weight_kg: h.r3(v.num(body.sack_weight_g, 'Empty bag weight', { max: 5000, decimals: 0 }) / 1000),
     bags: Array.isArray(body.bags) ? body.bags : [],
     remarks: v.optStr(body.remarks, 'Remarks', 255)
   };
@@ -203,7 +218,8 @@ async function create(body, userId, ip) {
 
     // bundled bag weight = fixed bag weight + the packets in it (pieces per bundle x pack size)
     const packetsKg = h.r3((per * lot.weight_grams) / 1000);
-    const expectedKg = per === lot.pcs_per_bundle ? h.r3(Number(lot.bag_kg)) : packetsKg;   // sheet "Bag in kg" = a full bag
+    const netKg = per === lot.pcs_per_bundle ? Number(lot.bag_kg) : packetsKg;   // sheet "Bag in kg" = a full bag, packets only
+    const expectedKg = h.r3(netKg + d.sack_weight_kg);   // what the scale should show: packets + empty bag
 
   
 
@@ -225,7 +241,7 @@ async function create(body, userId, ip) {
          operator_id, status, remarks)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'COMPLETED',?)`,
       [d.bundle_date, d.batch_id, lot.product_id, d.packing_rate_id, lot.weight_grams, per,
-        d.bundle_count, totalPcs, 0, expectedKg, d.overall_weight_kg, diffKg, fill,
+        d.bundle_count, totalPcs, d.sack_weight_kg, expectedKg, d.overall_weight_kg, diffKg, fill,
         userId, d.remarks]);
 
     for (const [i, b] of d.bags.entries()) {
@@ -252,7 +268,7 @@ const FROM = `
   JOIN users u ON u.id = bd.operator_id
 `;
 const COLS = `
-  bd.id, bd.bundle_date, b.batch_no, p.product_name, r.sku_code, r.packing_size_label, bd.pack_size_grams,
+  bd.id, bd.bundle_date, ${codeSql('bd.batch_id', 'bd.packing_rate_id')} AS batch_no, b.batch_no AS bat_no, p.product_name, r.sku_code, r.packing_size_label, bd.pack_size_grams,
   bd.pcs_per_bundle, bd.bundle_count, bd.total_pcs, bd.sack_weight_kg, bd.expected_weight_kg, bd.overall_weight_kg,
   bd.difference_kg, bd.fill_status, bd.status, bd.remarks, u.full_name AS operator_name, bd.created_at,
   (SELECT GROUP_CONCAT(COALESCE(w.weight_kg, '-') ORDER BY w.bag_no SEPARATOR ', ')
@@ -270,8 +286,9 @@ async function list(q) {
   const search = v.clean(q.search);
 
   if (search) {
-    conds.push('(b.batch_no LIKE ? OR p.product_name LIKE ? OR r.sku_code LIKE ?)');
-    args.push(`%${search}%`, `%${search}%`, `%${search}%`);
+    conds.push(`(b.batch_no LIKE ? OR p.product_name LIKE ? OR r.sku_code LIKE ?
+      OR EXISTS (SELECT 1 FROM packing_details sp WHERE sp.batch_id = bd.batch_id AND sp.packing_rate_id = bd.packing_rate_id AND sp.packing_code LIKE ?))`);
+    args.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
   }
   if (q.batch_id) {
     conds.push('bd.batch_id = ?');
@@ -311,19 +328,21 @@ async function batches() {
   const em = Object.fromEntries(ents.map((e) => [e.batch_id, e]));
   const map = new Map();
   rows.map(lotShape).forEach((l) => {
-    const b = map.get(l.batch_id) || { batch_id: l.batch_id, batch_no: l.batch_no, product_name: l.product_name,
+    const b = map.get(l.batch_id) || { batch_id: l.batch_id, bat_no: l.bat_no, codes: [], product_name: l.product_name,
       packs: [], lots: [], packed_pcs: 0, bundled_pcs: 0, max_bundles: 0 };
     b.packs.push(l.packing_size_label);
+    b.codes.push(...String(l.batch_no).split(', '));
     b.lots.push({
-      packing_rate_id: l.packing_rate_id, label: l.packing_size_label, sku_code: l.sku_code,
+      packing_rate_id: l.packing_rate_id, batch_no: l.batch_no, label: l.packing_size_label, sku_code: l.sku_code,
       pcs_per_bundle: l.pcs_per_bundle, packed_pcs: l.packed_pcs, bundled_pcs: l.bundled_pcs,
       left_pcs: l.available_pcs, max_bundles: l.max_bundles,
     });
     b.packed_pcs += l.packed_pcs; b.bundled_pcs += l.bundled_pcs; b.max_bundles += l.max_bundles;
     map.set(l.batch_id, b);
   });
-  const items = [...map.values()].map((b) => ({
+  const items = [...map.values()].map(({ codes, ...b }) => ({
     ...b,
+    batch_no: [...new Set(codes)].join(', '),   // the codes of all its pack sizes
     left_pcs: b.lots.reduce((a, x) => a + x.left_pcs, 0),
     entries: em[b.batch_id] ? em[b.batch_id].n : 0,
     last_date: em[b.batch_id] ? em[b.batch_id].last_date : null,

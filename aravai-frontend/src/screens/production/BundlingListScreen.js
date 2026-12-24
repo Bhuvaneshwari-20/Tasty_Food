@@ -9,6 +9,7 @@ import { useUi } from '../../ui';
 import BundlingFormModal from '../../components/BundlingFormModal';
 import BundleSizesModal from '../../components/BundleSizesModal';
 import BagPhotosModal from '../../components/BagPhotosModal';
+import BundlingHistory from '../../components/BundlingHistory';
 import PageToolbar from '../../components/PageToolbar';
 import FilterChips from '../../components/FilterChips';
 import usePagedList from '../../hooks/usePagedList';
@@ -113,10 +114,11 @@ function BundlingDashboard({ batches, onOpen }) {
       {!pending.length && <Text style={s.sub}>No packets are waiting to be bundled.</Text>}
       <View style={d.grid}>
         {pending.map((b) => (
-<Pressable key={b.batch_id} onPress={() => onOpen(b)} style={({ hovered }) => [d.card, { flexGrow: 0, flexBasis: 'auto', width: 300, maxWidth: '100%' }, hovered && { borderColor: COLORS.primary }]}>            <View style={d.top}>
+<Pressable key={b.batch_id} onPress={() => onOpen(b)} style={({ hovered }) => [d.card, { flexGrow: 0, flexBasis: 'auto', width: 300, maxWidth: '100%' }, hovered && { borderColor: COLORS.primary }]}>
+            <View style={d.top}>
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={d.batch}>{b.batch_no}</Text>
-                <Text style={s.sub} numberOfLines={1}>{b.product_name}</Text>
+                <Text style={s.sub} numberOfLines={1}>{b.bat_no && b.bat_no !== b.batch_no ? `${b.product_name} · ${b.bat_no}` : b.product_name}</Text>
               </View>
               <Chip st={STATUS[b.status] || STATUS.READY} />
             </View>
@@ -156,7 +158,7 @@ function BatchCard({ b, onOpen }) {
         <View style={[s.bIcon, { backgroundColor: `${tint}14` }]}><MCI name="package-variant" size={24} color={tint} /></View>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={s.bNo} numberOfLines={1}>{b.batch_no}</Text>
-          <Text style={s.sub} numberOfLines={1}>{b.product_name}</Text>
+          <Text style={s.sub} numberOfLines={1}>{b.bat_no && b.bat_no !== b.batch_no ? `${b.product_name} · ${b.bat_no}` : b.product_name}</Text>
         </View>
         <Chip st={st} />
       </View>
@@ -198,7 +200,7 @@ function BatchHeader({ b, onBack }) {
             <Text style={s.bhNo} numberOfLines={1}>{b.batch_no}</Text>
             <Chip st={st} />
           </View>
-          <Text style={s.sub} numberOfLines={1}>{b.product_name}</Text>
+          <Text style={s.sub} numberOfLines={1}>{b.bat_no && b.bat_no !== b.batch_no ? `${b.product_name} · ${b.bat_no}` : b.product_name}</Text>
           <View style={{ marginTop: 8 }}><ProgressBar pct={pctOf(b)} color={tint} /></View>
           <Text style={s.pbText}>{`${fmt(b.bundled_pcs)} of ${fmt(b.packed_pcs)} packets bundled (${pctOf(b)} %)`}</Text>
         </View>
@@ -324,7 +326,7 @@ export default function BundlingListScreen() {
   useEffect(() => { const t = setInterval(() => load(true), 20000); return () => clearInterval(t); }, [load]);   // other users' entries
 
   const q = dSearch.trim().toLowerCase();
-  const searched = useMemo(() => (batches || []).filter((b) => !q || `${b.batch_no} ${b.product_name}`.toLowerCase().includes(q)), [batches, q]);
+  const searched = useMemo(() => (batches || []).filter((b) => !q || `${b.batch_no} ${b.bat_no || ''} ${b.product_name}`.toLowerCase().includes(q)), [batches, q]);
   const batchList = useMemo(() => searched.filter((b) => status === 'ALL' || b.status === status), [searched, status]);
   const countOf = (k) => searched.filter((b) => k === 'ALL' || b.status === k).length;
   const detail = selBatch && batches ? batches.find((b) => b.batch_id === selBatch) || null : null;
@@ -338,7 +340,8 @@ export default function BundlingListScreen() {
     toast('Bundling saved');
   };
   const openBatch = (b) => { setSelBatch(b.batch_id); setStatus('ALL'); };
-  const desc = tab === 'dashboard' ? 'Packed, bundled and remaining packets at a glance'
+  const desc = tab === 'history' ? 'Packed, bundled and not yet bundled packets, per batch and pack size'
+    : tab === 'dashboard' ? 'Packed, bundled and remaining packets at a glance'
     : detail ? 'Bundling entries of this batch'
       : `${batchList.length} ${batchList.length === 1 ? 'batch' : 'batches'} · bundle the packed packets into bags`;
 
@@ -355,7 +358,7 @@ export default function BundlingListScreen() {
     </Pressable>
   )}>
         <View style={s.tabs}>
-          {[{ value: 'dashboard', label: 'Dashboard', icon: 'view-dashboard-outline' }, { value: 'queue', label: 'Batches', icon: 'package-variant' }].map((x) => {
+          {[{ value: 'dashboard', label: 'Dashboard', icon: 'view-dashboard-outline' }, { value: 'queue', label: 'Batches', icon: 'package-variant' }, { value: 'history', label: 'History', icon: 'history' }].map((x) => {
             const on = tab === x.value;
             return (
               <Pressable key={x.value} onPress={() => { setTab(x.value); if (x.value === 'queue') setSelBatch(null); }} accessibilityRole="tab" accessibilityState={{ selected: on }}
@@ -371,7 +374,8 @@ export default function BundlingListScreen() {
         {tab === 'queue' && !detail && <FilterChips options={chips} value={status} onChange={setStatus} />}
       </PageToolbar>
 
-      {tab === 'dashboard' && batches ? <BundlingDashboard batches={searched} onOpen={(b) => { setTab('queue'); openBatch(b); }} />        : !batches && !error ? <LoadingView />
+      {tab === 'history' && batches ? <Container fill><BundlingHistory batches={searched} /></Container>
+        : tab === 'dashboard' && batches ? <BundlingDashboard batches={searched} onOpen={(b) => { setTab('queue'); openBatch(b); }} />        : !batches && !error ? <LoadingView />
           : error && !batches ? <EmptyView error={error} onRetry={() => load(false)} />
             : detail ? (
               <EntriesTable key={`e${detail.batch_id}-${bump}`} batchId={detail.batch_id} onOpen={setPhotos}

@@ -384,21 +384,10 @@ async function cancel(idRaw, body, userId, ip) {
 }
 
 // Batch gate: every recipe ingredient must be in stock for `kg` of product. Throws 409 with the short materials in `details`.
-async function assertReady(db, productId, kg, what) {
-  const chk = await materialCheck(db, productId, kg);
-  const short = chk.ingredients.filter((i) => i.has_qty && i.short > 0);
-  if (!short.length) return chk;
-  const e = new AppError(`Raw material is not enough for ${what} (${short.map((s) => `${s.material_name} short by ${s.short} ${s.unit}`).join(', ')}). `
-    + 'Finish the indent, PO and GRN for the short materials first, or make a smaller batch', 409);
-  e.errorCode = 'MATERIAL_SHORT';
-  e.details = short.map((s) => ({ material_id: s.material_id, material_name: s.material_name, unit: s.unit, required: s.required, in_stock: s.in_stock, short: s.short }));
-  throw e;
-}
-
 /**
  * Called by New Batch (batchService.start) inside its transaction, before the materials are issued: the new batch makes (part of) this request.
  *   batch = { id, product_id, planned_kg }  planned_kg = kg of this batch (the weighed total)
- *   The batch may be smaller than what is left; it may not be (noticeably) bigger. A batch can be linked once (409).
+ *   The batch may be smaller or bigger than what is left. A batch can be linked once (409).
  */
 async function linkBatch(conn, requestIdRaw, batch, userId = null) {
   const id = v.toId(requestIdRaw, 'production request');
@@ -410,10 +399,8 @@ async function linkBatch(conn, requestIdRaw, batch, userId = null) {
   const { remaining } = await remainingKg(conn, r);
   if (remaining <= KG_EPS) throw new AppError(`${r.request_no} is already fully batched`, 409);
   const kg = batch.planned_kg === undefined || batch.planned_kg === null ? remaining : S.r3(batch.planned_kg);
-  // weighing is never exact: up to 5% (at least 0.5 kg) above what is left is accepted
-  const allowed = S.r3(remaining + Math.max(0.5, remaining * 0.05));
-  if (kg > allowed) throw new AppError(`${r.request_no}: only ${remaining} kg is left to make, this batch is ${kg} kg. Make a smaller batch or change the request`, 409);
-  await assertReady(conn, r.product_id, kg, `this ${kg} kg batch of ${r.request_no}`);
+  // No upper limit and no recipe check: the operator enters what really goes in (order kg + wastage).
+  // Stock is checked when each material is issued.
   await conn.query('INSERT INTO production_request_batches (request_id, batch_id, planned_kg, created_by) VALUES (?,?,?,?)', [id, batch.id, Math.min(kg, remaining), userId]);
   if (!r.batch_id) await conn.query('UPDATE production_requests SET batch_id = ? WHERE id = ?', [batch.id, id]); // first batch (older screens read it)
   return r.request_no;
@@ -431,9 +418,7 @@ async function readiness(idRaw, q = {}) {
   const reasons = [];
   if (r.status !== 'ACTIVE') reasons.push('The request is cancelled');
   if (remaining <= KG_EPS) reasons.push('Everything is already batched');
-  else if (kg > S.r3(remaining + Math.max(0.5, remaining * 0.05))) reasons.push(`Only ${remaining} kg is left to make`);
   if (!chk.recipe) reasons.push('No active recipe');
-  chk.ingredients.filter((i) => i.has_qty && i.short > 0).forEach((i) => reasons.push(`${i.material_name} short by ${i.short} ${i.unit}`));
   return { request_id: id, request_no: r.request_no, planned_kg: Number(r.planned_kg), batched_kg: prog.batched_kg, remaining_kg: remaining, batch_kg: kg,
     check: chk, can_create_batch: !reasons.length, reasons };
 }
@@ -452,4 +437,4 @@ async function openForProduct(productIdRaw) {
   }).filter((r) => r.remaining_kg > KG_EPS);
 }
 
-module.exports = { list, getById, create, update, cancel, raiseIndent, linkBatch, readiness, openForProduct, openCount, materialCheck, assertReady, progress };
+module.exports = { list, getById, create, update, cancel, raiseIndent, linkBatch, readiness, openForProduct, openCount, materialCheck, progress };

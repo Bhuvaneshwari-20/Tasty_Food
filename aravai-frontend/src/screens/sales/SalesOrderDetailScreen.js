@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { View, ScrollView, Pressable, StyleSheet } from 'react-native';
+import { View, ScrollView, Pressable, StyleSheet, Platform } from 'react-native';
 import { Text } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
@@ -18,7 +18,8 @@ import { Figure } from '../../components/purchase/FormParts';
 import SalesOrderFormModal from '../../components/sales/SalesOrderFormModal';
 import InvoiceFormModal from '../../components/sales/InvoiceFormModal';
 import ProductionRequestFormModal from '../../components/sales/ProductionRequestFormModal';
-import { salesStatusOf, taxLabel, kgText, creditLimitError } from '../../sales';
+import { salesStatusOf, taxLabel, kgText, creditLimitError, lineRate, bagText, paidText } from '../../sales';
+import { printOrder } from '../../salesPrint';
 import { COLORS, money } from '../../theme';
 
 const OPEN = ['ACCEPTED', 'PARTIALLY_DELIVERED'];
@@ -74,6 +75,7 @@ export default function SalesOrderDetailScreen({ route, navigation }) {
 
   const actions = (
     <>
+      {Platform.OS === 'web' && <ActionBtn outline icon="printer" label="Print" onPress={() => printOrder(o)} />}
       {['PENDING', 'REJECTED'].includes(o.status) && can('sales_order', 'edit') && <ActionBtn outline icon="pencil" label={o.status === 'REJECTED' ? 'Edit & resubmit' : 'Edit'} onPress={() => setModal({ kind: 'edit' })} />}
       {o.status === 'PENDING' && can('sales_order', 'approve') && <ActionBtn outline icon="close-octagon" color={COLORS.danger} label="Reject" onPress={() => decide(false)} />}
       {o.status === 'PENDING' && can('sales_order', 'approve') && <ActionBtn icon="check-decagram" color={COLORS.ok} label="Accept Order" onPress={() => decide(true)} />}
@@ -98,13 +100,13 @@ export default function SalesOrderDetailScreen({ route, navigation }) {
   }
 
   const itemCols = [
-    { key: 'p', label: 'Product', flex: 1.8, width: 170, render: (l) => <View><Text style={s.item}>{l.product_name}</Text><Text style={s.sub}>{`${l.packing_size_label} · MRP ${money(l.mrp)}`}</Text></View> },
-    { key: 'quantity', label: 'Ordered', flex: 0.9, width: 80, align: 'right', bold: true, render: (l) => `${l.quantity}` },
-    { key: 'delivered_qty', label: 'Delivered', flex: 0.9, width: 80, align: 'right', render: (l) => `${l.delivered_qty}`, color: (l) => (l.delivered_qty > 0 ? COLORS.ok : COLORS.text) },
-    { key: 'pending_qty', label: 'Pending', flex: 0.9, width: 80, align: 'right', bold: true, render: (l) => `${l.pending_qty}`, color: (l) => (l.pending_qty > 0 ? COLORS.warn : COLORS.ok) },
-    open && { key: 'in_stock', label: 'In stock', flex: 0.9, width: 80, align: 'right', render: (l) => `${l.in_stock}` },
+    { key: 'p', label: 'Product', flex: 1.8, width: 170, render: (l) => <View><Text style={s.item}>{`${l.product_name}${l.is_free ? ' (Free)' : ''}`}</Text><Text style={s.sub}>{`${l.packing_size_label} · MRP ${money(l.mrp)}`}</Text></View> },
+    { key: 'quantity', label: 'Ordered', flex: 1.5, width: 140, align: 'right', bold: true, render: (l) => <Qty main={paidText(l)} free={l.free_qty} sub={`${l.total_qty} pkt · ${kgText(l.total_kg)}`} /> },
+    { key: 'delivered_qty', label: 'Delivered', flex: 0.9, width: 80, align: 'right', render: (l) => `${l.delivered_qty + l.delivered_free}`, color: (l) => (l.delivered_qty + l.delivered_free > 0 ? COLORS.ok : COLORS.text) },
+    { key: 'pending_qty', label: 'Pending', flex: 0.9, width: 80, align: 'right', bold: true, render: (l) => `${l.pending_total}`, color: (l) => (l.pending_total > 0 ? COLORS.warn : COLORS.ok) },
+    open && { key: 'in_stock', label: 'In stock', flex: 1.2, width: 130, align: 'right', render: (l) => bagText(l.in_stock, l.pcs_per_bundle) },
     open && { key: 'shortage', label: 'Short', flex: 1, width: 95, align: 'right', bold: true, render: (l) => (l.shortage ? `${l.shortage} (${kgText(l.shortage_kg)})` : '-'), color: (l) => (l.shortage ? COLORS.danger : COLORS.ok) },
-    { key: 'rate', label: 'Rate', flex: 0.9, width: 85, align: 'right', render: (l) => `${money(l.rate)}${l.disc_percent ? ` -${l.disc_percent}%` : ''}` },
+    { key: 'rate', label: 'Rate', flex: 1.2, width: 130, align: 'right', render: lineRate },
     { key: 'line_total', label: 'Total', flex: 1.1, width: 105, align: 'right', bold: true, render: (l) => money(l.line_total) },
   ].filter(Boolean);
 
@@ -193,6 +195,17 @@ export default function SalesOrderDetailScreen({ route, navigation }) {
       <ReasonDialog visible={modal?.kind === 'reason'} title={modal?.title} message={modal?.message} label={modal?.label} required={modal?.required}
         confirmText={modal?.confirmText} color={modal?.color} icon={modal?.icon} onDismiss={close}
         onConfirm={async (t) => { const m = modal; const r = await m.run(t); if (r !== SWITCHED) done(m.msg); }} />
+    </View>
+  );
+}
+
+// ordered quantity: paid bags + packets, free packets, total
+function Qty({ main, free, sub }) {
+  return (
+    <View style={{ alignItems: 'flex-end' }}>
+      <Text style={s.item}>{main}</Text>
+      {!!free && <Text style={[s.sub, { color: COLORS.info }]}>{`+ ${free} free`}</Text>}
+      <Text style={s.sub}>{sub}</Text>
     </View>
   );
 }

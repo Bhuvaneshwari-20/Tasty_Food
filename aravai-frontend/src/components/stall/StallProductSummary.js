@@ -3,7 +3,7 @@ import { View, StyleSheet } from 'react-native';
 import { Text } from 'react-native-paper';
 import LinesTable from '../purchase/LinesTable';
 import { n, pendingOf } from '../../stall';
-import { COLORS, fmt, money } from '../../theme';
+import { COLORS, VIEW, fmt, money } from '../../theme';
 
 // Product-wise quantities of one stall: issued / sold / returned / still at the stall / price / sales amount.
 // items: stall.items  [{ id, product_name, packing_size_label, batch_no, issued, sold, returned, pending, selling_price, sales_amount }]
@@ -39,7 +39,7 @@ export default function StallProductSummary({ items = [], empty = 'Nothing issue
 const s = StyleSheet.create({
   item: { fontSize: 13.5, fontWeight: '800', color: COLORS.text },
   sub: { fontSize: 12, color: COLORS.grey, fontWeight: '600', marginTop: 1 },
-  foot: { padding: 12, borderTopWidth: 1, borderTopColor: COLORS.border, backgroundColor: COLORS.surface2 },
-  footL: { fontSize: 11.5, fontWeight: '700', color: COLORS.grey, letterSpacing: 0.5, textTransform: 'uppercase' },
+  foot: { padding: 12, borderTopWidth: 1, borderTopColor: VIEW.border, backgroundColor: VIEW.soft },
+  footL: { fontSize: 11.5, fontWeight: '800', color: VIEW.main, letterSpacing: 0.5, textTransform: 'uppercase' },
   footV: { fontSize: 13, fontWeight: '700', color: COLORS.text, marginTop: 3, fontVariant: ['tabular-nums'] },
 });

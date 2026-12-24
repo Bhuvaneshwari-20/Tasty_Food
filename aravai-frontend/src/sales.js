@@ -2,7 +2,9 @@
 //   Customer -> Sales Order -> (stock?) Invoice  |  (short) Production Request -> (ingredients short) Purchase Indent
 //   -> Customer Receipt.  Finished Goods stock and the Business Report.
 import { useCallback, useEffect, useState } from 'react';
-import api from './api';
+import api, { getToken } from './api';
+import { API_URL } from './config';
+import { buildImageForm, uploadCfg } from './weighing';
 
 // status -> label + Badge tone, per document
 export const SALES_STATUS = {
@@ -41,6 +43,63 @@ export const taxLabel = (t) => (TAX_TYPES.find((x) => x.value === t) || {}).labe
 // rate before GST that gives the MRP after GST (default selling rate)
 export const rateFromMrp = (mrp, gst) => Math.round((Number(mrp || 0) / (1 + Number(gst || 0) / 100)) * 100) / 100;
 export const packLabel = (p) => `${p.product_name} · ${p.packing_size_label}`;
+// a selling rate can have 4 decimals (2.9394): never show it rounded to 2
+export const rateText = (n) => `₹ ${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
+// "(Free)" = an older document where the free packets are a line of their own; now they are on the paid line (free_qty)
+export const lineName = (l) => `${l.product_name} · ${l.packing_size_label}${l.is_free ? ' (Free)' : ''}`;
+
+/* ---------- bags ----------  stock and quantities are always packets; bags are only another way to read / type them */
+const round2 = (n) => Math.round(Number(n || 0) * 100) / 100;
+const nf = (n) => Number(n || 0).toLocaleString('en-IN');
+// 900 packets, 400 per bag -> "2 bags + 100 pkts"
+export const bagText = (qty, pcs) => {
+  const q = Number(qty || 0);
+  if (!(pcs > 0)) return `${nf(q)} pkts`;
+  const b = Math.floor(q / pcs); const o = q % pcs;
+  const bags = `${nf(b)} bag${b === 1 ? '' : 's'}`;
+  return b && o ? `${bags} + ${nf(o)} pkts` : b ? bags : `${nf(o)} pkts`;
+};
+export const kgOf = (qty, grams) => Math.round(Number(qty || 0) * Number(grams || 0)) / 1000;
+export const FREE_VALUE_DEFAULT = 10;   // Rs per bag of free packets; the server's value comes with /sales/lookups
+export const defaultFreeValue = (free, pcs, perBag = FREE_VALUE_DEFAULT) => (pcs > 0 && free > 0 ? round2((perBag * free) / pcs) : 0);
+// same maths as the server (utils/salesCommon.js priceSaleLine) - only used to preview while typing
+export function priceSaleLine({ qty, bagRate, pcs, rate, disc = 0, gst = 0, freeValue = 0 }) {
+  const gross = pcs > 0 && bagRate !== null && bagRate !== undefined ? round2((qty * Number(bagRate)) / pcs) : round2(qty * Number(rate || 0));
+  const discount = round2(gross * (Number(disc || 0) / 100));
+  const taxable = round2(gross - discount + Number(freeValue || 0));
+  const tax = round2(taxable * (Number(gst || 0) / 100));
+  return { gross, discount, taxable, gst: tax, total: round2(taxable + tax) };
+}
+export const pricePart = (l, qty, freeValue) => priceSaleLine({ qty, freeValue, bagRate: l.bag_rate, pcs: l.pcs_per_bag, rate: l.rate, disc: l.disc_percent, gst: l.gst_percent });
+export const freeValuePart = (l, free, leftQty, leftValue) => (free <= 0 ? 0 : free >= leftQty ? round2(leftValue) : Math.min(round2((Number(l.free_value) * free) / l.free_qty), round2(leftValue)));
+// "₹ 2,000.00 / bag" or, for a line without a bag size, "₹ 2.9394"
+export const lineRate = (l) => `${l.bag_rate !== null && l.bag_rate !== undefined ? `${rateText(l.bag_rate)} / bag` : rateText(l.rate)}${l.disc_percent ? ` -${l.disc_percent}%` : ''}`;
+// "2 bags + 100 pkts" of the paid packets of a saved line
+export const paidText = (l) => bagText(l.quantity, l.pcs_per_bag);
+
+/* ---------- e-Way Bill + proof of delivery ---------- */
+export const POD_CONDITIONS = [
+  { value: 'GOOD', label: 'Good condition' }, { value: 'SHORT', label: 'Received short' },
+  { value: 'DAMAGED', label: 'Received damaged' }, { value: 'INTERCHANGED', label: 'Product interchanged' },
+];
+export const conditionLabel = (c) => (POD_CONDITIONS.find((x) => x.value === c) || {}).label || null;
+// same rules as the server: number, date and valid until go together. required = the e-Way Bill form itself
+export const ewayErrors = (f, required) => {
+  const e = {};
+  if (!f.eway_no) { if (required) e.eway_no = 'Enter the number'; return e; }
+  if (!/^[0-9]{12}$/.test(f.eway_no)) e.eway_no = '12 digits';
+  if (!f.eway_date) e.eway_date = 'Enter the date';
+  if (!f.eway_valid_until) e.eway_valid_until = 'Enter the date';
+  else if (f.eway_date && f.eway_valid_until < f.eway_date) e.eway_valid_until = 'Before the e-Way Bill date';
+  return e;
+};
+// kind = 'eway' | 'pod'
+export async function uploadDispatchPhoto(id, kind, uri) {
+  return (await api.post(`/sales/dispatches/${id}/photo/${kind}`, await buildImageForm(uri), uploadCfg)).data.data;
+}
+// v changes after each upload, so a replaced photo is loaded again
+export const dispatchPhotoUri = (id, kind, v = 0) => `${API_URL}/sales/dispatches/${id}/photo/${kind}/file?v=${v}&token=${encodeURIComponent(getToken() || '')}`;
+
 export const kgText = (n) => `${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 3 })} kg`;
 export const pktText = (n) => `${Number(n || 0).toLocaleString('en-IN')} pkt`;
 

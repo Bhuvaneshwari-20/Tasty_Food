@@ -502,8 +502,7 @@ setRemoved({}); setPairs([]);
         )}
 
         {!!preset && !!recipe && (
-          <InfoBox tone="ok" text={`For production request ${preset.requestNo}: ${fmt(preset.plannedKg)} kg still to make (this batch may be smaller; make the rest in another batch). For ${fmt(preset.plannedKg)} kg the recipe needs: ${active
-            .map((i) => `${i.material_name} ${preset.required && preset.required[i.material_id] != null ? fmt(preset.required[i.material_id]) : '-'} kg`).join(', ')}. Weigh and enter the actual quantities below.`} />
+          <InfoBox tone="ok" text={`For production request ${preset.requestNo}: ${fmt(preset.plannedKg)} kg still to make. Weigh and enter what you actually put in. It can be more than this to cover wastage, or less.`} />
         )}
         {loadingRecipe && (
           <View style={{ alignItems: 'center', margin: 16 }}>

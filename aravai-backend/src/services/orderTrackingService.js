@@ -69,7 +69,7 @@ async function load(ids) {
     `SELECT o.id, o.order_no, o.order_date, o.delivery_date, o.status, o.total_amount, o.customer_id, c.customer_name, c.mobile AS customer_mobile, c.city AS customer_city
        FROM sales_orders o JOIN customers c ON c.id = o.customer_id WHERE o.id IN (?) ORDER BY o.id DESC`, [ids]);
   const [lines] = await pool.query(
-    `SELECT d.id, d.order_id, d.product_id, d.packing_rate_id, d.quantity, p.product_name, r.packing_size_label, r.weight_grams
+    `SELECT d.id, d.order_id, d.product_id, d.packing_rate_id, d.quantity + d.free_qty AS quantity, d.is_free, p.product_name, r.packing_size_label, r.weight_grams
        FROM sales_order_details d JOIN product_master p ON p.id = d.product_id JOIN product_packing_rates r ON r.id = d.packing_rate_id
       WHERE d.order_id IN (?) ORDER BY d.id`, [ids]);
   const lineIds = lines.map((l) => l.id);
@@ -143,6 +143,7 @@ function build(h, D) {
   const waiting = h.status === 'PENDING';
   const open = S.ORDER_OPEN.includes(h.status);
 
+  const stockLeft = new Map(D.stock);   // paid line first, then the free line of the same pack size
   const L = lines.map((l) => {
     const inv = D.invoiced.get(l.id) || 0;
     const s = D.sent.get(l.id) || { sent: 0, delivered: 0 };
@@ -150,8 +151,9 @@ function build(h, D) {
     const ordered = num(l.quantity);
     const eff = closed ? inv : ordered;                       // a short-closed order only needs what was invoiced
     const pending = Math.max(eff - inv, 0);
-    const inStock = D.stock.get(l.packing_rate_id) || 0;
-    return { id: l.id, product_name: l.product_name, pack: l.packing_size_label, ordered, invoiced: inv, dispatched: num(s.sent), delivered: num(s.delivered),
+    const inStock = stockLeft.get(l.packing_rate_id) || 0;
+    stockLeft.set(l.packing_rate_id, Math.max(inStock - pending, 0));
+    return { id: l.id, product_name: l.product_name, pack: l.packing_size_label, is_free: Number(l.is_free) === 1, ordered, invoiced: inv, dispatched: num(s.sent), delivered: num(s.delivered),
       returned_unsent: back, to_invoice: pending, in_stock: inStock, short: Math.max(pending - inStock, 0), eff };
   });
   const tot = (k) => L.reduce((t, l) => t + num(l[k]), 0);

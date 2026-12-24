@@ -98,6 +98,9 @@ function buildTimeline(b, d) {
     const skipped = (k) => (k === 'FILTERING' && !has.FILTERING) || (k === 'LAB_TESTING' && !has.LAB_TESTING);
   // raw numbers of every step: input comes from the previous step's output
   const f = d.filtering[0];
+  // powder kept / left as remaining masala leaves the batch as product too: it is not a packing loss
+  const loose = d.loose || [];
+  const looseKg = r3(loose.reduce((s, r) => s + num(r.quantity_kg), 0));
   const raw = {
     BATCHING: { out: weighed || null, started: b.created_at, ended: b.batching_completed_at },
     FILTERING: f ? { out: num(f.output_weight), started: f.start_time, ended: f.end_time } : { out: null },
@@ -115,8 +118,8 @@ function buildTimeline(b, d) {
     },
         LAB_TESTING: { out: null, started: min(lt.map((x) => x.started_at)), ended: max(lt.map((x) => x.approved_at)) },
     PACKING: {
-      out: d.packing.length ? r3(d.packing.reduce((s, r) => s + num(r.accepted_weight), 0)) : null,
-      started: min(d.packing.map((r) => r.packing_date)), ended: max(d.packing.map((r) => r.packing_date)),
+      out: d.packing.length || looseKg > 0 ? r3(d.packing.reduce((s, r) => s + num(r.accepted_weight), 0) + looseKg) : null,
+      started: min(d.packing.concat(loose).map((r) => r.packing_date)), ended: max(d.packing.concat(loose).map((r) => r.packing_date)),
     },
   };
   const operators = {
@@ -168,7 +171,7 @@ function buildTimeline(b, d) {
     if (s.key === 'PACKING') lines = d.packing.map((x) => ({
       label: x.sku_code || `${x.bag_size_grams} g`,
       value: `${num(x.accepted_bag_count)} bags OK · ${num(x.rejected_bag_count)} rejected · ${r3(num(x.total_packing_weight))} kg`,
-    }));
+    })).concat(looseKg > 0 ? [{ label: 'Remaining masala (loose)', value: `${looseKg} kg` }] : []);
 
     return {
       key: s.key, label: s.label, status, on_hold: status === 'CURRENT' && b.status === 'ON_HOLD',
@@ -179,7 +182,7 @@ function buildTimeline(b, d) {
     };
   });
 
-  const packedKg = has.PACKING ? raw.PACKING.out : null;
+  const packedKg = has.PACKING ? r3(raw.PACKING.out - looseKg) : null;
   const acceptedBags = d.packing.reduce((s, r) => s + num(r.accepted_bag_count), 0);
   const rejectedBags = d.packing.reduce((s, r) => s + num(r.rejected_bag_count), 0);
   return {
@@ -191,8 +194,8 @@ function buildTimeline(b, d) {
     },
     steps,
     totals: {
-      weighed_kg: weighed || null, packed_kg: packedKg, accepted_bags: acceptedBags, rejected_bags: rejectedBags,
-      yield_pct: weighed > 0 && packedKg !== null ? r2((packedKg / weighed) * 100) : null,
+      weighed_kg: weighed || null, packed_kg: packedKg, loose_kg: looseKg, accepted_bags: acceptedBags, rejected_bags: rejectedBags,
+      yield_pct: weighed > 0 && raw.PACKING.out !== null ? r2((raw.PACKING.out / weighed) * 100) : null,
       wastage_kg: r3(num(b.total_wastage_kg)), roasting_loss_limit: ROAST_LOSS_ALERT,
     },
   };
@@ -229,12 +232,14 @@ async function detail(idRaw) {
             pk.total_packing_weight, pk.rejected_weight, pk.accepted_weight, pr.sku_code, u.full_name AS operator_name
        FROM packing_details pk LEFT JOIN product_packing_rates pr ON pr.id = pk.packing_rate_id LEFT JOIN users u ON u.id = pk.operator_id
       WHERE pk.batch_id = ? AND pk.status <> 'CANCELLED' ORDER BY pk.id`, [id]);
+  const [loose] = await pool.query(
+    "SELECT quantity_kg, DATE_FORMAT(created_at, '%Y-%m-%d') AS packing_date FROM loose_masala WHERE batch_id = ? ORDER BY id", [id]);
   const [lab_testing] = await pool.query(
     `SELECT t.id, t.test_no, t.attempt_no, t.result, t.started_at, t.approved_at, t.qc_approved_qty, tu.full_name AS tested_by_name
        FROM lab_tests t LEFT JOIN users tu ON tu.id = t.tested_by
       WHERE t.batch_id = ? AND t.stage = 'FINISHED_PRODUCT' ORDER BY t.id`, [id]);
 
-    return buildTimeline(b, { batching, filtering, roasting, grinding, blending, packing, lab_testing });
+    return buildTimeline(b, { batching, filtering, roasting, grinding, blending, packing, loose, lab_testing });
 }
 
 
