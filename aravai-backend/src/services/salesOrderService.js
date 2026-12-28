@@ -292,13 +292,38 @@ async function decide(idRaw, body, user, ip) {
   return result;
 }
 
-// Accepted order: stock short -> tell production how many kg to make, otherwise tell sales to invoice
+// What the accepted orders still need of a product, after the packets in stock. Used in Batching: "orders need 20 kg".
+// The operator types what he really puts in (e.g. 23 kg); the difference is the extra for wastage.
+async function batchNeed(productIdRaw) {
+  const productId = v.toId(productIdRaw, 'product');
+  const [packs] = await pool.query('SELECT id, packing_size_label, weight_grams FROM product_packing_rates WHERE product_id = ?', [productId]);
+  const ids = packs.map((p) => p.id);
+  const stock = await fg.availableByRate(pool, ids);
+  const demand = await fg.demandByRate(pool, ids);
+  const sizes = packs.map((p) => {
+    const packets = Math.max((demand.get(p.id) || 0) - (stock.get(p.id) || 0), 0);
+    return { packing_size_label: p.packing_size_label, packets, kg: S.r3(packets * S.packKg(p.weight_grams)) };
+  }).filter((x) => x.packets > 0);
+  // batches of this product that are already running: maybe nothing more has to be made
+  const [[run]] = await pool.query("SELECT COALESCE(SUM(planned_qty_kg), 0) AS kg, COUNT(*) AS c FROM batch_master WHERE product_id = ? AND status = 'IN_PROGRESS'", [productId]);
+  return { need_kg: S.r3(sizes.reduce((a, x) => a + x.kg, 0)), sizes, running_kg: S.r3(run.kg), running_batches: Number(run.c) };
+}
+
+// Accepted order: stock short -> tell production how many kg to make, otherwise tell sales to invoice.
+// Packets that other accepted orders are waiting for are not counted as free stock.
 async function notifyAccepted(o) {
   const { notify } = require('./notificationService');
   const short = new Map(); // product -> { packets, kg }
-  o.lines.filter((l) => l.shortage > 0).forEach((l) => {
+  const others = await fg.demandByRate(pool, o.lines.map((l) => l.packing_rate_id), o.id);
+  const left = new Map(); // pack size -> packets this order can really take
+  o.lines.forEach((l) => {
+    const k = l.packing_rate_id;
+    if (!left.has(k)) left.set(k, Math.max(l.stock_total - (others.get(k) || 0), 0));
+    const packets = Math.max(l.pending_total - left.get(k), 0);
+    left.set(k, Math.max(left.get(k) - l.pending_total, 0));
+    if (!packets) return;
     const x = short.get(l.product_name) || { packets: 0, kg: 0 };
-    x.packets += l.shortage; x.kg = S.r3(x.kg + l.shortage_kg);
+    x.packets += packets; x.kg = S.r3(x.kg + packets * S.packKg(l.weight_grams));
     short.set(l.product_name, x);
   });
   const base = { screen: 'SalesOrderDetail', params: { id: o.id } };
@@ -356,4 +381,4 @@ async function close(idRaw, body, userId, ip) {
   });
 }
 
-module.exports = { list, getById, create, update, decide, cancel, close, refreshDelivery, loadLines, deliveredByLine };
+module.exports = { list, getById, create, update, decide, cancel, close, refreshDelivery, loadLines, deliveredByLine, batchNeed };

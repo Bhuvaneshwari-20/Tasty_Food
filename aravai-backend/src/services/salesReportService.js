@@ -18,8 +18,9 @@ async function lookups() {
   const [customers] = await pool.query(
     `SELECT id, customer_code, customer_name, customer_type, mobile, city, state, gstin, tax_type, credit_days, credit_limit, address FROM customers WHERE is_active = 1 ORDER BY customer_name`);
   const [packs] = await pool.query(
-    `SELECT r.id AS packing_rate_id, r.sku_code, r.packing_size_label, r.weight_grams, r.mrp, r.pcs_per_bundle, r.bag_rate, p.id AS product_id, p.product_name, p.product_code, p.gst_percent, ${S.HSN_SQL} AS hsn_code
-       FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id
+    `SELECT r.id AS packing_rate_id, r.sku_code, r.packing_size_label, r.weight_grams, r.mrp, r.pcs_per_bundle, r.bag_rate, p.id AS product_id, p.product_name, p.product_code, p.gst_percent, ${S.HSN_SQL} AS hsn_code,
+            f.buy_qty AS free_buy_qty, f.free_qty AS free_give_qty
+       FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id LEFT JOIN free_pcs_rules f ON f.packing_rate_id = r.id
       WHERE r.is_active = 1 AND p.is_active = 1 ORDER BY p.product_name, r.weight_grams`);
   const stock = await fg.availableByRate(pool, packs.map((x) => x.packing_rate_id));
   const [products] = await pool.query(

@@ -11,7 +11,9 @@ import SelectField from '../../components/SelectField';
 import EmptyView from '../../components/EmptyView';
 import ModalShell from '../../components/ModalShell';
 import { GradBar } from '../../components/ViewParts';
-import { VIEW } from '../../theme';
+import { VIEW, COLORS } from '../../theme';
+import FilterChips from '../../components/FilterChips';
+import CustomerSalesReport from '../../components/sales/CustomerSalesReport';
 
 /* Orders & Dispatch Details: choose dates + customer, press "View Report".
  * Two views: Customer-wise (one row per customer: orders, dispatch status, deliveries) and Date-wise
@@ -182,7 +184,20 @@ function OrderCard({ o, onOpen }) {
   );
 }
 
+const PAGES = [{ value: 'orders', label: 'Orders & Dispatch' }, { value: 'customers', label: 'Customer sales' }];
+// Sales Reports: the two reports share this page, so no new route is needed
 export default function OrderDispatchReportScreen({ navigation }) {
+  const [page, setPage] = useState('orders');
+  const { pad } = useLayout();
+  return (
+    <View style={{ flex: 1, backgroundColor: PAGE }}>
+      <View style={{ paddingHorizontal: pad, paddingTop: 8, backgroundColor: COLORS.surface, borderBottomWidth: 1, borderBottomColor: COLORS.border }}><FilterChips value={page} onChange={setPage} options={PAGES} /></View>
+      {page === 'customers' ? <CustomerSalesReport /> : <OrderDispatchReport navigation={navigation} />}
+    </View>
+  );
+}
+
+function OrderDispatchReport({ navigation }) {
   const { can } = useAuth();
   const { toast } = useUi();
   const { pad } = useLayout();

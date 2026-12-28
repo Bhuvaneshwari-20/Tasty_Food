@@ -22,6 +22,8 @@ const n2 = (n) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits
 const decimal = (t) => { const x = t.replace(/[^0-9.]/g, ''); const i = x.indexOf('.'); return i < 0 ? x : x.slice(0, i + 1) + x.slice(i + 1).replace(/\./g, ''); };
 // the row on top: quantity (bags, 0.5 = half a bag) and pieces (packets) follow each other; pieces is what counts
 const blankEntry = () => ({ ...blank(), quantity: '', pieces: '' });
+// free pieces from the Free Pcs Rules: buy 10 free 1 -> 200 pieces get 20
+const ruleFree = (p, pieces) => (p && p.free_buy_qty > 0 ? Math.floor(num(pieces) / p.free_buy_qty) * p.free_give_qty : 0);
 
 // one input of the entry row. The label sits on the border and the height is the same as the dropdown and date boxes beside it.
 function Cell({ label, value, onChange, error, hint, digits, onEnter, width = 96 }) {
@@ -104,17 +106,20 @@ export default function SalesOrderFormModal({ visible, id, customerId, onDismiss
   const customer = (lk?.customers || []).find((c) => c.id === f.customer_id);
   const setE = (k) => (val) => { setEntry((p) => ({ ...p, [k]: val })); setErrors((p) => ({ ...p, entry: undefined, items: undefined })); };
   const pcsOf = (rid) => packOf(rid)?.pcs_per_bundle || null;
+  // free pieces follow the rule until the user types his own (freeTyped)
+  const withFree = (p) => (p.freeTyped ? p : { ...p, free: str(ruleFree(packOf(p.packing_rate_id), p.pieces)), free_value: null });
+  const setFree = (val) => { setE('free')(val); setEntry((p) => ({ ...p, freeTyped: true })); };
   // quantity (bags) <-> pieces
-  const setQuantity = (val) => setEntry((p) => { const pcs = pcsOf(p.packing_rate_id); return { ...p, quantity: val, pieces: pcs && num(val) ? String(r3(num(val) * pcs)) : '' }; });
-  const setPieces = (val) => setEntry((p) => { const pcs = pcsOf(p.packing_rate_id); return { ...p, pieces: val, quantity: pcs && num(val) ? String(r3(num(val) / pcs)) : '' }; });
+  const setQuantity = (val) => setEntry((p) => { const pcs = pcsOf(p.packing_rate_id); return withFree({ ...p, quantity: val, pieces: pcs && num(val) ? String(r3(num(val) * pcs)) : '' }); });
+  const setPieces = (val) => setEntry((p) => { const pcs = pcsOf(p.packing_rate_id); return withFree({ ...p, pieces: val, quantity: pcs && num(val) ? String(r3(num(val) / pcs)) : '' }); });
   const pickPack = (rid) => {
     const p = packOf(rid);
     const pcs = p?.pcs_per_bundle;
     setErrors((x) => ({ ...x, entry: undefined }));
-    setEntry((l) => ({ ...l, packing_rate_id: rid, quantity: pcs && num(l.pieces) ? String(r3(num(l.pieces) / pcs)) : '', free_value: null, bag_rate: p ? str(p.bag_rate) : '',
+    setEntry((l) => withFree({ ...l, freeTyped: false, packing_rate_id: rid, quantity: pcs && num(l.pieces) ? String(r3(num(l.pieces) / pcs)) : '', free_value: null, bag_rate: p ? str(p.bag_rate) : '',
       rate: p ? String(rateFromMrp(p.mrp, p.gst_percent)) : '', gst_percent: p ? String(p.gst_percent) : '' }));
   };
-  const toLine = ({ quantity: _bags, pieces, ...l }) => {
+  const toLine = ({ quantity: _bags, pieces, freeTyped: _typed, ...l }) => {
     const pcs = pcsOf(l.packing_rate_id);
     const q = num(pieces);
     return { ...l, bags: pcs ? str(Math.floor(q / pcs)) : '', loose: str(pcs ? r3(q % pcs) : q) };
@@ -137,7 +142,8 @@ export default function SalesOrderFormModal({ visible, id, customerId, onDismiss
   const selectItem = (i) => {
     const l = lines[i]; const pcs = pcsOf(l.packing_rate_id);
     const q = (pcs ? num(l.bags) * pcs : 0) + num(l.loose);
-    setEntry({ ...l, pieces: String(q), quantity: pcs ? String(r3(q / pcs)) : '' }); setEditing(i); setErrors({});
+    // free pieces that are not what the rule gives were typed by the user: keep them
+    setEntry({ ...l, freeTyped: num(l.free) !== ruleFree(packOf(l.packing_rate_id), q), pieces: String(q), quantity: pcs ? String(r3(q / pcs)) : '' }); setEditing(i); setErrors({});
   };
   const deleteItem = (i) => { setLines((ls) => ls.filter((_, j) => j !== i)); if (editing !== null) clearEntry(); };
   const deleteFree = (i) => { setLines((ls) => ls.map((l, j) => (j === i ? { ...l, free: '', free_value: null } : l))); if (editing === i) clearEntry(); };
@@ -215,7 +221,8 @@ export default function SalesOrderFormModal({ visible, id, customerId, onDismiss
             </View>
             {(!now.p || now.pcs) && <Cell label="Bags" value={entry.quantity} onChange={setQuantity} onEnter={addItem} hint={now.pcs ? `${now.pcs} pcs / bag` : ''} />}
             <Cell label="Pieces *" value={entry.pieces} onChange={setPieces} error={errors.entry?.pieces} digits onEnter={addItem} hint={now.p && !now.pcs ? 'Bag size not set' : ''} />
-            <Cell label="Free pieces" value={entry.free} onChange={setE('free')} digits onEnter={addItem} />
+            <Cell label="Free pieces" value={entry.free} onChange={setFree} digits onEnter={addItem}
+              hint={now.p?.free_buy_qty > 0 ? `Buy ${now.p.free_buy_qty}, free ${now.p.free_give_qty}` : ''} />
             {!!now.free && <Cell label="Free value ₹" value={entry.free_value ?? String(now.freeValue)} onChange={setE('free_value')} onEnter={addItem} />}
             {!now.p || now.pcs
               ? <Cell label="Rate / bag *" value={entry.bag_rate} onChange={setE('bag_rate')} error={errors.entry?.rate} onEnter={addItem} width={112} hint={now.pcs && num(entry.bag_rate) ? `= ${money(num(entry.bag_rate) / now.pcs)} / piece` : ''} />

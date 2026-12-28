@@ -49,7 +49,7 @@ export const MENU = [
   M('production_request', 'Product Preparation', 'ProductionRequestList'),
   M('sales_invoice', 'Invoices', 'InvoiceList'),
   M('sales_dispatch', 'Dispatch', 'DispatchList'),
-  M('order_dispatch', 'Orders & Dispatch', 'OrderDispatchReport'),
+  M('order_dispatch', 'Sales Reports', 'OrderDispatchReport'),   // tabs: Orders & Dispatch | Customer sales (+ B2B / B2C / free pcs)
   M('order_tracking', 'Order Tracking', 'OrderTrackingList'),         // follows the Sales Orders right (AuthContext FOLLOWS)
 
   M('sales_return', 'Sales Return', 'ReturnList'),                   // customer returns against an invoice (GST credit note)

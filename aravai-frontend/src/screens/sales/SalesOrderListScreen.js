@@ -11,6 +11,8 @@ import Badge from '../../components/Badge';
 import DataTable, { CellMain, CellSub } from '../../components/ui/DataTable';
 import StatusFilter from '../../components/purchase/StatusFilter';
 import SalesOrderFormModal from '../../components/sales/SalesOrderFormModal';
+import FreePcsRulesModal from '../../components/sales/FreePcsRulesModal';
+import { ActionBtn } from '../../components/DetailLayout';
 import { salesStatusOf } from '../../sales';
 import { COLORS, colorFor, money } from '../../theme';
 
@@ -29,6 +31,7 @@ export default function SalesOrderListScreen({ navigation }) {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
   const [showForm, setShowForm] = useState(false);
+  const [showFree, setShowFree] = useState(false);
   const dSearch = useDebounce(search, 400);
   const list = usePagedList('/sales/orders', { search: dSearch || undefined, status: status || undefined });
 
@@ -61,6 +64,7 @@ export default function SalesOrderListScreen({ navigation }) {
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
       <PageToolbar icon="receipt-text-outline" title="Sales Orders" desc="Customer orders: accept, check stock, make or deliver"
         search={search} onSearch={setSearch} placeholder="Search order no / customer"
+        actions={<ActionBtn icon="gift-outline" label="Free pcs rules" outline onPress={() => setShowFree(true)} />}
         addLabel="New Order" onAdd={can('sales_order', 'create') ? () => setShowForm(true) : null}>
         <StatusFilter groups={GROUPS} summary={list.summary} value={status} onChange={setStatus} />
       </PageToolbar>
@@ -78,6 +82,8 @@ export default function SalesOrderListScreen({ navigation }) {
           badges: [statusBadge(it), stockBadge(it)],
         })} />
 
+      <FreePcsRulesModal visible={showFree} canEdit={can('sales_order', 'approve')} onDismiss={() => setShowFree(false)}
+        onSaved={(n) => { setShowFree(false); toast(`Free pcs rule saved for ${n} pack size${n === 1 ? '' : 's'}`); }} />
       <SalesOrderFormModal visible={showForm} onDismiss={() => setShowForm(false)}
         onSaved={(o) => { setShowForm(false); list.reload(); toast(`Order ${o.order_no} created`); navigation.navigate('SalesOrderDetail', { id: o.id }); }} />
     </View>

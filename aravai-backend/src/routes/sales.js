@@ -28,6 +28,12 @@ router.get('/dashboard', authorizeAny(['sales_invoice', 'sales_order', 'profit_r
 router.get('/report', authorize('profit_report', 'view'), c.report);
 router.get('/report/stock-flow', authorize('profit_report', 'view'), c.stockFlow);
 router.get('/report/order-dispatch', authorizeAny(['sales_order', 'sales_dispatch', 'profit_report'], 'view'), c.orderDispatch);
+router.get('/report/customer-sales', authorizeAny(['sales_order', 'sales_invoice', 'profit_report'], 'view'), c.customerSales);
+// free pcs rules: seen by everyone who may see orders, changed by the people who may accept orders
+router.get('/free-rules', authorize('sales_order', 'view'), c.freeRules.list);
+router.put('/free-rules', authorize('sales_order', 'approve'), c.freeRules.save);
+// what the accepted orders still need of a product (shown in Batching)
+router.get('/batch-need', authorizeAny(['batching', 'production_request', 'sales_order'], 'view'), c.batchNeed);
 
 // Customer
 router.get('/customers', authorizeAny(['customer', 'customer_receipt'], 'view'), c.customer.list);

@@ -84,8 +84,8 @@ export default function CustomerFormModal({ visible, id, onDismiss, onSaved }) {
         </FormRow>
         <FormRow>
           <FormField label="Email" value={f.email} onChangeText={set('email')} error={errors.email} maxLength={100} autoCapitalize="none" keyboardType="email-address" />
-          <FormField label="GSTIN" value={f.gstin} onChangeText={onGstin} error={errors.gstin} maxLength={15} autoCapitalize="characters"
-            hint={pan ? `PAN ${pan}` : 'State and PAN are filled from the GSTIN'} />
+          <FormField label="GSTIN (if registered)" value={f.gstin} onChangeText={onGstin} error={errors.gstin} maxLength={15} autoCapitalize="characters"
+            hint={pan ? `PAN ${pan} · B2B customer` : 'Not required. Leave blank for a non-GST customer (B2C)'} />
         </FormRow>
         <FormField label="Address" value={f.address} onChangeText={set('address')} maxLength={255} />
         <FormRow>

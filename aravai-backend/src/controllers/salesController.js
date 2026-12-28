@@ -10,12 +10,16 @@ const fg = require('../services/finishedGoodsService');
 const returns = require('../services/salesReturnService');
 const dispatch = require('../services/salesDispatchService');
 const tracking = require('../services/orderTrackingService');
+const custReport = require('../services/customerReportService');
 
 exports.lookups = wrap(() => report.lookups());
 exports.summary = wrap(() => report.summary());
 exports.report = wrap((req) => report.report(req.query, req.user));
 exports.stockFlow = wrap((req) => report.stockFlow(req.query, req.user));
 exports.orderDispatch = wrap((req) => report.orderDispatch(req.query));
+exports.customerSales = wrap((req) => custReport.customerSales(req.query));
+exports.freeRules = { list: wrap(() => custReport.freeRules()), save: wrap((req) => custReport.saveFreeRules(req.body, req.user.id, req.ip)) };
+exports.batchNeed = wrap((req) => order.batchNeed(req.query.product_id));
 exports.orderTracking = { list: wrap((req) => tracking.list(req.query)), get: wrap((req) => tracking.detail(req.params.id)) };
 exports.dashboard = wrap((req) => report.dashboard(req.query, req.user));
 

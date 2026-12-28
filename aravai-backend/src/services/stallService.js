@@ -793,6 +793,12 @@ async function summary(q = {}, user) {
     stall_wise_sales: stallWise,
     location_wise_sales: locationWise,                 // one row per location
     location_product_wise: locationProductWise,        // one row per location + pack size (product)
+    stall_product_wise: itemRows.map((x) => {           // one row per stall + pack size: what each stall took and sold
+      const st = stalls.find((y) => y.id === x.stall_id) || {};
+      const a = { issued: Number(x.issued), sold: Number(x.sold), returned: Number(x.returned) };
+      return { id: x.stall_id, stall_no: st.stall_no, stall_name: st.stall_name, company_name: st.company_name, location: locShow.get(locOfStall.get(x.stall_id)), stall_date: st.stall_date,
+        product_name: x.product_name, packing_rate_id: x.packing_rate_id, packing_size_label: x.packing_size_label, ...a, sales_amount: r2(x.amount) };
+    }).sort((a, b) => b.id - a.id || b.sold - a.sold),
     product_wise_sales: prod.map((x) => ({ ...x, issued: Number(x.issued), sold: Number(x.sold), returned: Number(x.returned), amount: r2(x.amount), sales_amount: r2(x.amount), stalls: Number(x.stalls), ...pf(byRate, x.packing_rate_id) })),
     daily: daily.map((x) => ({ date: x.day, ...shape(x, byDay, x.day) })),
     monthly: monthly.map((x) => ({ month: x.month, ...shape(x, byMonth, x.month) })),

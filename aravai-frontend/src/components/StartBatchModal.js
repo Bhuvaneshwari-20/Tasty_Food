@@ -257,6 +257,14 @@ export default function StartBatchModal({ visible, onDismiss, onSaved, preset })
   const savingRef = useRef(false); // double-tap guard: a second Save press while the first request runs must not create a second batch (stock would be deducted twice)
   const [err, setErr] = useState('');
   const [addOpen, setAddOpen] = useState(false); // "Add Material" popup
+  const [need, setNeed] = useState(null);        // what the accepted sales orders still need of this product { need_kg, sizes, running_kg }
+  useEffect(() => {
+    setNeed(null);
+    if (!visible || !productId) return undefined;
+    let live = true;
+    api.get('/sales/batch-need', { params: { product_id: productId } }).then((r) => { if (live) setNeed(r.data.data); }).catch(() => {}); // only information: batching works without it
+    return () => { live = false; };
+  }, [visible, productId]);
   const [pairs, setPairs] = useState([]);                         // roasting partner pairs [{ a, b }] saved with the batch
   const [plans, setPlans] = useState([]);        // OPEN pre sensory plans of this product
   const [planId, setPlanId] = useState(null);
@@ -413,6 +421,7 @@ setRemoved({}); setPairs([]);
   // Save Batch stays clickable for the other fields so that every empty / wrong one is highlighted when it is pressed,
   // but it is locked until QR and weight verification have passed for the materials above.
   const planOk = plan ? plan.ready : !needsPlan;
+  const orderKg = preset ? Number(preset.plannedKg) || 0 : need ? need.need_kg : 0;
   const canSave = !!recipe && active.length > 0 && photoPending.length === 0 && planOk;
 
   const save = async () => {
@@ -504,6 +513,9 @@ setRemoved({}); setPairs([]);
         {!!preset && !!recipe && (
           <InfoBox tone="ok" text={`For production request ${preset.requestNo}: ${fmt(preset.plannedKg)} kg still to make. Weigh and enter what you actually put in. It can be more than this to cover wastage, or less.`} />
         )}
+        {!preset && !!recipe && need?.need_kg > 0 && (
+          <InfoBox text={`Sales orders need ${fmt(need.need_kg)} kg (${need.sizes.map((x) => `${x.packing_size_label} - ${x.packets} pcs`).join(', ')}).${need.running_kg > 0 ? ` ${fmt(need.running_kg)} kg of this product is already in a running batch.` : ''} Enter the actual kg you put in below, with the extra for wastage.`} />
+        )}
         {loadingRecipe && (
           <View style={{ alignItems: 'center', margin: 16 }}>
             <ActivityIndicator color={COLORS.primary} />
@@ -541,6 +553,11 @@ setRemoved({}); setPairs([]);
               <Text style={{ fontWeight: '800', color: total > 0 ? COLORS.ok : COLORS.warn }}>Total weighed</Text>
               <Text style={{ fontWeight: '900', fontSize: 16, color: total > 0 ? COLORS.ok : COLORS.warn }}>{fmt(total)} kg</Text>
             </View>
+            {orderKg > 0 && total > 0 && (
+              <Text style={{ marginTop: -8, marginBottom: 14, fontSize: 13, fontWeight: '700', color: COLORS.textSoft, textAlign: 'right' }}>
+                {`Order ${fmt(orderKg)} kg · ${total >= orderKg ? `extra for wastage ${fmt(Math.round((total - orderKg) * 1000) / 1000)} kg` : `${fmt(Math.round((orderKg - total) * 1000) / 1000)} kg less than the order`}`}
+              </Text>
+            )}
 
             {photoPending.length > 0 && <InfoBox text={`Save Batch unlocks when the weight read from the weighing machine photo is a MATCH with the weighed qty. Pending: ${photoPending.map((i) => i.material_name).join(', ')}`} />}
 

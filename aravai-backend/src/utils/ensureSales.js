@@ -415,6 +415,15 @@ module.exports = async function ensureSales(pool, log = console) {
     await q('ALTER TABLE product_packing_rates MODIFY COLUMN hsn_code VARCHAR(10) NULL');
     log.log('Sales: product_packing_rates.hsn_code can hold 8 digits');
   }
+  // free pcs rules (Sales Orders > Free pcs rules): for every buy_qty packets, free_qty packets free. No row = no free packets
+  await create('free_pcs_rules', `
+    CREATE TABLE free_pcs_rules (
+      packing_rate_id INT UNSIGNED NOT NULL PRIMARY KEY,
+      buy_qty         INT UNSIGNED NOT NULL,
+      free_qty        INT UNSIGNED NOT NULL,
+      updated_by      INT UNSIGNED NULL,
+      updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ${TAIL}`);
   await addCol('sales_dispatches', 'eway_no', 'VARCHAR(12) NULL');
   await addCol('sales_dispatches', 'eway_date', 'DATE NULL');
   await addCol('sales_dispatches', 'eway_valid_until', 'DATE NULL');
