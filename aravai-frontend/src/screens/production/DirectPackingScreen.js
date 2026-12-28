@@ -146,8 +146,8 @@ export default function DirectPackingScreen() {
   return (
     <View style={s.wrap}>
       <PageToolbar icon="package-variant-closed-check" title="Direct Packing" desc="Pack approved purchased material straight into Finished Goods (no batching)"
-        addLabel={can('direct_packing', 'create') ? 'New direct packing' : undefined} onAdd={can('direct_packing', 'create') ? () => setPackOpen('') : undefined} />
-      {materials.length > 0 && (
+        />
+       {false && (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }}>
           <View style={s.picks}>
             {materials.map((m) => (
@@ -166,7 +166,7 @@ export default function DirectPackingScreen() {
         emptyMessage={materials.length ? 'Tap a material above to pack it.' : 'In the recipe, tick only Packing for a material and it shows here.'}
         card={(r) => ({ icon: 'package-variant-closed-check', title: r.pack_no, subtitle: `${r.material_name} -> ${r.sku_code}`, right: `${r.accepted_packs} packs`,
           rightSub: `${fmt(r.qty_used)} ${r.stock_unit}`, meta: [{ icon: 'barcode', text: [r.lot_no, r.grn_no, r.po_number].filter(Boolean).join(' · ') }] })} />
-      <PackModal visible={packOpen !== null} initialKey={packOpen} onDismiss={() => setPackOpen(null)} onSaved={load} materials={materials} />
+     
     </View>
   );
 }

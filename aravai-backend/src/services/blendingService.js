@@ -154,13 +154,17 @@ async function saveBlending(conn, d, userId, ip) {
 
   // hand the blended weight to Packing
   // hand the blended weight to Lab Testing (QC approval then moves the batch to Packing)
+  const fin = require('../utils/finalLab');
+  const needLab = await fin.finalLabNeeded(conn, batch);
+  const nextStage = needLab ? 'LAB_TESTING' : (await fin.packTicked(conn, batch)) ? 'PACKING' : 'COMPLETED';
   await conn.query(
-    `UPDATE batch_master SET current_stage = 'LAB_TESTING', status = 'IN_PROGRESS', current_output_kg = ?,
-       total_wastage_kg = total_wastage_kg + ? WHERE id = ?`, [d.output_weight, wastage, batch.id]);
+    `UPDATE batch_master SET current_stage = ?, status = ?, completed_at = IF(? = 'COMPLETED', NOW(), completed_at), current_output_kg = ?,
+       total_wastage_kg = total_wastage_kg + ? WHERE id = ?`,
+    [nextStage, nextStage === 'COMPLETED' ? 'COMPLETED' : 'IN_PROGRESS', nextStage, d.output_weight, wastage, batch.id]);
   // one finished-product test per batch (a second call returns the existing one)
-  await require('./labTestService').createForBlending(conn, { batch_id: batch.id, blending_id: hd.insertId, user_id: userId });
+    if (needLab) await require('./labTestService').createForBlending(conn, { batch_id: batch.id, blending_id: hd.insertId, user_id: userId });
 
-  const result = { id: hd.insertId, batch_no: batch.batch_no, total_input_weight: totalInput, output_weight: d.output_weight, wastage_weight: wastage };
+    const result = { id: hd.insertId, batch_no: batch.batch_no, total_input_weight: totalInput, output_weight: d.output_weight, wastage_weight: wastage, next_stage: nextStage };
   await audit({ userId, action: 'CREATE', table: 'blending_details', recordId: hd.insertId, newValues: { ...result, lines: d.ingredients.length }, ip }, conn);
   return result;
 }
@@ -351,6 +355,7 @@ const time = startNow
     const [run] = await conn.query("SELECT id FROM blending_sessions WHERE batch_id = ? AND status = 'RUNNING' LIMIT 1", [batchId]);
     if (run.length) throw new AppError(`Blending of ${batch.batch_no} is already running`, 409);
 
+    await require('../utils/finalLab').assertPostBatchUnprocessed(conn, batchId);
     const ingredients = await loadIngredients(conn, batchId);
     const input = h.r3(ingredients.reduce((s, l) => s + l.qty, 0));
     if (!(input > 0)) throw new AppError('No ingredient weights found for this batch. It needs batching weights or a recipe');
@@ -414,7 +419,7 @@ async function stop(body, userId, ip) {
               completed_by = ?, remarks = ?, blending_id = ? WHERE id = ?`, [Number(t.secs), Number(t.mins), out, userId, remarks, result.id, sessionId]);
     await audit({ userId, action: 'UPDATE', table: 'blending_sessions', recordId: sessionId,
       oldValues: { status: 'RUNNING' }, newValues: { status: 'COMPLETED', output_weight: out, actual_seconds: Number(t.secs), blending_id: result.id }, ip }, conn);
-   return { ...result, session_id: sessionId, batch_moved: { to: 'LAB_TESTING', weight_kg: out } };
+   return { ...result, session_id: sessionId, batch_moved: { to: result.next_stage, weight_kg: out }};
   });
 }
 

@@ -264,7 +264,6 @@ function PackingHistoryList({ batchId, search, onOpen, emptyMessage }) {
 export default function PackingListScreen() {
   const { can } = useAuth();
   const { toast } = useUi();
-  const navigation = useNavigation();
   const canAct = can('packing', 'create');
   const grid = useCardCols({ min: 320, phoneMin: 280 });
   const [tab, setTab] = useState('queue');
@@ -342,10 +341,7 @@ export default function PackingListScreen() {
       <PageToolbar icon="package-variant-closed" title="Packing" desc={desc}
         search={search} onSearch={setSearch} placeholder="Search batch / product / pack"
         addLabel="New Packing" onAdd={canAct ? () => setFormBatch(detail ? detail.batch_id : null) : null}
-        actions={can('direct_packing', 'view') ? (
-          <Button mode="outlined" icon="package-variant-closed-check" onPress={() => navigation.navigate('DirectPacking')}
-            textColor={COLORS.text} style={{ marginLeft: 10, borderRadius: 10, borderColor: COLORS.border }}>Direct Packing</Button>
-        ) : null}>
+       >
         <View style={s.tabs}>
           {[{ value: 'queue', label: 'Batches', icon: 'package-variant-closed' }, { value: 'history', label: 'History', icon: 'history' }].map((x) => {
             const on = tab === x.value;

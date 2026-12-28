@@ -397,6 +397,16 @@ const [recFlags] = await pool.query('SELECT material_id, needs_filtering, proces
       if (i.image_id) await wimg.link(conn, i.image_id, bd.insertId, id); // photo is now stored against this batch + material
     }
     if (gate) await prebatch.markUsed(conn, planId, id);
+        // no process left before Packing / completion: create the finished test only if the recipe selected one
+    if (['PACKING', 'COMPLETED'].includes(nextStage)) {
+      const fin = require('../utils/finalLab');
+      if (await fin.finalLabNeeded(conn, { id, product_id: productId, lab_snapshot: labSnap })) {
+        await conn.query("UPDATE batch_master SET current_stage = 'LAB_TESTING' WHERE id = ?", [id]);
+        await require('./labTestService').createForFilterOnly(conn, { batch_id: id, user_id: userId });
+      } else if (nextStage === 'COMPLETED') {
+        await conn.query("UPDATE batch_master SET status = 'COMPLETED', completed_at = NOW() WHERE id = ?", [id]);
+      }
+    }
     const created = await getById(id, conn);
     await audit({
       userId, action: 'CREATE', table: 'batch_master', recordId: id,

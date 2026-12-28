@@ -54,7 +54,7 @@ function normItem(x, old) {
     const pick = (k, key, dflt) => (sent(key) ? asFlag(x[key]) : dflt);
     const f = { F: pick('F', 'needs_filtering', o.F), R: pick('R', 'needs_roasting', o.R), G: pick('G', 'needs_grinding', o.G),
       B: pick('B', 'needs_blending', o.B), P: pick('P', 'needs_packing', o.P) };
-    if (!f.F && !f.R && !f.G && !f.B && !f.P) throw new AppError('Select at least one process for every material');
+   
     return {
       process_type: f.F ? (f.R ? 'FILTER_ROAST' : 'FILTER_ONLY') : 'ROAST_ONLY',
       roast_type: f.R ? 'ROAST_ONLY' : (f.F && !f.G && !f.B && f.P ? 'FILTER_ONLY' : null),   // FILTER_ONLY only for the old "Filtering -> Packing" path

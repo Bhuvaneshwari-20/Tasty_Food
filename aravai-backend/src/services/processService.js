@@ -362,6 +362,7 @@ async function start(type, body, user, ip) {
     if (!(ev.input > 0)) throw new AppError('There is no quantity to process for this material');
     // post-batching lab gate: the first process of a material (Filtering, or Roasting when it is not filtered) needs the moisture approval
     if (type === 'FILTERING' || (type === 'ROASTING' && !m.needs)) await labSample.assertPostBatchApproved(conn, batchId, materialId, m.material_name);
+    if (type === 'GRINDING') await require('../utils/finalLab').assertPostBatchUnprocessed(conn, batchId);
     if (['ROASTING', 'GRINDING'].includes(type) && m.pair_id) { const mate = rp.mateOf(b, m); throw new AppError(`${m.material_name} is paired with ${mate ? mate.material_name : 'its partner'}. They are processed together on one machine`, 409); }
     if (type === 'ROASTING' && partnerRequired(b, m)) throw new AppError(`${m.material_name} is set to Roasting with Partner. Use "Select Partner" to roast it together with its partner materials`, 409);
 
@@ -516,8 +517,17 @@ async function advanceBatch(conn, batchId, user, ip) {
     const next = mats.some((m) => m.blend) ? 'BLENDING' : (mats.some((m) => m.pack) ? 'PACKING' : 'COMPLETED');
     const keepKg = next === 'COMPLETED' ? sideKg : goKg;
     // No Blending: the batch still goes through the finished-product lab test + QC before Packing
-    const to = next === 'PACKING' ? 'LAB_TESTING' : next;
-    await conn.query('UPDATE batch_master SET current_stage = ?, current_output_kg = ?, total_wastage_kg = total_wastage_kg + ? WHERE id = ?', [to, keepKg, loss, batchId]);
+       let to = next;
+    if (next !== 'BLENDING') {
+      const [[bx]] = await conn.query('SELECT id, product_id, lab_snapshot FROM batch_master WHERE id = ?', [batchId]);
+      // old batches: as before (test before Packing). New: only when the recipe selected a test
+      const needLab = bx.lab_snapshot ? await require('../utils/finalLab').finalLabNeeded(conn, bx) : next === 'PACKING';
+      if (needLab) to = 'LAB_TESTING';
+    }
+    await conn.query(
+      `UPDATE batch_master SET current_stage = ?, current_output_kg = ?, total_wastage_kg = total_wastage_kg + ?,
+         status = IF(? = 'COMPLETED', 'COMPLETED', status), completed_at = IF(? = 'COMPLETED', NOW(), completed_at)
+       WHERE id = ?`, [to, keepKg, loss, to, to, batchId]);
     if (to === 'LAB_TESTING') {
       await require('./labTestService').createForFilterOnly(conn, { batch_id: batchId, user_id: user.id });   // no typeof guard: a failure must roll the stage change back
     }
@@ -622,6 +632,7 @@ async function startGroup(body, user, ip) {
     }
 
     // duration: longest configured Roasting time of the picked materials; manual override optional (reason mandatory when it differs)
+    if (type === 'GRINDING') await require('../utils/finalLab').assertPostBatchUnprocessed(conn, batchId);
     const cfgSec = Math.max(0, ...picked.map((x) => plannedFor(x.m, type) || 0)) || null;
     const dur = resolveDuration({ configuredSec: cfgSec, manualRaw: body.manual_minutes ?? body.expected_minutes,
       reasonRaw: body.duration_reason, label: type.toLowerCase() });

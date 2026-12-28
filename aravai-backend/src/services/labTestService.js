@@ -1135,10 +1135,14 @@ async function qcApprove(idRaw, body, userId, ip) {
     const status = qty >= out - P.EPS ? 'APPROVED' : 'PARTIAL';
     const remarks = v.optStr(body.remarks, 'Remarks', 255);
     await conn.query('UPDATE lab_tests SET approved_by = ?, approved_at = NOW(), qc_approved_qty = ?, qc_remarks = ? WHERE id = ?', [userId, qty, remarks, id]);
-    // approved batches move on to Packing; packing is then limited to fp_qc_approved_kg (Step 4)
+    // approved batches move on to Packing (or complete, when the recipe has no Packing)
+    const [[bm]] = await conn.query('SELECT recipe_id, lab_snapshot FROM batch_master WHERE id = ?', [b.id]);
+    const after = !bm.lab_snapshot || (await require('../utils/finalLab').packTicked(conn, bm)) ? 'PACKING' : 'COMPLETED';
     await conn.query(
       `UPDATE batch_master SET fp_qc_status = ?, fp_qc_approved_kg = ?, fp_qc_by = ?, fp_qc_at = NOW(), fp_qc_remarks = ?,
-              current_stage = IF(current_stage = 'LAB_TESTING', 'PACKING', current_stage) WHERE id = ?`, [status, qty, userId, remarks, b.id]);
+              current_stage = IF(current_stage = 'LAB_TESTING', ?, current_stage),
+              status = IF(current_stage = 'COMPLETED', 'COMPLETED', status), completed_at = IF(current_stage = 'COMPLETED', NOW(), completed_at)
+        WHERE id = ?`, [status, qty, userId, remarks, after, b.id]);
     await audit({ userId, action: 'UPDATE', table: 'lab_tests', recordId: id, newValues: { qc: status, approved_qty: qty, batch_no: b.batch_no }, ip }, conn);
     return get(id, conn);
   });

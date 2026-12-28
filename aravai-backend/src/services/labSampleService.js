@@ -362,7 +362,7 @@ async function sources(stageRaw) {
     PURCHASE: `SELECT d.id, CONCAT_WS(' - ', g.grn_no, m.material_name) AS label FROM grn_details d JOIN grn_master g ON g.id = d.grn_id JOIN materials m ON m.id = d.material_id
       WHERE g.status = 'POSTED' AND d.raw_qc_status = 'PENDING' AND NOT EXISTS (SELECT 1 FROM lab_samples s WHERE s.grn_detail_id = d.id)`,
     POST_BATCH: `SELECT d.id, CONCAT_WS(' - ', b.batch_no, m.material_name) AS label FROM batching_details d JOIN batch_master b ON b.id = d.batch_id JOIN materials m ON m.id = d.material_id
-      WHERE b.status IN ('IN_PROGRESS','ON_HOLD') AND b.current_stage IN ('FILTERING','ROASTING')
+        WHERE b.status IN ('IN_PROGRESS','ON_HOLD') AND b.current_stage IN ('FILTERING','ROASTING','GRINDING','BLENDING','LAB_TESTING','PACKING')
       AND ((b.lab_snapshot IS NOT NULL AND JSON_VALUE(b.lab_snapshot, '$.POST_BATCH_MOISTURE') = 1)
         OR (b.lab_snapshot IS NULL AND EXISTS (SELECT 1 FROM lab_test_requirements r WHERE r.stage = 'RAW_MATERIAL' AND r.ref_id = d.material_id AND r.test_type = 'POST_BATCH_MOISTURE' AND r.is_required = 1)))
       AND NOT EXISTS (SELECT 1 FROM process_sessions x WHERE x.batch_id = d.batch_id AND x.material_id = d.material_id AND x.status <> 'CANCELLED')`,

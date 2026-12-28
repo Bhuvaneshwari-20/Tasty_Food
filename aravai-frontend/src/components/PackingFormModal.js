@@ -65,7 +65,7 @@ export default function PackingFormModal({ visible, onDismiss, onSaved, initialB
   const remaining = batch && Number(batch.current_output_kg) > 0 ? r3(Number(batch.current_output_kg) - Number(batch.packed_kg)) : null;
 
   const batchOptions = (lk?.batches || []).filter((b) => !locked || b.id === initialBatchId)
-    .map((b) => ({ value: b.id, label: `${b.batch_no} · ${b.product_name}` }));
+    .map((b) => ({ value: b.id, label: `${b.batch_no} · ${b.product_name} · ${fmt(r3(Number(b.current_output_kg) - Number(b.packed_kg)))} kg` }));
   const machineOptions = (lk?.machines || []).map((m) => ({ value: m.id, label: `${m.machine_code} · ${m.machine_name}` }));
   // a pack size can be used once per form: the other rows' sizes are not offered again
   const rateOptionsFor = (key) => {
@@ -187,7 +187,7 @@ export default function PackingFormModal({ visible, onDismiss, onSaved, initialB
           {noBatches && (
             <View style={{ backgroundColor: COLORS.warnBg, borderRadius: 10, padding: 12, marginBottom: 12 }}>
               <Text style={{ color: COLORS.warn, fontWeight: '700', fontSize: 12.5 }}>
-                No powder is left to pack. Use "Complete batch" on the batch card to finish the batch.
+                                No eligible batches available. Complete Batching and all required preceding processes first.
               </Text>
             </View>
           )}

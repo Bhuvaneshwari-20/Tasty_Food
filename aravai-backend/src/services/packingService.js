@@ -25,28 +25,52 @@ function assertQc(b) {
   }
 }
 
+// QC is skipped only when the recipe selected no finished test and none was ever created for the batch
+async function qcSkipped(db, b) {
+  if (!b.lab_snapshot || ['REJECTED', 'HOLD'].includes(b.fp_qc_status)) return false;
+  if (await require('../utils/finalLab').finalLabNeeded(db, b)) return false;
+  const [[t]] = await db.query("SELECT COUNT(*) AS n FROM lab_tests WHERE batch_id = ? AND stage = 'FINISHED_PRODUCT' AND is_current = 1", [b.id]);
+  return Number(t.n) === 0;
+}
+async function assertPackQc(db, b) {
+  if (PACK_OK.includes(b.fp_qc_status) || (await qcSkipped(db, b))) return;
+  assertQc(b);
+}
+// the ONE rule used by the dropdown and by Save
+async function assertPackable(db, b) {
+  await assertPackQc(db, b);
+  if (b.lab_snapshot) {
+    await require('./labSampleService').assertBlendTestsDone(db, b.id);
+    await require('../utils/finalLab').assertPostBatchUnprocessed(db, b.id);
+  }
+}
+
 /* ---------- dropdown data for the form ---------- */
 async function lookups() {
   const [batches] = await pool.query(
     `SELECT b.id, b.batch_no, b.product_id, p.product_name, ${CAP_SQL} AS current_output_kg, b.fp_qc_status,
-            wm.id AS weighing_machine_id, wm.machine_code AS weighing_machine_code, wm.machine_name AS weighing_machine_name,
+            wm.id AS weighing_machine_id, wm.machine_code AS weighing_machine_code, wm.machine_name AS weighing_machine_name, b.lab_snapshot,
             ${PACKED_SQL} + ${ASIDE_SQL} AS packed_kg,   -- packed + kept as remaining masala
             COALESCE((SELECT SUM(bd.weighed_qty) FROM batching_details bd WHERE bd.batch_id = b.id), 0) AS batching_kg,
             (SELECT DATE_FORMAT(MAX(g.grind_date), '%Y-%m-%d') FROM grinding_details g
               WHERE g.batch_id = b.id AND g.status <> 'REJECTED') AS grinding_date
        FROM batch_master b JOIN product_master p ON p.id = b.product_id
        LEFT JOIN machine_master wm ON wm.id = b.weighing_machine_id
-      WHERE b.current_stage = 'PACKING' AND b.status IN ('OPEN','IN_PROGRESS') AND ${PACK_OK_SQL}
+      WHERE b.current_stage = 'PACKING' AND b.status IN ('OPEN','IN_PROGRESS') AND (${PACK_OK_SQL} OR b.lab_snapshot IS NOT NULL)
         AND ${CAP_SQL} - ${PACKED_SQL} - ${ASIDE_SQL} > 0.001   -- nothing left to pack = not offered
       ORDER BY b.id DESC`);
   const [machines] = await pool.query(
     "SELECT id, machine_code, machine_name, print_code, print_codes FROM machine_master WHERE machine_type = 'PACKING' AND status IN ('ACTIVE','IDLE') ORDER BY machine_name");
   const [rates] = await pool.query(
     'SELECT id, product_id, sku_code, packing_size_label, weight_grams, mrp, cover_material_id FROM product_packing_rates WHERE is_active = 1 ORDER BY product_id, weight_grams');
-    const [covers] = await pool.query(
+  const [covers] = await pool.query(
     `SELECT id, material_name, unit, current_stock, cover_pcs FROM materials
       WHERE material_type = 'COVER' AND unit = 'KG' AND is_active = 1 ORDER BY material_name`);
-  return { batches, machines, rates, covers };
+  const ready = [];
+  for (const b of batches) {
+    try { await assertPackable(pool, b); ready.push(b); } catch (e) { if (!(e instanceof AppError)) throw e; }
+  }
+  return { batches: ready, machines, rates, covers };
 }
 
 const MAX_LINES = 6;
@@ -94,9 +118,7 @@ async function create(body, userId, ip) {
   const d = cleanInput(body);
   return withTransaction(async (conn) => {
     const batch = await h.lockBatch(conn, d.batch_id, 'PACKING');
-    assertQc(batch);
-    // every mandatory Post-Sensory test of the batch must be PASS and approved (batches made with the lab workflow; older batches unchanged)
-    if (batch.lab_snapshot) await require('./labSampleService').assertBlendTestsDone(conn, batch.id);
+    await assertPackable(conn, batch);
 
     // cannot pack more than the QC approved output (blended output for batches from before Lab Testing); ALL rows share this limit
     const [[{ packed }]] = await conn.query(
@@ -271,7 +293,7 @@ async function queue(q) {
     args.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
   }
   const [rows] = await pool.query(
-    `SELECT b.id AS batch_id, ${codeSql('b.id')} AS batch_no, b.batch_no AS bat_no, b.product_id, p.product_name, b.status AS batch_status, b.hold_reason,
+    `SELECT b.id AS batch_id, ${codeSql('b.id')} AS batch_no, b.batch_no AS bat_no, b.product_id, p.product_name, b.status AS batch_status, b.hold_reason, b.lab_snapshot,
             ${CAP_SQL} AS output_kg, b.current_output_kg AS blended_kg, b.fp_qc_status,
             COALESCE(pk.packed_kg, 0) AS packed_kg, COALESCE(pk.runs, 0) AS runs,
             COALESCE(pk.accepted_bags, 0) AS accepted_bags, COALESCE(pk.rejected_bags, 0) AS rejected_bags,
@@ -295,10 +317,15 @@ async function queue(q) {
           GROUP BY pd.batch_id
        ) pk ON pk.batch_id = b.id
       WHERE b.status <> 'CANCELLED'
-        AND ((b.current_stage = 'PACKING' AND b.status IN ('OPEN','IN_PROGRESS','ON_HOLD') AND ${PACK_OK_SQL} AND ${CAP_SQL} > 0.001)
+        AND ((b.current_stage = 'PACKING' AND b.status IN ('OPEN','IN_PROGRESS','ON_HOLD') AND (${PACK_OK_SQL} OR b.lab_snapshot IS NOT NULL) AND ${CAP_SQL} > 0.001)
           OR (b.status = 'COMPLETED' AND (COALESCE(pk.runs, 0) > 0 OR ${ASIDE_SQL} > 0) AND b.completed_at >= NOW() - INTERVAL 2 DAY))${like}
       ORDER BY b.id DESC`, args);
 
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const r = rows[i];
+    if (r.batch_status === 'COMPLETED' || PACK_OK.includes(r.fp_qc_status)) continue;
+    if (!(await qcSkipped(pool, { ...r, id: r.batch_id }))) rows.splice(i, 1);
+  }
   // powder kept by hand, shown with "Put back" while nothing of it is given out
   const asideRows = rows.length ? (await pool.query(
     `SELECT la.id, la.batch_id, la.quantity_kg, la.remarks, DATE_FORMAT(la.created_at, '%Y-%m-%d') AS kept_on,
@@ -344,7 +371,7 @@ async function closeBatch(id, userId, ip) {
     if (batch.status === 'ON_HOLD') {
       throw new AppError(`Batch ${batch.batch_no} is on hold${batch.hold_reason ? ` (${batch.hold_reason})` : ''}. Resume it first`, 409);
     }
-    assertQc(batch);
+    await assertPackQc(conn, batch);
     const [[{ packed, runs }]] = await conn.query(
       "SELECT COALESCE(SUM(total_packing_weight), 0) AS packed, COUNT(*) AS runs FROM packing_details WHERE batch_id = ? AND status <> 'CANCELLED'", [batch.id]);
     const aside = await asideKg(conn, batch.id);
@@ -383,8 +410,7 @@ async function setAside(id, body, userId, ip) {
   const remarks = v.optStr(body.remarks, 'Remarks', 255);
   return withTransaction(async (conn) => {
     const batch = await h.lockBatch(conn, batchId, 'PACKING');
-    assertQc(batch);
-    if (batch.lab_snapshot) await require('./labSampleService').assertBlendTestsDone(conn, batch.id);
+    await assertPackable(conn, batch);
     const [[{ packed }]] = await conn.query(
       "SELECT COALESCE(SUM(total_packing_weight), 0) AS packed FROM packing_details WHERE batch_id = ? AND status <> 'CANCELLED'", [batch.id]);
     const limit = packLimit(batch);
