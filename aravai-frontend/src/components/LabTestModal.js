@@ -17,11 +17,12 @@ import SelectField from './SelectField';
 import DateField from './DateField';
 import TimeField from './TimeField';
 import { ErrorBox, ModalFooter } from './FormBits';
-import { COLORS, fmt } from '../theme';
+import { COLORS, VIEW, fmt } from '../theme';
 import PurchaseTests from './lab/PurchaseTests';
 import ApprovalPanel from './lab/ApprovalPanel';
 import SegTabs from './ui/SegTabs';
 import { downloadLabTemplate } from './lab/excelTemplate';
+import LabExcelPreview from './lab/LabExcelPreview';
 
 export const RESULT_TONE = { PENDING: 'warn', PASS: 'ok', FAIL: 'danger', HOLD: 'warn', RETEST_REQUIRED: 'warn' };
 export const RESULT_OPTS = ['PENDING', 'PASS', 'FAIL', 'HOLD', 'RETEST_REQUIRED'].map((v) => ({ value: v, label: v.replace(/_/g, ' ') }));
@@ -105,6 +106,7 @@ export default function LabTestModal({ id, onDismiss, onChanged }) {
   const [tab, setTab] = useState('cook');   // Pre Sensory: 'cook' | 'moist' (done at the same time, saved together)
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [excel, setExcel] = useState(false);   // Upload Excel, opened from the raw material test
   const sampleRef = useRef(null);
   const finalRef = useRef(null);
 
@@ -181,7 +183,7 @@ const autoResult = (p) => p;
   const canRetest = t && t.is_current && (can('lab_test', 'edit') || LAB_MODULES.some((m) => can(m, 'edit'))) && (['FAIL', 'HOLD', 'RETEST_REQUIRED'].includes(t.result) || (t.approved_at && Number(t.qc_approved_qty) === 0));
 
   return (
-    <ModalShell visible={!!id} onDismiss={onDismiss} busy={busy} icon="flask-outline" maxWidth={640}
+    <ModalShell visible={!!id} onDismiss={onDismiss} busy={busy} icon="flask-outline" maxWidth={selectMode ? VIEW.xl : 820}
       title={t ? `${t.test_no} · attempt ${t.attempt_no}` : 'Lab test'}
       subtitle={t ? testSub(t) : ''}
             footer={editable && !selectMode ? <ModalFooter onCancel={onDismiss} onSave={save} saving={busy} label="Save result" /> : null}>
@@ -189,21 +191,16 @@ const autoResult = (p) => p;
         {!t && !err && <Text style={s.sub}>Loading...</Text>}
         {t && (
           <>
-            {(!isPre || !!qcLabel(t) || !!t.qc_remarks) && <View style={s.box}>
+            {(selectMode ? !!(t.tested_by_name || t.approved_by_name || t.qc_remarks) : (!isPre || !!qcLabel(t) || !!t.qc_remarks)) && <View style={s.box}>
               {t.stage === 'FINISHED_PRODUCT' && <Text style={s.line}>Recipe: {t.recipe_name || '-'}  ·  Output: {fmt(t.output_weight)} kg</Text>}
               {!!t.input_materials && <Text style={s.line}>Input: {t.input_materials.map((m) => `${m.name} ${fmt(m.weight)} kg`).join(', ')}</Text>}
               {!isPre && <Text style={s.line}>Tested by: {t.tested_by_name || '-'}  ·  QC by: {t.approved_by_name || '-'}</Text>}
               {!!qcLabel(t) && <Text style={[s.line, { fontWeight: '800' }]}>{qcLabel(t)}</Text>}
               {!!t.qc_remarks && <Text style={s.line}>Remarks: {t.qc_remarks}</Text>}
             </View>}
-            {selectMode && Platform.OS === 'web' && (
-  <Button mode="outlined" icon="file-excel-outline" style={{ marginBottom: 10 }}
-    onPress={() => downloadLabTemplate(t.po_id).catch((e) => setErr(errMsg(e)))}>
-    Download Excel Template (this PO)
-  </Button>
-)}
-
-{selectMode && <PurchaseTests t={t} editable={!!editable} onUpdated={(x) => { fill(x); onChanged && onChanged(); }} />}
+            {selectMode && <PurchaseTests t={t} editable={!!editable}
+              onTemplate={Platform.OS === 'web' ? () => downloadLabTemplate(t.po_id).catch((e) => setErr(errMsg(e))) : null} onUpload={() => setExcel(true)} onUpdated={(x) => { fill(x); onChanged && onChanged(); }} />}
+            {selectMode && <LabExcelPreview visible={excel} onDismiss={() => setExcel(false)} onDone={() => { load(); if (onChanged) onChanged(); }} />}
             {/* Submit for Approval (Lab Technician) / Approve - Reject (Quality Engineer) of this test, right here */}
             {(t.stage === 'RAW_MATERIAL' || t.stage === 'PRE_BATCH') && t.is_current && (t.stage !== 'RAW_MATERIAL' || t.submit_state != null) && (
               <ApprovalPanel testId={t.id} version={`${t.result}|${t.submit_state}|${t.approved_at}|${t.updated_at || ''}|${(t.components || []).map((c) => c.result).join(',')}`}

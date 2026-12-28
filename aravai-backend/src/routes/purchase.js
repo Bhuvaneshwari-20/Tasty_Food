@@ -57,6 +57,7 @@ router.get('/payments', authorize('vendor_payment', 'view'), c.payment.list);
 router.get('/payments/vendor/:vendorId', authorize('vendor_payment', 'view'), c.payment.vendorSummary);
 router.post('/payments', authorize('vendor_payment', 'create'), c.payment.create);
 router.get('/payments/:id', authorize('vendor_payment', 'view'), c.payment.get);
+router.patch('/payments/:id/approval', authorizeAny(['vendor_pay_a1', 'vendor_pay_a2', 'vendor_pay_a3'], 'approve'), c.payment.approval);   // approval 1 / 2 / 3; the service checks the right of that level
 router.patch('/payments/:id/cancel', authorize('vendor_payment', 'edit'), c.payment.cancel);
 
 module.exports = router;

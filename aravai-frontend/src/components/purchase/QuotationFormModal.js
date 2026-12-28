@@ -15,6 +15,9 @@ import { usePurchaseLookups, priceLine, totals, num, qtyText } from '../../purch
 import { COLORS, money } from '../../theme';
 import TermsPicker from './TermsPicker';
 
+// the indent is approved, so its quantity is shown but cannot be changed (the server uses the indent quantity too)
+const LOCK = { editable: false, style: { backgroundColor: '#F3F0EA' } };
+
 // Vendor quotation for an approved indent.
 // NEW quotation = vendor-first: choose a vendor, enter his rate for every indent item; "Add vendor" adds the next vendor
 //   with the same items. Saving makes one quotation per vendor.
@@ -52,7 +55,7 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
       setLines(d.lines.map((l) => {
         const e = ex.get(l.id);
         return { indent_detail_id: l.id, material_id: l.material_id, name: l.material_description, unit: l.material_units, required: l.required_qty, spec: l.specification,
-          on: existing ? !!e : true, quantity: String(e ? e.quantity : l.required_qty), rate: e ? String(e.rate) : '',
+          on: existing ? !!e : true, quantity: String(l.required_qty), rate: e ? String(e.rate) : '',
           disc_percent: e ? String(e.disc_percent || '') : '', gst_percent: e ? String(e.gst_percent || '') : '', remark: e?.remark || '' };
       }));
     } catch (x) { setErr(errMsg(x)); }
@@ -279,7 +282,7 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
                             {it.on && (
                               <>
                                 <FormRow>
-                                  <FormField label={`Quantity (${l.material_units || ''}) *`} numeric value={it.quantity} onChangeText={(x) => setItem(b.key, l.id, { quantity: x })} error={errors[`${k}q`]} />
+                                  <FormField label={`Quantity (${l.material_units || ''}) *`} value={it.quantity} onChangeText={() => {}} error={errors[`${k}q`]} {...LOCK} />
                                   <FormField label="Rate per unit (₹) *" numeric value={it.rate} onChangeText={(x) => setItem(b.key, l.id, { rate: x })} error={errors[`${k}r`]} />
                                   <FormField label="Discount %" numeric value={it.disc_percent} onChangeText={(x) => setItem(b.key, l.id, { disc_percent: x })} error={errors[`${k}d`]} />
                                   <FormField label="GST %" numeric value={it.gst_percent} onChangeText={(x) => setItem(b.key, l.id, { gst_percent: x })} error={errors[`${k}g`]} />
@@ -294,13 +297,10 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
 
                       <FormRow>
                         <FormField label="Vendor quotation ref no" value={b.terms.vendor_ref_no} onChangeText={setBTerm(b.key, 'vendor_ref_no')} maxLength={50} />
-                        <DateField label="Valid until" value={b.terms.valid_until} onChangeText={setBTerm(b.key, 'valid_until')} min={qdate} />
-                      </FormRow>
-                      <FormRow>
                         <FormField label="Delivery days" digits value={b.terms.delivery_days} onChangeText={setBTerm(b.key, 'delivery_days')} hint="Days from the PO date" maxLength={3} error={errors[`${b.key}dd`]} />
-                        <FormField label="Freight charges (₹)" numeric value={b.terms.freight_amount} onChangeText={setBTerm(b.key, 'freight_amount')} />
                       </FormRow>
                       <FormRow>
+                        <FormField label="Freight charges (₹)" numeric value={b.terms.freight_amount} onChangeText={setBTerm(b.key, 'freight_amount')} />
                         <FormField label="Other charges (₹)" numeric value={b.terms.additional_charges} onChangeText={setBTerm(b.key, 'additional_charges')} hint="Loading, packing ..." />
                         <FormField label="Charges note" value={b.terms.charges_note} onChangeText={setBTerm(b.key, 'charges_note')} maxLength={150} />
                       </FormRow>
@@ -345,10 +345,9 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
             )}
             <FormRow>
               <FormField label="Vendor quotation ref no" value={f.vendor_ref_no || ''} onChangeText={set('vendor_ref_no')} maxLength={50} />
-              <DateField label="Valid until" value={f.valid_until} onChangeText={set('valid_until')} min={f.quotation_date} />
+              <FormField label="Delivery days" digits value={f.delivery_days || ''} onChangeText={set('delivery_days')} hint="Days from the PO date" maxLength={3} error={errors.delivery_days} />
             </FormRow>
             <FormRow>
-              <FormField label="Delivery days" digits value={f.delivery_days || ''} onChangeText={set('delivery_days')} hint="Days from the PO date" maxLength={3} error={errors.delivery_days} />
               <FormField label="Freight charges (₹)" numeric value={f.freight_amount || ''} onChangeText={set('freight_amount')} />
             </FormRow>
 
@@ -367,7 +366,7 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
                       {l.on && (
                         <>
                           <FormRow>
-                            <FormField label={`Quantity (${l.unit || ''}) *`} numeric value={l.quantity} onChangeText={setLine(i, 'quantity')} error={errors[`q${i}`]} />
+                            <FormField label={`Quantity (${l.unit || ''}) *`} value={l.quantity} onChangeText={() => {}} error={errors[`q${i}`]} {...LOCK} />
                             <FormField label="Rate per unit (₹) *" numeric value={l.rate} onChangeText={setLine(i, 'rate')} error={errors[`r${i}`]} />
                             <FormField label="Discount %" numeric value={l.disc_percent} onChangeText={setLine(i, 'disc_percent')} error={errors[`d${i}`]} />
                             <FormField label="GST %" numeric value={l.gst_percent} onChangeText={setLine(i, 'gst_percent')} error={errors[`g${i}`]} />

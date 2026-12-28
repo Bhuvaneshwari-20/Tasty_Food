@@ -26,7 +26,8 @@ const HEAD_SELECT = `
          (SELECT COUNT(*) FROM purchase_order_details d WHERE d.po_id = p.id) AS item_count,
          (SELECT COALESCE(SUM(g.grn_value), 0) FROM grn_master g WHERE g.po_id = p.id AND g.status = 'POSTED') AS grn_value,
          (SELECT COUNT(*) FROM grn_master g WHERE g.po_id = p.id AND g.status = 'POSTED') AS grn_count,
-         (SELECT COALESCE(SUM(vp.amount), 0) FROM vendor_payments vp WHERE vp.po_id = p.id AND vp.status = 'POSTED') AS paid_amount
+         (SELECT COALESCE(SUM(vp.amount), 0) FROM vendor_payments vp WHERE vp.po_id = p.id AND vp.status = 'POSTED') AS paid_amount,
+         (SELECT COALESCE(SUM(vp.amount), 0) FROM vendor_payments vp WHERE vp.po_id = p.id AND vp.status = 'PENDING') AS pending_payment
     FROM purchase_order_master p
     JOIN indent_master i ON i.id = p.indent_id
     JOIN vendors vn ON vn.id = p.vendor_id
@@ -34,14 +35,15 @@ const HEAD_SELECT = `
     JOIN users u ON u.id = p.created_by
     LEFT JOIN users a ON a.id = p.approved_by`;
 
-const MONEY = ['advance_amount', 'sub_total', 'gst_total', 'additional_charges', 'freight_amount', 'total_amount', 'grn_value', 'paid_amount'];
+const MONEY = ['advance_amount', 'sub_total', 'gst_total', 'additional_charges', 'freight_amount', 'total_amount', 'grn_value', 'paid_amount', 'pending_payment'];
 
 // Amount the vendor is owed for this PO. A short-closed PO is owed only for what was accepted (+ the charges).
 function money(p) {
   const payable = p.status === 'CLOSED' ? P.r2(p.grn_value + p.additional_charges + p.freight_amount) : p.total_amount;
   const outstanding = P.r2(Math.max(payable - p.paid_amount, 0));
   const payment_status = p.paid_amount <= 0.004 ? 'UNPAID' : p.paid_amount < payable - 0.004 ? 'PARTIALLY_PAID' : 'PAID';
-  return { payable, outstanding, payment_status };
+  const to_pay = P.r2(Math.max(outstanding - (p.pending_payment || 0), 0));   // what a new payment may still be: payments waiting for approval are kept aside
+  return { payable, outstanding, payment_status, to_pay };
 }
 
 const shapeHead = (r) => {
@@ -226,8 +228,12 @@ async function cleanInput(conn, body, selfId = 0) {
     }
     const qty = v.positive(l.ordered_qty, `${name}: order quantity`);
     const pending = P.r3(Number(il.required_qty) - (ordered.get(lid)?.ordered || 0));
+    // new PO: the quantity is the approved one (indent, or the approved quotation), it is not typed again
+    const fixed = ql ? Math.min(pending, Number(ql.quantity)) : pending;
+    if (!selfId && fixed > P.EPS && Math.abs(qty - fixed) > P.EPS) throw new AppError(`${name}: the quantity is fixed at ${fixed} ${il.material_units || ''} by the approved ${ql ? 'quotation' : 'indent'}`);
     if (qty > pending + P.EPS) throw new AppError(`${name}: only ${pending} ${il.material_units || ''} is still to be ordered on indent ${ind.indent_no} (requested ${qty})`);
-    const priced = {
+    // from an approved quotation: rate, discount and GST are the approved ones
+    const priced = ql ? { rate: ql.rate, disc_percent: ql.disc_percent, gst_percent: ql.gst_percent } : {
       rate: l.rate ?? ql?.rate, disc_percent: l.discount_percent ?? l.disc_percent ?? ql?.disc_percent, gst_percent: l.gst_percent ?? ql?.gst_percent,
     };
     const { rate, disc, gst } = P.cleanPriceFields(priced, name);
@@ -331,7 +337,7 @@ async function cancel(idRaw, body, userId, ip) {
     if (!['PENDING_APPROVAL', 'APPROVED', 'ISSUED', 'REJECTED'].includes(cur.status)) throw new AppError(`PO ${cur.po_number} is ${cur.status.toLowerCase().replace(/_/g, ' ')} and cannot be cancelled`);
     const [[g]] = await conn.query("SELECT COUNT(*) AS n FROM grn_master WHERE po_id = ? AND status = 'POSTED'", [id]);
     if (Number(g.n)) throw new AppError('Goods were already received against this PO. Use Close instead of Cancel');
-    const [[pay]] = await conn.query("SELECT COUNT(*) AS n FROM vendor_payments WHERE po_id = ? AND status = 'POSTED'", [id]);
+    const [[pay]] = await conn.query("SELECT COUNT(*) AS n FROM vendor_payments WHERE po_id = ? AND status IN ('POSTED','PENDING')", [id]);
     if (Number(pay.n)) throw new AppError('Payments were recorded against this PO. Cancel those payments first');
     await conn.query("UPDATE purchase_order_master SET status = 'CANCELLED', approval_remarks = ? WHERE id = ?", [reason, id]);
     await indents.refreshStatus(conn, cur.indent_id);

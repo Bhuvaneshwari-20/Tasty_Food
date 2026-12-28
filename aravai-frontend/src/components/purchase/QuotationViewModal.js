@@ -58,7 +58,7 @@ export default function QuotationViewModal({ visible, id, onDismiss, onAction, r
               <EmailChip doc={q} />
               {partial && <Badge tone="accent" dot={false} text={`Awarded ${q.chosen_count} of ${q.lines.length} items`} />}
               <Text style={{ color: COLORS.grey, fontWeight: '600', fontSize: 12.5 }}>
-                {[q.quotation_date, q.vendor_ref_no && `Ref ${q.vendor_ref_no}`, q.valid_until && `valid till ${q.valid_until}`].filter(Boolean).join(' · ')}
+                {[q.quotation_date, q.vendor_ref_no && `Ref ${q.vendor_ref_no}`].filter(Boolean).join(' · ')}
               </Text>
             </View>
             {!!q.email_status && <Text style={{ color: /^Sent/.test(q.email_status) ? COLORS.ok : COLORS.warn, fontSize: 12.5, fontWeight: '600', marginBottom: 8 }}>{q.email_status}</Text>}
@@ -80,7 +80,7 @@ export default function QuotationViewModal({ visible, id, onDismiss, onAction, r
             ['Terms', q.standard_terms], ['Other terms', q.additional_terms],
               ['Remarks', q.remarks], [q.status === 'REJECTED' ? 'Rejection reason' : 'Approval remarks', q.approval_remarks],
               ['Vendor', [q.vendor_mobile, q.vendor_email, q.vendor_gst && `GST ${q.vendor_gst}`].filter(Boolean).join(' · ')],
-              ['Entered by', q.created_by_name], [q.status === 'REJECTED' ? 'Rejected by' : 'Approved by', q.approved_by_name]]} />
+              [q.status === 'REJECTED' ? 'Rejected by' : 'Approved by', q.approved_by_name]]} />
             <RejectionHistory history={q.history} />
           </>
         )}

@@ -36,7 +36,7 @@ export default function PaymentFormModal({ visible, poId, onDismiss, onSaved }) 
   const loadVendor = async (vid) => {
     setVendorPos([]); setPo(null); setF((x) => ({ ...x, vendor_id: vid, po_id: null }));
     if (!vid) return;
-    try { setVendorPos((await api.get(`/purchase/payments/vendor/${vid}`)).data.data.orders.filter((p) => p.outstanding > 0)); } catch (x) { setErr(errMsg(x)); }
+    try { setVendorPos((await api.get(`/purchase/payments/vendor/${vid}`)).data.data.orders.filter((p) => p.to_pay > 0)); } catch (x) { setErr(errMsg(x)); }
   };
 
   useEffect(() => {
@@ -47,11 +47,11 @@ export default function PaymentFormModal({ visible, poId, onDismiss, onSaved }) 
   }, [visible, poId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const vendorOpts = useMemo(() => (lk?.vendors || []).map((v) => ({ value: v.id, label: v.vendor_name })), [lk]);
-  const poOpts = vendorPos.map((p) => ({ value: p.id, label: `${p.po_number} · outstanding ${money(p.outstanding)}` }));
+  const poOpts = vendorPos.map((p) => ({ value: p.id, label: `${p.po_number} · to pay ${money(p.to_pay)}` }));
   const typeOpts = PAYMENT_TYPES.map((t) => ({ ...t, disabled: t.value === 'ADVANCE' && po?.grn_count > 0 }));
   const pickType = (t) => {
     if (t === 'ADVANCE' && po?.grn_count > 0) return;
-    setF((x) => ({ ...x, payment_type: t, amount: t === 'FINAL' && po ? String(po.outstanding) : x.amount }));
+    setF((x) => ({ ...x, payment_type: t, amount: t === 'FINAL' && po ? String(po.to_pay) : x.amount }));
   };
 
   const save = async () => {
@@ -59,8 +59,8 @@ export default function PaymentFormModal({ visible, poId, onDismiss, onSaved }) 
     if (!f.po_id) e.po = 'Select the purchase order';
     const a = num(f.amount);
     if (!(a > 0)) e.amount = 'Enter the amount';
-    else if (po && a > po.outstanding + 0.004) e.amount = `Only ${money(po.outstanding)} is outstanding`;
-    else if (po && f.payment_type === 'FINAL' && Math.abs(a - po.outstanding) > 0.004) e.amount = `Final payment must be ${money(po.outstanding)}`;
+    else if (po && a > po.to_pay + 0.004) e.amount = `Only ${money(po.to_pay)} is left to pay`;
+    else if (po && f.payment_type === 'FINAL' && Math.abs(a - po.to_pay) > 0.004) e.amount = `Final payment must be ${money(po.to_pay)}`;
     if (f.payment_mode !== 'CASH' && !f.reference_no?.trim()) e.reference_no = 'Enter the transaction / cheque number';
     setErrors(e);
     if (Object.keys(e).length) return;
@@ -76,7 +76,7 @@ export default function PaymentFormModal({ visible, poId, onDismiss, onSaved }) 
   return (
     <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="cash-plus" maxWidth={640}
       title="Record Vendor Payment" subtitle={po ? `${po.po_number} · ${po.vendor_name}` : 'Payment against a purchase order'}
-      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} disabled={!po || po.outstanding <= 0} label="Save Payment" />}>
+      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} disabled={!po || po.to_pay <= 0} label="Send for Approval" />}>
       <View>
         {!poId && (
           <FormRow>
@@ -91,13 +91,16 @@ export default function PaymentFormModal({ visible, poId, onDismiss, onSaved }) 
               <Figure label="PO amount" value={money(po.total_amount)} />
               <Figure label="Goods received" value={money(po.grn_value)} />
               <Figure label="Paid so far" value={money(po.paid_amount)} color={COLORS.ok} />
+              {po.pending_payment > 0 && <Figure label="Waiting approval" value={money(po.pending_payment)} color={COLORS.warn} />}
               <Figure label="Outstanding" value={money(po.outstanding)} color={po.outstanding > 0 ? COLORS.danger : COLORS.ok} />
             </View>
             <View style={{ flexDirection: 'row', marginBottom: 12 }}><Badge tone={ps.tone} text={ps.label} /></View>
             {po.outstanding <= 0 && <InfoBox tone="ok" text="This PO is fully paid." />}
+            {po.outstanding > 0 && po.to_pay <= 0 && <InfoBox text="The whole amount is already entered and waiting for approval." />}
             {po.advance_amount > 0 && po.paid_amount <= 0 && <InfoBox text={`Advance agreed on the PO: ${money(po.advance_amount)}`} />}
           </>
         )}
+        <InfoBox tone="ok" text="After saving, the payment needs Approval 1, 2 and 3. It counts as paid after the third approval." />
         <Label>PAYMENT TYPE</Label>
         <Segmented options={typeOpts} value={f.payment_type} onChange={pickType} />
         <FormRow>

@@ -4,6 +4,8 @@ const svc = require('../services/stallService');
 
 exports.list = wrap((req) => svc.list(req.query, req.user));
 exports.listReturns = wrap((req) => svc.listReturns(req.query, req.user));
+exports.listPayments = wrap((req) => svc.listPayments(req.query, req.user));
+exports.decidePayment = wrap((req) => svc.decidePayment(req.params.id, req.body, req.user, req.ip));
 exports.get = wrap((req) => svc.getById(req.params.id, req.user));
 exports.create = wrap((req) => svc.create(req.body, req.user, req.ip), 201);
 exports.update = wrap((req) => svc.update(req.params.id, req.body, req.user, req.ip));

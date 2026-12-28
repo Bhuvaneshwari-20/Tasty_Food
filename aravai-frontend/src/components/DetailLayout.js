@@ -81,7 +81,7 @@ const s = StyleSheet.create({
   title: { fontFamily: FONT.display, fontSize: 24, fontWeight: '800', color: COLORS.text, letterSpacing: -0.5 },
   subtitle: { color: COLORS.grey, fontWeight: '500', marginTop: 3, fontSize: 13.5 },
   pills: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 10 },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', marginLeft: 12 },
+  actions: { flexShrink: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', marginLeft: 12 },
   btn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderRadius: 10, height: 40, paddingHorizontal: 14, marginBottom: 6 },
   btnPhone: { flexGrow: 1, marginRight: 8, minWidth: 130, height: 44 },
   btnText: { fontWeight: '700', marginLeft: 7, fontSize: 13.5 },

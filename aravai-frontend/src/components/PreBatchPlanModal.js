@@ -14,6 +14,8 @@ import ModalShell from './ModalShell';
 import SelectField from './SelectField';
 import FormField from './FormField';
 import SegTabs from './ui/SegTabs';
+import ExcelBar from './lab/ExcelBar';
+import { downloadNewPlan, readNewPlan } from './lab/newPlanExcel';
 import { ErrorBox, InfoBox, Label, ModalFooter } from './FormBits';
 import useOptions from '../hooks/useOptions';
 import { COLORS, fmt } from '../theme';
@@ -53,6 +55,7 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
   const [moist, setMoist] = useState({});   // material_id -> { tare_g, raw_g, dried_g } grams
   const [tab, setTab] = useState('sample');
   const [notes, setNotes] = useState('');
+  const [filled, setFilled] = useState('');   // message after an Excel upload
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState({});
   const [err, setErr] = useState('');
@@ -64,7 +67,7 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
   }, [visible]); // eslint-disable-line
 
   useEffect(() => {
-    setRecipe(null); setRows({}); setCook({}); setMoist({}); setErrors({}); setLoading(false);
+    setRecipe(null); setRows({}); setCook({}); setMoist({}); setErrors({}); setLoading(false); setFilled('');
     if (!visible || !productId) return undefined;
     let live = true;
     (async () => {
@@ -93,6 +96,28 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
   const cookDone = chosen.length > 0 && chosen.every((i) => (cook[i.material_id] || '').trim());
   const moistDone = chosen.length > 0 && chosen.every((i) => moistPct(moist[i.material_id]) != null);
   const sampleDone = chosen.length > 0 && chosen.every((i) => Number(rows[i.material_id].g) > 0);
+
+  // Excel: the file only fills the form (blank cells keep what is typed); Save plan stores it
+  const template = () => { try { downloadNewPlan(recipe, rows, moist, cook); } catch (e) { setErr(e.message); } };
+  const upload = () => {   // web only
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = '.xlsx';
+    input.onchange = async () => {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      setErr(''); setFilled('');
+      try {
+        const got = readNewPlan(await file.arrayBuffer(), recipe);
+        const ids = Object.keys(got);
+        setRows((p) => ({ ...p, ...Object.fromEntries(ids.map((id) => [id, { ...p[id], on: true, ...(got[id].g ? { g: got[id].g } : {}) }])) }));
+        setCook((p) => ({ ...p, ...Object.fromEntries(ids.filter((id) => got[id].cook).map((id) => [id, got[id].cook])) }));
+        setMoist((p) => ({ ...p, ...Object.fromEntries(ids.map((id) => { const { g, cook: c, ...m } = got[id]; return [id, { ...p[id], ...m }]; })) }));   // eslint-disable-line no-unused-vars
+        setErrors({});
+        setFilled(ids.length ? `${ids.length} material${ids.length > 1 ? 's' : ''} filled from ${file.name}. Check the tabs, then press Save plan & take sample.` : 'The file has no values yet. Fill it and upload again.');
+      } catch (e) { setErr(e.message); }
+    };
+    input.click();
+  };
 
   const save = async () => {
     if (savingRef.current) return;
@@ -158,6 +183,8 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
               {need.pre_sensory_moisture && <View style={s.pill}><Text style={s.pillT}>Moisture needed for PASS</Text></View>}
             </View>
 
+            <ExcelBar onTemplate={template} onUpload={upload} style={{ marginBottom: 12 }} />
+            {!!filled && <InfoBox tone="ok" text={filled} />}
             <SegTabs tabs={tabs} value={tab} onChange={setTab} />
 
             {tab === 'sample' && (<>

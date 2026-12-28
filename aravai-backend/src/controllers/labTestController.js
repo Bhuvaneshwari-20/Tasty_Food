@@ -2,6 +2,7 @@ const svc = require('../services/labTestService');
 const wrap = require('../utils/asyncWrap');
 const grn = require('../services/grnService');
 const excel = require('../services/labExcelService');
+const processExcel = require('../services/labProcessExcelService');
 
 exports.lookups = wrap(() => svc.lookups());
 exports.listConfigs = wrap((req) => svc.listConfigs(req.query));
@@ -27,3 +28,8 @@ exports.excelTemplate = wrap((req) => excel.template(req.query.po_id));
 exports.excelPreview = wrap((req) => excel.preview(req.body, req.user));
 exports.excelImport = wrap((req) => excel.importFile(req.body, req.user, req.ip));
 exports.excelHistory = wrap(() => excel.history());
+// Pre Sensory / Post Sensory / Moisture Test Excel (:process = pre_sensory | post_sensory | moisture)
+exports.processTemplate = wrap((req) => processExcel.template(req.params.process, req.query.ref));
+exports.processPreview = wrap((req) => processExcel.preview(req.params.process, req.body, req.user));
+exports.processImport = wrap((req) => processExcel.importFile(req.params.process, req.body, req.user, req.ip));
+exports.processHistory = wrap((req) => processExcel.history(req.params.process));

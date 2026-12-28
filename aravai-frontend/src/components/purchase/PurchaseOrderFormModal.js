@@ -399,7 +399,8 @@ export default function PurchaseOrderFormModal({ visible, indentId, quotationId,
   const fromQuote = f.source === 'QUOTATION';
 
   // values that came from the quotation are shown but cannot be edited
-const ro = fromQuote ? { editable: false, style: { backgroundColor: '#F3F0EA' } } : {};
+const LOCK = { editable: false, style: { backgroundColor: '#F3F0EA' } };
+const ro = fromQuote ? LOCK : {};   // rate, discount and GST of an approved quotation; the quantity is always the approved one
 
   const apprOpts = apprQuotes.map((q) => ({
     value: q.id,
@@ -764,7 +765,7 @@ const ro = fromQuote ? { editable: false, style: { backgroundColor: '#F3F0EA' } 
   <>
     <FormRow>
       <FormField label={`Order qty (${l.unit || ''}) *`} numeric value={l.ordered_qty}
-        onChangeText={setLine(i, 'ordered_qty')} error={errors[`q${i}`]} {...ro} />
+        onChangeText={setLine(i, 'ordered_qty')} error={errors[`q${i}`]} {...LOCK} />
       <FormField label="Rate (₹) *" numeric value={l.rate}
         onChangeText={setLine(i, 'rate')} error={errors[`r${i}`]} {...ro} />
       <FormField label="Discount %" numeric value={l.disc_percent}

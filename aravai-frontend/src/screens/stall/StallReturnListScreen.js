@@ -79,7 +79,7 @@ export default function StallReturnListScreen({ navigation }) {
         })} />
 
       <StallReturnModal visible={showForm} onDismiss={() => setShowForm(false)}
-        onSaved={(r, x) => { setShowForm(false); list.reload(); toast(`${r.return_no} saved · ${fmt(x.packets)} packets back in Finished Goods${r.payment ? ` · ${money(r.payment.amount)} received` : ''}`); }} />
+        onSaved={(r, x) => { setShowForm(false); list.reload(); toast(`${r.return_no} saved · ${fmt(x.packets)} packets back in Finished Goods${r.payment ? ` · ${money(r.payment.amount)} sent for approval` : ''}`); }} />
     </View>
   );
 }

@@ -21,6 +21,9 @@ import SieveTimer from './SieveTimer';
 import SieveSheet from './SieveSheet';
 import ApprovalPanel from '../../components/lab/ApprovalPanel';
 import LabTestModal from '../../components/LabTestModal';
+import ProcessExcelButtons from '../../components/lab/ProcessExcelButtons';
+
+const EXCEL = { POST_BATCH: 'MOISTURE', POST_BLEND: 'POST_SENSORY' };   // Excel file of this page
 
 const STAGES = [{ value: 'PURCHASE', label: 'Purchase' }, { value: 'POST_BATCH', label: 'After batching' }, { value: 'POST_BLEND', label: 'After blending' }];
 const RESULTS = ['PASS', 'FAIL', 'HOLD'];
@@ -152,6 +155,7 @@ useEffect(() => {
   }
 }, [sample.id, types.join(','), type]);
   const [tests, setTests] = useState([]);
+  const [turn, setTurn] = useState(0);   // +1 after an Excel import: the form shows the imported readings
   const [f, setF] = useState({});
   const [rows, setRows] = useState([]);
   const [err, setErr] = useState('');
@@ -191,7 +195,7 @@ const sieveTest = type === 'SIEVE';
         .then((r) => { if (live) setRows(r.data.data.rows); }).catch((e) => { if (live) setErr(errMsg(e)); });
     }
     return () => { live = false; };
-  }, [type, test && test.id, test && test.result]); // eslint-disable-line
+  }, [type, test && test.id, test && test.result, turn]); // eslint-disable-line
 
   const set = (k) => (v) => setF((p) => ({ ...p, [k]: v }));
   // moisture: exactly three typed weights (Tare = dish + raw material, Raw material, After drying tare = dish + dried material)
@@ -242,6 +246,8 @@ const sieveTest = type === 'SIEVE';
     <ModalShell visible onDismiss={onClose} busy={busy} icon="flask-outline" maxWidth={1040}
       title={`${sample.sample_no} ${NAMES[type]}`} subtitle={[sample.material_name || product, sample.batch_no].filter(Boolean).join(', ')}>
       <View>
+        {!!EXCEL[sample.stage] && <ProcessExcelButtons process={EXCEL[sample.stage]} refId={sample.id} style={{ marginBottom: 12 }}
+          onDone={async () => { await load(); setTurn((n) => n + 1); if (onChanged) onChanged(); }} />}
         {sample.stage === 'POST_BLEND' && (
           <Text style={{ fontSize: 16, fontWeight: '700', color: COLORS.textSoft, marginBottom: 10 }}>
             {`Sample ${sample.sample_qty_g} g  ·  used ${sample.used_g ?? 0} g  ·  back to blending ${sample.back_to_blending_g ?? sample.sample_qty_g} g`}

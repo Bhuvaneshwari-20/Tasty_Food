@@ -14,6 +14,7 @@ import Badge from '../../components/Badge';
 import PreBatchPlanModal from '../../components/PreBatchPlanModal';
 import PreBatchDetailModal from '../../components/PreBatchDetailModal';
 import { PLAN_TEXT, PLAN_TONE } from '../../components/LabStateBadge';
+import ProcessExcelButtons from '../../components/lab/ProcessExcelButtons';
 import DataTable, { CellMain } from '../../components/ui/DataTable';
 import { COLORS } from '../../theme';
 
@@ -43,11 +44,10 @@ export default function PreBatchScreen({ navigation }) {
  <PageToolbar icon="flask-outline" title="Pre Sensory Process" desc="Cooking / sensory check of raw material samples. Must be approved before Batching starts"
 
         search={search} onSearch={setSearch} placeholder="Search plan / product" />
-      {can('prebatch', 'create') && (
-        <View style={s.bar}>
-          <Button mode="contained" icon="plus" buttonColor={COLORS.primary} onPress={() => setNewOpen(true)}>New Pre Sensory Plan</Button>
-        </View>
-      )}
+      <View style={s.bar}>
+        <ProcessExcelButtons process="PRE_SENSORY" onDone={list.refresh} />
+        {can('prebatch', 'create') && <Button mode="contained" icon="plus" buttonColor={COLORS.primary} onPress={() => setNewOpen(true)}>New Pre Sensory Plan</Button>}
+      </View>
       <DataTable columns={columns} data={list.items} noun="pre sensory plan" total={list.total} keyExtractor={(p) => String(p.id)}
         loading={list.loading} error={list.error} onRetry={list.reload}
         refreshing={list.refreshing} onRefresh={list.refresh} onEndReached={list.loadMore} loadingMore={list.loadingMore} hasMore={list.hasMore}
@@ -64,5 +64,5 @@ export default function PreBatchScreen({ navigation }) {
 
 const s = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: COLORS.bg },
-  bar: { flexDirection: 'row', justifyContent: 'flex-end', paddingHorizontal: 16, paddingVertical: 8 },
+  bar: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8, paddingHorizontal: 16, paddingVertical: 8 },
 });

@@ -78,7 +78,7 @@ export const normStall = (r) => {
   if (!r) return r;
   const issued = n(r.issued_qty), sold = n(r.sold_qty), returned = n(r.returned_qty);
   return { ...r, name: r.stall_name, issued, sold, returned, pending: n(r.pending_qty), sales_amount: n(r.sales_amount),
-    paid_amount: n(r.paid_amount), balance_amount: n(r.balance_amount),
+    paid_amount: n(r.paid_amount), balance_amount: n(r.balance_amount), pending_payment: n(r.pending_payment),   // pending = entered, waiting for the 3 approvals
     totals: { issued, sold, returned, pending: n(r.pending_qty), sales_amount: n(r.sales_amount), paid_amount: n(r.paid_amount), balance_amount: n(r.balance_amount) } };
 };
 // GET /stalls/:id -> header + items + flat issue / sales / return history rows

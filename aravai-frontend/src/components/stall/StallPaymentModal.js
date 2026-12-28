@@ -20,7 +20,7 @@ export const PAY_MODES = [
 // Money received for the stall's sales (many entries per stall: Rs 100 UPI now, Rs 50 cash later).
 //   balance = stall sales amount - already paid. The server refuses more than the balance.
 export default function StallPaymentModal({ visible, stall, onDismiss, onSaved }) {
-  const sales = n(stall?.sales_amount), paid = n(stall?.paid_amount), balance = Math.max(0, Math.round((sales - paid) * 100) / 100);
+  const sales = n(stall?.sales_amount), paid = n(stall?.paid_amount), pending = n(stall?.pending_payment), balance = Math.max(0, Math.round((sales - paid - pending) * 100) / 100);
   const [f, setF] = useState({ payment_date: todayStr(), payment_mode: 'CASH', amount: '', reference_no: '', received_by: '', remarks: '' });
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
@@ -56,9 +56,10 @@ export default function StallPaymentModal({ visible, stall, onDismiss, onSaved }
   return (
     <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="cash-plus" maxWidth={620}
       title="Add Payment" subtitle={stall ? `${stall.stall_no} · ${stall.name}` : ''}
-      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} disabled={balance <= 0} label="Save Payment" />}>
+      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} disabled={balance <= 0} label="Send for Approval" />}>
       <View>
-        {balance <= 0 && <InfoBox tone="ok" text="Whole sales amount is already paid. Nothing is pending." />}
+        {balance <= 0 && <InfoBox tone="ok" text={pending > 0 ? `${money(pending)} is waiting for approval. Nothing more is left to enter.` : 'Whole sales amount is already paid. Nothing is pending.'} />}
+        {balance > 0 && <InfoBox tone="ok" text="After saving, the payment needs Approval 1, 2 and 3. It counts as received after the third approval." />}
         <FormRow>
           <DateField label="Payment date *" value={f.payment_date} onChangeText={set('payment_date')} error={errors.payment_date} min={ymdOnly(stall?.stall_date) || undefined} />
           <SelectField label="Payment mode *" value={f.payment_mode} options={PAY_MODES} onChange={set('payment_mode')} />
@@ -72,7 +73,7 @@ export default function StallPaymentModal({ visible, stall, onDismiss, onSaved }
           <FormField label="Remarks" value={f.remarks} onChangeText={set('remarks')} maxLength={255} />
         </FormRow>
         <TotalsBox rows={[
-          { label: 'Sales amount', value: sales }, { label: 'Already paid', value: paid },
+          { label: 'Sales amount', value: sales }, { label: 'Already paid', value: paid }, pending > 0 && { label: 'Waiting for approval', value: pending },
           { label: 'Balance after this payment', value: Math.max(0, Math.round((balance - amt) * 100) / 100), grand: true },
         ]} />
         <ErrorBox text={err} />

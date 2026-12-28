@@ -25,6 +25,7 @@ export const STATUS = {
   },
   payment: { UNPAID: ['Unpaid', 'danger'], PARTIALLY_PAID: ['Partly paid', 'warn'], PAID: ['Paid', 'ok'] },
   posted: { POSTED: ['Posted', 'ok'], CANCELLED: ['Cancelled', 'grey'] },
+  pay: { PENDING: ['Waiting approval', 'warn'], POSTED: ['Final · approved', 'ok'], REJECTED: ['Rejected', 'danger'], CANCELLED: ['Cancelled', 'grey'] },
 };
 export const statusOf = (doc, s) => {
   const x = (STATUS[doc] || {})[s];

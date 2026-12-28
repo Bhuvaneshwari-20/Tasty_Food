@@ -201,22 +201,20 @@ const exportPdf = async () => {
           </Block>
         )}
 
-        <InfoCard title="DETAILS" rows={[
-          { label: 'Requested by', value: d.requester_name },
-          { label: 'Raised by', value: d.requested_by_name },
-          { label: 'Purpose', value: d.purpose },
-          { label: d.status === 'REJECTED' ? 'Rejected by' : 'Approved by', value: d.approved_by_name ? `${d.approved_by_name} · ${String(d.approved_at || '').slice(0, 16)}` : null },
-          { label: 'Approval remarks', value: d.approval_remarks },
-          { label: 'Remarks', value: d.remarks },
-          ...(d.re_edit_status === 0 && /^Denied/.test(d.re_edit_remark || '') ? [{ label: 'Last re-edit request', value: d.re_edit_remark }] : []),
-        ]} />
+        {/* only what the buyer must act on: why it was rejected / why a re-edit was refused */}
+        {(d.status === 'REJECTED' || (d.re_edit_status === 0 && /^Denied/.test(d.re_edit_remark || ''))) && (
+          <InfoCard title={d.status === 'REJECTED' ? 'REJECTED' : 'RE-EDIT'} rows={[
+            ...(d.status === 'REJECTED' ? [{ label: 'Reason', value: d.approval_remarks }] : []),
+            ...(d.re_edit_status === 0 && /^Denied/.test(d.re_edit_remark || '') ? [{ label: 'Last re-edit request', value: d.re_edit_remark }] : []),
+          ]} />
+        )}
 
         <Block title={`ITEMS (${d.lines.length})`}>
           <LinesTable columns={itemCols} rows={d.lines} />
         </Block>
 
         {!!cmp && (
-          <Block title={`QUOTATIONS & AWARD (${cmp.quotations.length})`}>
+          <Block>
             <AwardComparison cmp={cmp} canAward={canAward} can={can} open={open} onAction={onQuote}
               onAward={(awards, sum) => setModal({ kind: 'award', awards, sum })} />
           </Block>

@@ -169,10 +169,7 @@ async function cleanInput(conn, body, selfId = 0) {
     if (!il) throw new AppError(`${label} is not an item of indent ${ind.indent_no}`);
     if (seen.has(lid)) throw new AppError(`${il.material_description} is added twice`);
     seen.add(lid);
-    const qty = v.positive(l.quantity, `${il.material_description}: quoted quantity`);
-    if (qty > Number(il.required_qty) + P.EPS) {
-      throw new AppError(`${il.material_description}: quoted quantity ${qty} is more than the indent quantity ${Number(il.required_qty)} ${il.material_units || ''}`.trim());
-    }
+    const qty = Number(il.required_qty);   // the indent is approved: its quantity is fixed, whatever the form sends
     const { rate, disc, gst } = P.cleanPriceFields(l, il.material_description);
     const p = P.priceLine(qty, rate, disc, gst);
     return { il, qty, rate, disc, gst, p, remark: v.optStr(l.remark ?? l.remarks, `${il.material_description}: remark`, 255) };
@@ -244,10 +241,7 @@ async function create(body, userId, ip) {
       [no, groupNo, d.indent_id, d.vendor_id, d.quotation_date, d.vendor_ref_no, d.valid_until, d.delivery_period, d.delivery_days, d.payment_terms,
         d.additional_charges, d.charges_note, d.totals.sub_total, d.totals.gst_total, d.totals.total_amount, d.remarks, userId]);
     await insertLines(conn, r.insertId, d.lines);
-        await saveExtra(conn, r.insertId, d);
-
-     await insertLines(conn, r.insertId, d.lines);
-await saveExtra(conn, r.insertId, d);  // ✅ correct  
+    await saveExtra(conn, r.insertId, d);
     await indents.refreshStatus(conn, d.indent_id);
     await audit({ userId, action: 'CREATE', table: 'quotation_master', recordId: r.insertId, newValues: { quotation_no: no, group_no: groupNo, indent_id: d.indent_id, vendor_id: d.vendor_id, total: d.totals.total_amount }, ip }, conn);
     return getById(r.insertId, conn);

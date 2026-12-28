@@ -15,9 +15,10 @@ import FormRow from '../FormRow';
 import DateField from '../DateField';
 import TimeField from '../TimeField';
 import Badge from '../Badge';
-import SegTabs from '../ui/SegTabs';
 import { ErrorBox, InfoBox } from '../FormBits';
+import ExcelBar from './ExcelBar';
 import SpecialTests, { specialInputs } from './SpecialTests';
+import useLayout from '../../hooks/useLayout';
 import SieveSheet, { calcSheet } from '../../screens/lab/SieveSheet';
 import { COLORS } from '../../theme';
 
@@ -28,7 +29,6 @@ const SPECIAL = ['CURCUMIN', 'COLOUR', 'HEAT', 'PIPERINE'];
 const RESULTS = ['PENDING', 'PASS', 'FAIL'];
 const CHIP = { PENDING: [COLORS.warn, COLORS.warnBg], PASS: [COLORS.ok, COLORS.okBg], FAIL: [COLORS.danger, COLORS.dangerBg] };
 const TONE = { PENDING: 'warn', PASS: 'ok', FAIL: 'danger' };
-const DOT = { PENDING: 'grey', PASS: 'ok', FAIL: 'danger' };
 const p2 = (n) => String(n).padStart(2, '0');
 const stamp = (d) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
 const endOf = (s) => {
@@ -59,16 +59,25 @@ function Section({ letter, title, sub, right, children }) {
     </View>
   );
 }
-function Info({ label, value }) {
+// One test in the row on top: big, with its own state in words. Pressing it opens the test.
+function TestTab({ code, no, on, state, locked, onPress }) {
+  const color = locked ? COLORS.greyLight : state === 'PASS' ? COLORS.ok : state === 'FAIL' ? COLORS.danger : COLORS.warn;
+  const text = locked ? 'Do Moisture first' : state === 'PASS' ? 'Pass' : state === 'FAIL' ? 'Fail' : 'To do';
   return (
-    <View style={s.info}>
-      <Text style={s.infoL}>{label}</Text>
-      <Text style={s.infoV} numberOfLines={1}>{value || '-'}</Text>
-    </View>
+    <Pressable onPress={onPress} disabled={locked} accessibilityRole="tab" accessibilityState={{ selected: on, disabled: locked }} accessibilityLabel={`${LABEL[code]}, ${text}`}
+      style={({ hovered }) => [s.tTab, on && s.tTabOn, !on && hovered && !locked && { backgroundColor: COLORS.surface2 }, locked && { opacity: 0.55 }]}>
+      <View style={[s.tIcon, on && { backgroundColor: COLORS.primary }]}><MCI name={locked ? 'lock-outline' : ICON[code]} size={20} color={on ? '#fff' : COLORS.textSoft} /></View>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={s.tName} numberOfLines={1}>{`${no}. ${LABEL[code]}`}</Text>
+        <Text style={[s.tState, { color }]} numberOfLines={1}>{text}</Text>
+      </View>
+    </Pressable>
   );
 }
+const Step = ({ no, children }) => <View style={s.step}><View style={s.stepNo}><Text style={s.stepNoT}>{no}</Text></View><Text style={s.stepT}>{children}</Text></View>;
 
-export default function PurchaseTests({ t, editable, onUpdated }) {
+export default function PurchaseTests({ t, editable, onUpdated, onTemplate, onUpload }) {
+  const { isPhone } = useLayout();
   const [moist, setMoist] = useState({});
   const [special, setSpecial] = useState({});
   const [sieve, setSieve] = useState({ sample_g: '', rows: [] });
@@ -131,18 +140,26 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
   };
   const savedParts = sieveInfo.results || {};
 
-  const resultBlock = (code, label) => (
+  const RES = { PENDING: ['clock-outline', 'Not finished'], PASS: ['check-circle', 'Pass'], FAIL: ['close-circle', 'Fail'] };
+  const resultBlock = (code, label, no) => (
     <View style={s.resBox}>
-      <Text style={s.resH}>{`${label} result`}</Text>
+      <Step no={no}>{`${label} result`}</Step>
       <View style={s.chips}>
         {RESULTS.map((r) => {
           const on = res[code] === r; const [fg, bg] = CHIP[r];
-          return <Pressable key={r} disabled={locked} onPress={() => setRes((p) => ({ ...p, [code]: r }))} style={[s.chip, on && { backgroundColor: bg, borderColor: fg }]}><Text style={[s.chipT, on && { color: fg }]}>{r}</Text></Pressable>;
+          return (
+            <Pressable key={r} disabled={locked} onPress={() => setRes((p) => ({ ...p, [code]: r }))} accessibilityRole="radio" accessibilityState={{ checked: on }}
+              style={({ hovered }) => [s.chip, isPhone && { flexGrow: 1 }, hovered && !on && !locked && { borderColor: fg }, on && { backgroundColor: bg, borderColor: fg }]}>
+              <MCI name={RES[r][0]} size={20} color={on ? fg : COLORS.greyLight} />
+              <Text style={[s.chipT, on && { color: fg }]}>{RES[r][1]}</Text>
+            </Pressable>
+          );
         })}
       </View>
-      <FormField label="Observations" multiline value={obs[code] || ''} onChangeText={(v) => setObs((p) => ({ ...p, [code]: v }))} maxLength={500} editable={!locked} />
+      <FormField label="Observations (optional)" multiline value={obs[code] || ''} onChangeText={(v) => setObs((p) => ({ ...p, [code]: v }))} maxLength={500} editable={!locked} />
       {editable && (
-        <Button mode="contained" icon="content-save-check-outline" buttonColor={COLORS.green} loading={busy === code} disabled={!!busy} onPress={() => saveTab(code)} style={{ alignSelf: 'flex-start', borderRadius: 10 }}>
+        <Button mode="contained" icon="content-save-check-outline" buttonColor={COLORS.green} loading={busy === code} disabled={!!busy} onPress={() => saveTab(code)}
+          style={s.save} contentStyle={{ height: 46 }} labelStyle={{ fontSize: 15, fontWeight: '800' }}>
           {code === 'SIEVE' ? 'Save Sieve result' : `Save ${label}`}
         </Button>
       )}
@@ -151,67 +168,66 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
 
   if (!active.length) return <InfoBox text="No purchase lab test is set for this material in Material Master." />;
   const overall = t.computed_result || t.result || 'PENDING';
-  const tabs = active.map((c) => ({ key: c, label: LABEL[c], icon: ICON[c], dot: DOT[stateOf(c)], disabled: c === 'SIEVE' && !sieveOpen }));
 
   return (
     <View>
-      {/* header: what is being tested */}
+      {/* what is being tested, in one card; the Material Code typed here is shared by every test */}
       <View style={s.head}>
-        <View style={{ flex: 1, minWidth: 200 }}>
-          <Text style={s.mat} numberOfLines={1}>{t.material_name}</Text>
-          <Text style={s.matSub}>{`${t.material_code || '-'}  ·  PO ${t.po_number || '-'}  ·  ${t.test_no}`}</Text>
+        <View style={s.headTop}>
+          <View style={{ flex: 1, minWidth: 200 }}>
+            <Text style={s.mat} numberOfLines={1}>{t.material_name}</Text>
+            <Text style={s.matSub}>{[`PO ${t.po_number || '-'}`, t.po_date, t.vendor_name].filter(Boolean).join('  ·  ')}</Text>
+          </View>
+          {!!onTemplate && <ExcelBar onTemplate={onTemplate} onUpload={editable ? onUpload : null} style={{ marginRight: 10 }} />}
+          <Badge tone={TONE[overall] || 'warn'} text={`Test ${String(overall).replace(/_/g, ' ').toLowerCase()}`} />
         </View>
-        <Badge tone={TONE[overall] || 'warn'} text={`Test ${String(overall).replace(/_/g, ' ')}`} />
+        <View style={[s.codeRow, isPhone && { flexDirection: 'column', alignItems: 'stretch' }]}>
+          <View style={isPhone ? null : { flex: 1, maxWidth: 420 }}>
+            <FormField label="Material code used today *" value={matCode} onChangeText={setMatCode} editable={!locked} maxLength={30} autoCapitalize="characters"
+              hint={t.default_material_code ? `Code in Material Master: ${t.default_material_code}` : ' '} />
+          </View>
+          {editable && <Button mode="outlined" icon="content-save-outline" loading={busy === 'CODE'} disabled={!!busy} onPress={saveCode} style={s.codeBtn} contentStyle={{ height: 50 }}>Save code</Button>}
+        </View>
       </View>
 
-      {/* ONE test-details block for the whole record: the Material Code typed here is shared by every tab */}
-      <Section letter="A" title="Test details" sub="One Material Code for every test of this record. It is shared by all tabs.">
-        <View style={s.infoGrid}>
-          <Info label="Test date" value={String(t.created_at || '').slice(0, 10)} />
-          <Info label="Material name" value={t.material_name} />
-          <Info label="Default material code" value={t.default_material_code} />
-          <Info label="PO" value={`${t.po_number || '-'}${t.po_date ? ` · ${t.po_date}` : ''}`} />
-          <Info label="Vendor" value={t.vendor_name} />
-        </View>
-        <FormField label="Material Code – Manual Entry *" value={matCode} onChangeText={setMatCode} editable={!locked} maxLength={30}
-          autoCapitalize="characters" hint="Type today's actual material code. The Material Master code above is only a suggestion and is not changed." />
-        {editable && <Button mode="outlined" icon="content-save-outline" loading={busy === 'CODE'} disabled={!!busy} onPress={saveCode} style={s.secBtn}>Save Material Code</Button>}
-      </Section>
-
-      <SegTabs tabs={tabs} value={tab} onChange={setTab} scroll={active.length > 3} />
-      {active.includes('SIEVE') && !sieveOpen && tab !== 'SIEVE' && <Text style={s.lockNote}>Sieve opens after the Moisture Test is completed (PASS or FAIL).</Text>}
+      <View style={s.tTabs}>
+        {active.map((c, i) => <TestTab key={c} code={c} no={i + 1} on={tab === c} state={stateOf(c)} locked={c === 'SIEVE' && !sieveOpen} onPress={() => setTab(c)} />)}
+      </View>
 
       {tab === 'MOISTURE' && (
         <View style={s.card}>
+          <Step no={1}>Weigh before drying</Step>
           <FormRow>
-            <FormField label="Tare Weight (g) *" hint="Empty dish + raw material, before drying" numeric value={String(moist.tare_g ?? '')} onChangeText={setM('tare_g')} editable={!locked} />
-            <FormField label="Raw Material Weight (g) *" hint="The sample alone" numeric value={String(moist.raw_g ?? '')} onChangeText={setM('raw_g')} editable={!locked} />
+            <FormField label="Dish + raw material (g) *" hint="Tare weight, before drying" numeric value={String(moist.tare_g ?? '')} onChangeText={setM('tare_g')} editable={!locked} />
+            <FormField label="Raw material alone (g) *" hint="Only the sample" numeric value={String(moist.raw_g ?? '')} onChangeText={setM('raw_g')} editable={!locked} />
           </FormRow>
+          <Step no={2}>Dry it for 2 hours</Step>
           <FormRow>
-            <FormField label="After Drying Tare Weight (g) *" hint="Empty dish + dried material" numeric value={String(moist.dried_g ?? '')} onChangeText={setM('dried_g')} editable={!locked} />
-            <FormField label="Drying temperature (°C)" numeric value={String(moist.temperature_c ?? '')} onChangeText={setM('temperature_c')} editable={!locked} />
+            <FormField label="Temperature (°C)" numeric value={String(moist.temperature_c ?? '')} onChangeText={setM('temperature_c')} editable={!locked} />
+            {!locked && <DateField floating label="Start date" value={(moist.started_at || '').slice(0, 10)} onChangeText={(x) => setStart(x, (moist.started_at || '').slice(11, 16))} />}
+            {!locked && <TimeField label="Start time" value={(moist.started_at || '').slice(11, 16)} onChangeText={(x) => setStart((moist.started_at || '').slice(0, 10), x)} />}
+            <FormField label="Take out at" value={moist.ended_at || ''} editable={false} hint="Start + 2 hours, filled by itself" style={{ backgroundColor: COLORS.surface2 }} onChangeText={() => {}} />
           </FormRow>
-          {!locked && (
-            <FormRow>
-              <DateField floating label="Drying start date" value={(moist.started_at || '').slice(0, 10)} onChangeText={(x) => setStart(x, (moist.started_at || '').slice(11, 16))} />
-              <TimeField label="Start time" value={(moist.started_at || '').slice(11, 16)} onChangeText={(x) => setStart((moist.started_at || '').slice(0, 10), x)} />
-            </FormRow>
-          )}
-          <FormField label="Drying end (automatic: start + 2 hours)" value={moist.ended_at || ''} editable={false} />
-          <View style={[s.big, pct != null && { backgroundColor: COLORS.okBg, borderColor: '#BFE6D2' }]}>
-            <View style={{ flex: 1 }}>
-              <Text style={s.bigL}>Moisture</Text>
-              <Text style={s.bigF}>{mcalc.error || `Loss ${loss == null ? '-' : loss.toFixed(3)} g = Tare - After drying tare · Moisture % = Loss / Raw material x 100`}</Text>
+          <Step no={3}>Weigh after drying</Step>
+          <View style={[{ flexDirection: 'row', alignItems: 'flex-start' }, isPhone && { flexDirection: 'column', alignItems: 'stretch' }]}>
+            <View style={isPhone ? null : { flex: 1, marginRight: 12 }}>
+              <FormField label="Dish + dried material (g) *" hint="Tare weight, after drying" numeric value={String(moist.dried_g ?? '')} onChangeText={setM('dried_g')} editable={!locked} />
             </View>
-            <Text style={[s.bigV, pct == null && { color: COLORS.grey }]}>{pct == null ? '-' : `${pct.toFixed(2)} %`}</Text>
+            <View style={[s.big, !isPhone && { flex: 1 }, pct != null && { backgroundColor: COLORS.okBg, borderColor: '#BFE6D2' }]}>
+              <View style={{ flex: 1 }}>
+                <Text style={s.bigL}>Moisture</Text>
+                <Text style={s.bigF}>{mcalc.error || (loss == null ? 'Shown when the 3 weights are entered' : `Weight lost ${loss.toFixed(3)} g`)}</Text>
+              </View>
+              <Text style={[s.bigV, pct == null && { color: COLORS.grey }]}>{pct == null ? '-' : `${pct.toFixed(2)} %`}</Text>
+            </View>
           </View>
-          {resultBlock('MOISTURE', 'Moisture')}
+          {resultBlock('MOISTURE', 'Moisture', 4)}
         </View>
       )}
 
       {tab === 'SIEVE' && (
         <View>
-          <Section letter="A" title="Sieve Analysis" sub="Retained grams per mesh (Arrow Up / Down moves between rows) and the BD (Bulk Density) value"
+          <Section letter="1" title="Sieve Analysis" sub="Retained grams per mesh (Arrow Up / Down moves between rows) and the BD (Bulk Density) value"
             right={<Badge tone={sheetState(sieve, false).tone} text={sheetState(sieve, false).text} />}>
             <View style={{ maxWidth: 320 }}>
               <FormField label="Sieve sample total weight (g) *" numeric value={sieve.sample_g} onChangeText={(v) => setSieve((p) => ({ ...p, sample_g: v }))} editable={!locked} hint="Usually about 500 g. Enter the actual weight." />
@@ -224,35 +240,42 @@ export default function PurchaseTests({ t, editable, onUpdated }) {
             {!!savedParts.bulk_density && savedParts.bd_source === 'OLD_WORKSHEET' && <Text style={s.lockNote}>{`Older Bulk Density record (average ${savedParts.bulk_density.average}) is used as BD until a BD value is typed.`}</Text>}
             {!!saved.BULK_DENSITY && <Text style={s.lockNote}>{`Older separate Bulk Density test: ${saved.BULK_DENSITY.result}${obj(saved.BULK_DENSITY.results_json).average != null ? `, average ${obj(saved.BULK_DENSITY.results_json).average}` : ''} (kept as history)`}</Text>}
           </Section>
-          {resultBlock('SIEVE', 'Sieve')}
+          <View style={s.card}>{resultBlock('SIEVE', 'Sieve', 2)}</View>
         </View>
       )}
 
       {SPECIAL.includes(tab) && (
         <View style={s.card}>
           <SpecialTests types={[tab]} value={special} onChange={setSpecial} editable={!locked} />
-          {resultBlock(tab, LABEL[tab])}
+          {resultBlock(tab, LABEL[tab], 2)}
         </View>
       )}
 
       <ErrorBox text={err} />
-      {t.selected_tests && t.selected_tests.length > 0 && (
-        <View style={s.summary}>
-          {active.map((c) => (
-            <View key={c} style={s.sumItem}><MCI name={stateOf(c) === 'PASS' ? 'check-circle' : stateOf(c) === 'FAIL' ? 'close-circle' : 'circle-outline'} size={15} color={stateOf(c) === 'PASS' ? COLORS.ok : stateOf(c) === 'FAIL' ? COLORS.danger : COLORS.grey} /><Text style={s.sumT}>{LABEL[c]}</Text></View>
-          ))}
-        </View>
-      )}
     </View>
   );
 }
 
 const s = StyleSheet.create({
-  head: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', backgroundColor: COLORS.surface2, borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, padding: 12, marginBottom: 12 },
-  mat: { fontSize: 16.5, fontWeight: '900', color: COLORS.text },
-  matSub: { fontSize: 12.5, fontWeight: '600', color: COLORS.grey, marginTop: 2 },
+  head: { backgroundColor: COLORS.surface2, borderWidth: 1, borderColor: COLORS.border, borderRadius: 14, padding: 16, paddingBottom: 6, marginBottom: 14 },
+  headTop: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 },
+  codeRow: { flexDirection: 'row', alignItems: 'flex-start' },
+  codeBtn: { borderRadius: 10, borderColor: COLORS.border, backgroundColor: '#fff', marginLeft: 12, marginTop: 6, marginBottom: 10 },
+  tTabs: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 14 },
+  tTab: { flexGrow: 1, flexBasis: 170, flexDirection: 'row', alignItems: 'center', padding: 12, borderRadius: 14, borderWidth: 1.5, borderColor: COLORS.border, backgroundColor: '#fff' },
+  tTabOn: { borderColor: COLORS.primary, backgroundColor: COLORS.primarySoft },
+  tIcon: { width: 38, height: 38, borderRadius: 11, marginRight: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.greyBg },
+  tName: { fontSize: 15, fontWeight: '800', color: COLORS.text },
+  tState: { fontSize: 12.5, fontWeight: '700', marginTop: 1 },
+  step: { flexDirection: 'row', alignItems: 'center', marginTop: 4, marginBottom: 10 },
+  stepNo: { width: 26, height: 26, borderRadius: 13, marginRight: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.primarySoft },
+  stepNoT: { fontSize: 13.5, fontWeight: '900', color: COLORS.primary },
+  stepT: { fontSize: 15.5, fontWeight: '800', color: COLORS.text },
+  save: { alignSelf: 'flex-start', borderRadius: 11, marginTop: 4 },
+  mat: { fontSize: 20, fontWeight: '900', color: COLORS.text },
+  matSub: { fontSize: 13.5, fontWeight: '600', color: COLORS.grey, marginTop: 2 },
   lockNote: { fontSize: 12.5, fontWeight: '700', color: COLORS.warn, marginTop: -6, marginBottom: 10 },
-  card: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 14, backgroundColor: '#fff', padding: 14, marginBottom: 10 },
+  card: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 14, backgroundColor: '#fff', padding: 18, marginBottom: 10 },
   sec: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 14, backgroundColor: '#fff', padding: 14, marginBottom: 12 },
   secHead: { flexDirection: 'row', alignItems: 'center', marginBottom: 10 },
   secNo: { width: 28, height: 28, borderRadius: 8, backgroundColor: COLORS.primarySoft, alignItems: 'center', justifyContent: 'center', marginRight: 10 },
@@ -261,20 +284,12 @@ const s = StyleSheet.create({
   secSub: { fontSize: 12, fontWeight: '500', color: COLORS.grey, marginTop: 1 },
   secBtn: { alignSelf: 'flex-start', borderRadius: 10, borderColor: COLORS.border },
   savedT: { fontSize: 12, fontWeight: '700', color: COLORS.ok, marginTop: 6 },
-  infoGrid: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -4, marginBottom: 6 },
-  info: { flexGrow: 1, flexBasis: 160, margin: 4, backgroundColor: COLORS.surface2, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
-  infoL: { fontSize: 11, fontWeight: '700', color: COLORS.grey, textTransform: 'uppercase', letterSpacing: 0.5 },
-  infoV: { fontSize: 14.5, fontWeight: '800', color: COLORS.text, marginTop: 2 },
   big: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surface2, borderRadius: 14, borderWidth: 1, borderColor: COLORS.border, paddingHorizontal: 16, paddingVertical: 12, marginVertical: 8 },
   bigL: { fontSize: 14, fontWeight: '800', color: COLORS.textSoft },
   bigF: { fontSize: 12, fontWeight: '500', color: COLORS.grey, marginTop: 2 },
   bigV: { fontSize: 26, fontWeight: '900', color: COLORS.ok },
   resBox: { borderTopWidth: 1, borderTopColor: COLORS.line, paddingTop: 10, marginTop: 6 },
-  resH: { fontSize: 12, fontWeight: '800', color: COLORS.textSoft, textTransform: 'uppercase', letterSpacing: 0.6 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', marginVertical: 8 },
-  chip: { paddingHorizontal: 16, paddingVertical: 9, borderRadius: 20, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#fff', marginRight: 8, marginBottom: 6 },
-  chipT: { fontSize: 13, fontWeight: '800', color: COLORS.grey },
-  summary: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 10 },
-  sumItem: { flexDirection: 'row', alignItems: 'center', marginRight: 14, marginBottom: 4 },
-  sumT: { fontSize: 12.5, fontWeight: '700', color: COLORS.textSoft, marginLeft: 4 },
+  chip: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', minWidth: 130, height: 48, paddingHorizontal: 18, borderRadius: 12, borderWidth: 1.5, borderColor: COLORS.border, backgroundColor: '#fff', marginRight: 10, marginBottom: 6 },
+  chipT: { marginLeft: 7, fontSize: 15, fontWeight: '800', color: COLORS.grey },
 });

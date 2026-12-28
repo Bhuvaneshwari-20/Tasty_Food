@@ -6,17 +6,18 @@
 //   block row 4.. : one row per mesh (col A mesh, col E retained gms, col L = BD on the first row), then Total / Average
 const text = (x) => (x === undefined || x === null ? '' : String(x).trim());
 
+// Works for every lab file: the names of the heading cells are read from the block itself (Lab Test ID / Sample ID ...).
+const FIRST = ['Lab Test ID', 'Sample ID'];
+
 export function parseSieveGrid(grid) {
   const tops = [];
-  grid.forEach((r, i) => { if (text(r && r[0]) === 'Lab Test ID') tops.push(i); });
-  const meshes = new Set();
+  grid.forEach((r, i) => { if (FIRST.includes(text(r && r[0]))) tops.push(i); });
+  const meshes = new Set(); const heads = new Set();
   const rows = tops.map((top, b) => {
     const end = b + 1 < tops.length ? tops[b + 1] : grid.length;
     const a = grid[top] || []; const c = grid[top + 1] || [];
-    const values = {
-      'Lab Test ID': a[1], 'Test No': a[3], 'PO Number': a[5], 'Material Name': a[7],
-      'Default Code (suggestion)': c[1], 'Actual Material Code': c[3], 'Sieve Sample Weight (g)': c[5], Result: c[7], Observations: c[9],
-    };
+    const values = {};
+    for (const r of [a, c]) for (let k = 0; k < 10; k += 2) if (text(r[k])) { values[text(r[k])] = r[k + 1]; heads.add(text(r[k])); }
     let bd = '';
     for (let i = top + 4; i < end; i += 1) {
       const r = grid[i] || [];
@@ -29,7 +30,6 @@ export function parseSieveGrid(grid) {
     values['BD (Bulk Density)'] = bd;
     return { row: top + 1, values };
   });
-  const headers = ['Lab Test ID', 'Test No', 'PO Number', 'Material Name', 'Default Code (suggestion)', 'Actual Material Code', 'Sieve Sample Weight (g)',
-    ...[...meshes].sort((x, y) => x - y).map((m) => `Mesh ${m} Retained (g)`), 'BD (Bulk Density)', 'Result', 'Observations'];
+  const headers = [...heads, ...[...meshes].sort((x, y) => x - y).map((m) => `Mesh ${m} Retained (g)`), 'BD (Bulk Density)'];
   return { headers, rows };
 }

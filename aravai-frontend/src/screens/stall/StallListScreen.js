@@ -18,6 +18,7 @@ import FormRow from '../../components/FormRow';
 import DateField from '../../components/DateField';
 import DataTable, { CellMain, CellSub } from '../../components/ui/DataTable';
 import StallFormModal from '../../components/stall/StallFormModal';
+import StallPayments from '../../components/stall/StallPayments';
 import StallStockViewModal from '../../components/stall/StallStockViewModal';
 import { STATUS_FILTERS, rangeFor, kpiOf, stallStatus, pendingOf, normStall, n } from '../../stall';
 import { COLORS, colorFor, money, fmt } from '../../theme';
@@ -157,8 +158,18 @@ export function StallListView({ navigation, dashboard }) {
   );
 }
 
-export default function StallListScreen({ navigation }) {
-  return <StallListView navigation={navigation} />;
+const PAGES = [{ value: 'stalls', label: 'Stalls' }, { value: 'payments', label: 'Payments received' }];
+// Stalls | Payments received (approval 1, 2, 3). An alert opens the second one with params { tab: 'payments' }.
+export default function StallListScreen({ navigation, route }) {
+  const [page, setPage] = useState(route?.params?.tab || 'stalls');
+  useEffect(() => { if (route?.params?.tab) setPage(route.params.tab); }, [route?.params?.tab]);
+  const { isPhone } = useLayout();
+  return (
+    <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
+      <View style={{ paddingHorizontal: isPhone ? 14 : 24, paddingTop: 8, backgroundColor: COLORS.surface, borderBottomWidth: 1, borderBottomColor: COLORS.border }}><FilterChips value={page} onChange={setPage} options={PAGES} /></View>
+      {page === 'payments' ? <StallPayments navigation={navigation} /> : <StallListView navigation={navigation} />}
+    </View>
+  );
 }
 
 const s = StyleSheet.create({

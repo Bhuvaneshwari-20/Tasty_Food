@@ -442,4 +442,4 @@ async function required(idRaw) {
   if (!s) throw new AppError('Sample not found', 404);
   return s.stage === 'POST_BLEND' ? requiredBlendTests(pool, s.product_id, s.batch_id) : ['MOISTURE'];
 }
-module.exports = { createSample, saveMoisture, listSamples, STAGES ,saveMeasure, sieveDefaults,assertBlendTestsDone,sources,tests,assertPostBatchApproved,applicableTests,assertPostBatchForMaterial,assertPostBatchForBatch, requiredBlendTests,required};
+module.exports = { createSample, saveMoisture, listSamples, STAGES ,saveMeasure, sieveDefaults,assertBlendTestsDone,sources,tests,assertPostBatchApproved,applicableTests,assertPostBatchForMaterial,assertPostBatchForBatch, requiredBlendTests,required, measureCalc};

@@ -36,7 +36,7 @@ export default function StallSalesModal({ visible, stall, onDismiss, onSaved }) 
 
   const paidNow = num(f.paid);
   // the company owes: earlier balance of this stall + the sales entered now
-  const prevDue = Math.max(0, r2(n(stall?.sales_amount) - n(stall?.paid_amount)));
+  const prevDue = Math.max(0, r2(n(stall?.sales_amount) - n(stall?.paid_amount) - n(stall?.pending_payment)));   // money waiting for approval is not asked again
   const due = r2(total + prevDue);
   const save = async () => {
     const e = {};

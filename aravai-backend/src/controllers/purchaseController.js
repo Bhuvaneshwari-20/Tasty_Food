@@ -32,4 +32,4 @@ exports.indent = {
 exports.quotation = { ...handlers(quotation), email: wrap((req) => quotation.email(req.params.id, req.body)) };
 exports.po = { ...handlers(po), tracker: wrap((req) => po.tracker(req.query)), email: wrap((req) => po.email(req.params.id, req.user.id)) };
 exports.grn = { ...handlers(grn), report: wrap((req) => grn.report(req.query)) };
-exports.payment = { ...handlers(pay), vendorSummary: wrap((req) => pay.vendorSummary(req.params.vendorId)) };
+exports.payment = { ...handlers(pay), approval: wrap((req) => pay.decide(req.params.id, req.body, req.user, req.ip)), vendorSummary: wrap((req) => pay.vendorSummary(req.params.vendorId)) };

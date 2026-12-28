@@ -3,23 +3,26 @@ import * as XLSX from 'xlsx';
 import api from '../../api';
 
 const widths = (rows) => rows[0].map((_, i) => ({ wch: Math.min(45, Math.max(12, ...rows.map((r) => String(r[i] ?? '').length + 2))) }));
-const add = (wb, name, rows) => {
+export const add = (wb, name, rows) => {
   const ws = XLSX.utils.aoa_to_sheet(rows);
   ws['!cols'] = widths(rows);
   XLSX.utils.book_append_sheet(wb, ws, name);
 };
 
 // Sieve sheet drawn like the screen: one block per Lab Test. Type only gms, sample weight, BD, code, result; the rest are formulas.
-const addSieve = (wb, s) => {
+// top = the two heading rows of a block. The Pre / Post Sensory file (processExcel.js) gives its own; the sample weight must stay in column F.
+const rawTop = (t, num) => [
+  ['Lab Test ID', t.test_id, 'Test No', t.test_no, 'PO Number', t.po_number, 'Material Name', t.material_name],
+  ['Default Code (suggestion)', t.default_code, 'Actual Material Code', t.actual_material_code, 'Sieve Sample Weight (g)', num(t.sample_g), 'Result', t.result, 'Observations', t.observations],
+];
+export const addSieve = (wb, s, topRows = rawTop) => {
   const rows = []; const merges = [];
   const merge = (r1, c1, r2, c2) => merges.push({ s: { r: r1, c: c1 }, e: { r: r2, c: c2 } });
   const num = (x) => (x === '' || x == null ? '' : Number.isFinite(Number(x)) ? Number(x) : x);
   const calc = (f) => ({ t: 's', v: '', f });
   s.rows.forEach((t) => {
     const top = rows.length;
-    rows.push(['Lab Test ID', t.test_id, 'Test No', t.test_no, 'PO Number', t.po_number, 'Material Name', t.material_name]);
-    rows.push(['Default Code (suggestion)', t.default_code, 'Actual Material Code', t.actual_material_code,
-      'Sieve Sample Weight (g)', num(t.sample_g), 'Result', t.result, 'Observations', t.observations]);
+    rows.push(...topRows(t, num));
     rows.push(['Sieve', '', '', '', 'Wt. of powder retained', '', '', 'Passing through', '', 'Retained', '', 'BD']);
     rows.push(['Mesh size', 'Sieve size', 'Sieve opening', 'd = (a+b)/2', 'gms', '%', 'n × d', 'gms', '%', 'gms', '%', '(Bulk Density)']);
     merge(top + 2, 0, top + 2, 3); merge(top + 2, 4, top + 2, 6); merge(top + 2, 7, top + 2, 8); merge(top + 2, 9, top + 2, 10);

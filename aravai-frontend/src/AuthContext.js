@@ -106,7 +106,7 @@ export function AuthProvider({ children }) {
     if (user.role_name === 'Admin') return true;   // Admin: every module and action (the backend decides the exceptions)
     // Own access (set by Super Admin > Users): exactly the rights given, in any menu group.
     // Following a role: role level first (Super Admin = all, Admin = its groups, staff = Production / Purchase / Sales)
-    const menuKey = LAB_MODULES.includes(module) ? 'lab_approvals' : module;   // lab test rights live under the Lab Approvals menu entry
+    const menuKey = LAB_MODULES.includes(module) ? 'lab_approvals' : /^vendor_pay_a\d$/.test(module) ? 'vendor_payment' : /^stall_pay_a\d$/.test(module) ? 'stall' : module;   // lab test rights live under the Lab Approvals menu entry
     if (!user.custom_access && !roleCanSee(user.role_name, menuKey)) return false;
     if (user.permissions === 'ALL') return true;
     // Read-only screens that follow an existing permission (no extra permission row needed)

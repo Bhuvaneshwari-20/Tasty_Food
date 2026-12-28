@@ -65,6 +65,18 @@ const GROUPS = [
     { module: 'sales_dispatch', label: 'Dispatch (delivery challan)', actions: [V, C, E], needs: ['sales_invoice'], labels: { edit: 'Mark delivered / cancel' } },
     { module: 'finished_goods', label: 'Finished Goods', actions: [V, C], labels: { create: 'Add opening stock' } },
   ] },
+  { key: 'stall', title: 'Stall', icon: 'store-outline', modules: [
+    { module: 'stall', label: 'Stalls', actions: [V, C, E, D], labels: { create: 'New stall', edit: 'Edit stall', delete: 'Cancel stall (stock goes back)' } },
+    { module: 'stall_issue', label: 'Stall: issue stock', actions: [V, C], needs: ['stall'] },
+    { module: 'stall_sales', label: 'Stall: sales and payments', actions: [V, C], needs: ['stall'] },
+    { module: 'stall_return', label: 'Stall: return', actions: [V, C], needs: ['stall'] },
+    { module: 'stall_close', label: 'Stall: close', actions: [V, C], needs: ['stall'] },
+    { module: 'stall_report', label: 'Stall: reports', actions: [V], needs: ['stall'] },
+  ] },
+  { key: 'payments', title: 'Payment Approvals', icon: 'cash-check', modules: [
+    ...[1, 2, 3].map((n) => ({ module: `vendor_pay_a${n}`, label: `Vendor payment - Approval ${n}`, actions: [V, P], needs: ['vendor_payment'], labels: { approve: `Give / reject approval ${n}` } })),
+    ...[1, 2, 3].map((n) => ({ module: `stall_pay_a${n}`, label: `Stall payment - Approval ${n}`, actions: [V, P], needs: ['stall'], labels: { approve: `Give / reject approval ${n}` } })),
+  ] },
   { key: 'reports', title: 'Stock & Reports', icon: 'chart-box', modules: [
     { module: 'stock', label: 'Material Stock', actions: [V, C, E], needs: ['material'], labels: { create: 'Receipt / issue', edit: 'Stock correction' } },
     { module: 'profit_report', label: 'Business Report (Profit / Loss)', actions: [V] },

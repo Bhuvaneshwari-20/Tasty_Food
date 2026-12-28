@@ -25,11 +25,12 @@ export function readWorkbook(buffer) {
     return { name, headers, rows: rows.map((r, i) => ({ row: i + 2, values: Object.fromEntries(headers.map((h, k) => [h, cell(h, r[k] ?? '')])) }))
       .filter((r) => Object.values(r.values).some((x) => String(x).trim() !== '')) };
   });
-  return { po_id: head[1], meta, sheets };
+  return { [head[0]]: head[1], meta, sheets };   // po_id (raw material) or process (Pre / Post Sensory, Moisture Test)
 }
 
 export async function previewLabWorkbook(file) {
   const data = { ...readWorkbook(await file.arrayBuffer()), file_name: file.name };
+  if (!data.po_id) throw new Error('This is not a Raw Material Lab Test template. Upload it on the page where it was downloaded');
   return { data, preview: (await api.post('/lab-tests/excel/preview', data)).data.data };
 }
 export const importLabWorkbook = async (data) => (await api.post('/lab-tests/excel/import', data)).data.data;

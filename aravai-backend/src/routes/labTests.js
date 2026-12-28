@@ -35,6 +35,11 @@ router.get('/material-tests/:materialId', authorizeAny(['lab_config', ...LAB], '
 router.put('/material-tests/:materialId', authorize('lab_config', 'edit'), c.setMaterialTests);
 router.get('/excel/template', authorizeAny(['lab_test', 'lab_raw'], 'create'), c.excelTemplate);
 router.post('/excel/preview', authorizeAny(['lab_test', 'lab_raw'], 'create'), c.excelPreview);
+// Excel of Pre Sensory / Post Sensory / Moisture Test: any lab Enter right opens it, the right of each test is checked row by row
+router.get('/process-excel/:process/template', authorizeAny(LAB, 'create'), c.processTemplate);
+router.post('/process-excel/:process/preview', authorizeAny(LAB, 'create'), c.processPreview);
+router.post('/process-excel/:process/import', authorizeAny(LAB, 'create'), c.processImport);
+router.get('/process-excel/:process/history', authorizeAny(LAB, 'view'), c.processHistory);
 router.put('/:id/selection', authorizeAny(['lab_test', 'lab_raw'], 'create'), c.setSelection);
 router.get('/:id', authorizeAny(['qc', ...LAB], 'view'), c.get);
 router.put('/:id/results', authorizeAny(LAB, 'create'), c.saveResults);

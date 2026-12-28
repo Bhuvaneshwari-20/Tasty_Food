@@ -18,6 +18,7 @@ import StallIssueModal from '../../components/stall/StallIssueModal';
 import StallSalesModal from '../../components/stall/StallSalesModal';
 import StallReturnModal from '../../components/stall/StallReturnModal';
 import StallPaymentModal from '../../components/stall/StallPaymentModal';
+import { ApprovalSteps, ApprovalActions } from '../../components/PaymentApprovals';
 import StallProductSummary from '../../components/stall/StallProductSummary';
 import { stallStatus, isActive, pendingOf, normDetail, n, ymdOnly } from '../../stall';
 import { COLORS, fmt, money } from '../../theme';
@@ -55,6 +56,7 @@ export default function StallDetailScreen({ route, navigation }) {
   const amount = n(T.sales_amount ?? sum((i) => (i.sales_amount !== undefined && i.sales_amount !== null ? n(i.sales_amount) : n(i.sold) * n(i.selling_price))));
   const paid = n(T.paid_amount ?? d.paid_amount);
   const balance = Math.max(0, Math.round((amount - paid) * 100) / 100);
+  const waiting = n(d.pending_payment);   // entered, not yet approved by all three
   const st = stallStatus(d.status);
   const active = isActive(d);
   const canCreate = can('stall', 'create');
@@ -62,7 +64,7 @@ export default function StallDetailScreen({ route, navigation }) {
   // delete = cancel the stall: allowed only while nothing was sold or returned; every issued packet goes back to Finished Goods
   const canDelete = can('stall', 'delete') && String(d.status).toUpperCase() === 'OPEN' && sold === 0 && ret === 0;
 
-  const canPay = can('stall_sales', 'create') && String(d.status).toUpperCase() !== 'CANCELLED' && balance > 0;   // money can still come after the stall is closed
+  const canPay = can('stall_sales', 'create') && String(d.status).toUpperCase() !== 'CANCELLED' && balance - waiting > 0.004;   // money can still come after the stall is closed
   const payBtn = canPay && <ActionBtn outline icon="cash-plus" color={COLORS.green} label="Add Payment" onPress={() => setModal('payment')} />;
   const actions = (active || canPay || canDelete) && (
     <>
@@ -96,6 +98,7 @@ export default function StallDetailScreen({ route, navigation }) {
     { key: 'payment_mode', label: 'Mode', flex: 1, bold: true, render: (r) => <View><Text style={s.item}>{String(r.payment_mode || '').replace('_', ' ')}</Text>{!!(r.reference_no || r.remarks) && <Text style={s.sub}>{[r.reference_no, r.remarks].filter(Boolean).join(' · ')}</Text>}</View> },
     { key: 'amount', label: 'Amount', flex: 1, align: 'right', bold: true, render: (r) => money(r.amount) },
     { key: 'received_by', label: 'Received by', flex: 1, render: (r) => r.received_by },
+    { key: 'approvals', label: 'Approvals', flex: 2.6, width: 330, render: (r) => <View style={{ gap: 6 }}><ApprovalSteps row={r} /><ApprovalActions kind="stall" row={r} title={d.stall_no} onDone={done} /></View> },
   ];
   const returnCols = [
     { key: 'return_date', label: 'Date', flex: 0.9, render: (r) => ymdOnly(r.return_date) },
@@ -120,6 +123,7 @@ export default function StallDetailScreen({ route, navigation }) {
             <Figure label="Current pending at stall" value={`${fmt(pending)} pkt`} color={pending > 0 ? COLORS.warn : COLORS.ok} />
             <Figure label="Sales amount" value={money(amount)} />
             <Figure label="Amount paid" value={money(paid)} color={COLORS.green} />
+            {waiting > 0 && <Figure label="Waiting approval" value={money(waiting)} color={COLORS.warn} />}
             <Figure label={d.company_name ? `Balance (${d.company_name})` : 'Balance to pay'} value={money(balance)} color={balance > 0 ? COLORS.warn : COLORS.ok} />
           </View>
           {!!returned && !!can('finished_goods', 'view') && (
@@ -155,10 +159,10 @@ export default function StallDetailScreen({ route, navigation }) {
 
       <StallFormModal visible={modal === 'edit'} stall={d} onDismiss={close} onSaved={() => done('Stall updated')} />
       <StallIssueModal visible={modal === 'issue'} stall={d} onDismiss={close} onSaved={(r, x) => { setReturned(0); done(`${fmt(x.packets)} packets issued · ${money(x.total)}`); }} />
-      <StallSalesModal visible={modal === 'sales'} stall={d} onDismiss={close} onSaved={(r, x) => done(`${fmt(x.packets)} packets sold · ${money(x.total)}${r.payment ? ` · ${money(r.payment.amount)} received` : ''}`)} />
-      <StallPaymentModal visible={modal === 'payment'} stall={d} onDismiss={close} onSaved={(r, x) => done(`${money(x.amount)} received · balance ${money(r.balance_amount)}`)} />
+      <StallSalesModal visible={modal === 'sales'} stall={d} onDismiss={close} onSaved={(r, x) => done(`${fmt(x.packets)} packets sold · ${money(x.total)}${r.payment ? ` · ${money(r.payment.amount)} sent for approval` : ''}`)} />
+      <StallPaymentModal visible={modal === 'payment'} stall={d} onDismiss={close} onSaved={(r, x) => done(`${money(x.amount)} saved. Approval 1 is next`)} />
       <StallReturnModal visible={modal === 'return'} stall={d} onDismiss={close}
-        onSaved={(r, x) => { setReturned(x.packets); done(`${fmt(x.packets)} packets returned to Finished Goods stock${r.payment ? ` · ${money(r.payment.amount)} received` : ''}`); }} />
+        onSaved={(r, x) => { setReturned(x.packets); done(`${fmt(x.packets)} packets returned to Finished Goods stock${r.payment ? ` · ${money(r.payment.amount)} sent for approval` : ''}`); }} />
       <ReasonDialog visible={modal === 'delete'} title={`Delete ${d.stall_no}?`} required label="Reason"
         message={issued > 0 ? `The ${fmt(issued)} packets issued to this stall go back to Finished Goods. The stall stays in the list as Cancelled.` : 'The stall stays in the list as Cancelled.'}
         confirmText="Delete Stall" color={COLORS.danger} icon="trash-can-outline" onDismiss={close}

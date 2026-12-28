@@ -13,6 +13,7 @@ import { LabStateBadge, LAB_TONE, PlanStatusBox } from './LabStateBadge';
 import LabTestModal from './LabTestModal';
 import LotPickerModal from './LotPickerModal';
 import PreSensoryTabs from './lab/PreSensoryTabs';
+import ProcessExcelButtons from './lab/ProcessExcelButtons';
 import { COLORS, VIEW, fmt } from '../theme';
 
 const fac = (u) => (String(u || '').toUpperCase() === 'GRAM' ? 1000 : 1);
@@ -39,6 +40,7 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged, navigati
   const [form, setForm] = useState(null);     // { kind: 'reject' | 'cancel', key, testId }
   const [reason, setReason] = useState('');
   const [testId, setTestId] = useState(null); // lab test popup
+  const [turn, setTurn] = useState(0);        // +1 after an Excel import: the forms show the imported readings
   const [pick, setPick] = useState(null);     // plan item whose lots are being changed
 
   const load = useCallback(async () => {
@@ -87,7 +89,9 @@ export default function PreBatchDetailModal({ id, onDismiss, onChanged, navigati
         {!!p && (
           <>
             <PlanStatusBox plan={p} compact style={{ marginTop: 0 }} />
-            {p.lab_mode === 'SPLIT' && <PreSensoryTabs plan={p} onChanged={changed} navigation={navigation} />}
+            {open && p.lab_mode === 'SPLIT' && <ProcessExcelButtons process="PRE_SENSORY" refId={p.id} style={{ marginTop: 10, marginBottom: 10 }}
+              onDone={async () => { await load(); setTurn((n) => n + 1); if (onChanged) onChanged(); }} />}
+            {p.lab_mode === 'SPLIT' && <PreSensoryTabs turn={turn} plan={p} onChanged={changed} navigation={navigation} />}
             {/* old plans (one combined test per lot): approval moved to Lab Approvals, decided by the Pre-Sensory Cooking approvers */}
             {p.lab_mode !== 'SPLIT' && awaiting.length > 0 && navigation && (can('lab_pre_cooking', 'approve') || can('lab_pre_cooking', 'reject')) && (
               <Button mode="contained" icon="clipboard-check-outline" buttonColor={COLORS.green} onPress={() => navigation.navigate('LabApprovals', { module: 'lab_pre_cooking' })} style={{ alignSelf: 'flex-start', marginTop: 10 }}>

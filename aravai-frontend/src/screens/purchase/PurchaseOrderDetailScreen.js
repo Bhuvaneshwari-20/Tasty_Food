@@ -55,7 +55,7 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
   const pay = statusOf('payment', p.payment_status);
   const live = PAYABLE.includes(p.status);
   const postedGrns = p.grns.filter((g) => g.status === 'POSTED').length;
-  const postedPays = p.payments.filter((x) => x.status === 'POSTED').length;
+  const postedPays = p.payments.filter((x) => ['POSTED', 'PENDING'].includes(x.status)).length;
   // raw material PO: Receive Goods works only after a lab test of one of its items is PASS
   // raw material PO: Receive Goods works only after a lab test of one of its items is PASS.
   // Lines that need no lab test (packing covers, Semiya / Asafoetida) never block it.
@@ -196,7 +196,7 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
         <Block title={`PAYMENTS (${p.payments.length})`}>
           {!p.payments.length && <Text style={s.sub}>No payment yet.</Text>}
           {p.payments.map((x) => {
-            const ps = statusOf('posted', x.status);
+            const ps = statusOf('pay', x.status);
             return (
               <View key={x.id} style={s.row}>
                 <MCI name="cash-check" size={20} color={x.status === 'POSTED' ? COLORS.ok : COLORS.grey} />
@@ -206,8 +206,8 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
                 </View>
                 <Text style={[s.item, { marginRight: 10 }]}>{money(x.amount)}</Text>
                 <Badge tone={ps.tone} text={ps.label} />
-                {x.status === 'POSTED' && can('vendor_payment', 'edit') && (
-                  <Pressable accessibilityLabel={`Cancel ${x.payment_no}`} style={s.x} onPress={() => ask({ title: `Cancel ${x.payment_no}?`, message: `${money(x.amount)} becomes outstanding again.`, required: true, label: 'Reason', confirmText: 'Cancel payment', color: COLORS.danger, icon: 'cancel', run: (t) => api.patch(`/purchase/payments/${x.id}/cancel`, { reason: t }), msg: 'Payment cancelled' })}>
+                {['POSTED', 'PENDING'].includes(x.status) && can('vendor_payment', 'edit') && (
+                  <Pressable accessibilityLabel={`Cancel ${x.payment_no}`} style={s.x} onPress={() => ask({ title: `Cancel ${x.payment_no}?`, message: `${money(x.amount)} will not count as paid.`, required: true, label: 'Reason', confirmText: 'Cancel payment', color: COLORS.danger, icon: 'cancel', run: (t) => api.patch(`/purchase/payments/${x.id}/cancel`, { reason: t }), msg: 'Payment cancelled' })}>
                     <MCI name="close-circle-outline" size={20} color={COLORS.danger} />
                   </Pressable>
                 )}
@@ -222,7 +222,7 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
         onSaved={(g) => done(g.low_stock_alerts?.length ? g.low_stock_alerts[0] : `${g.grn_no} saved${g.stock_updated ? ', stock updated' : ''}${g.qc_pending ? ', tested material waits for final QC' : ''}`)} />
       <RawTestRequestModal visible={modal?.kind === 'lab'} poNumber={p.po_number} line={modal?.line} onDismiss={close}
         onSaved={(t) => { done(`Lab test ${t.test_no} created`); navigation.navigate('RawLabTestList'); }} />
-      <PaymentFormModal visible={modal?.kind === 'pay'} poId={id} onDismiss={close} onSaved={(x) => done(`${x.payment_no} saved · outstanding ${money(x.po_outstanding)}`)} />
+      <PaymentFormModal visible={modal?.kind === 'pay'} poId={id} onDismiss={close} onSaved={(x) => done(`${x.payment_no} saved. Approval 1 is next`)} />
       <ReasonDialog visible={modal?.kind === 'reason'} title={modal?.title} message={modal?.message} label={modal?.label} required={modal?.required}
         confirmText={modal?.confirmText} color={modal?.color} icon={modal?.icon} onDismiss={close}
         onConfirm={async (t) => { await modal.run(t); done(modal.msg); }} />

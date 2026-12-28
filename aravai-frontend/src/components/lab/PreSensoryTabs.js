@@ -108,7 +108,7 @@ function LotTest({ kind, plan, item, alloc, lab, onChanged, navigation }) {
   );
 }
 
-export default function PreSensoryTabs({ plan, onChanged, navigation }) {
+export default function PreSensoryTabs({ turn = 0, plan, onChanged, navigation }) {
   const moistOn = !!(plan.recipe_tests && plan.recipe_tests.pre_sensory_moisture);
   const [tab, setTab] = useState('COOKING');
   const sum = plan.tests_summary || {};
@@ -132,7 +132,7 @@ export default function PreSensoryTabs({ plan, onChanged, navigation }) {
           <Text style={s.name}>{it.material_name}</Text>
           <Text style={s.sub}>{it.material_code}</Text>
           {it.allocations.map((a) => (
-            <LotTest key={`${tab}-${a.id}`} kind={tab} plan={plan} item={it} alloc={a} navigation={navigation}
+            <LotTest key={`${tab}-${a.id}-${turn}`} kind={tab} plan={plan} item={it} alloc={a} navigation={navigation}
               lab={tab === 'COOKING' ? a.lab.cooking : a.lab.moisture} onChanged={onChanged} />
           ))}
         </View>

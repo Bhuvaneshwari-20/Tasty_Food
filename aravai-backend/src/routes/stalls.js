@@ -6,7 +6,7 @@
 //   stall_report  view   = stall summary report
 const router = require('express').Router();
 const c = require('../controllers/stallController');
-const { authenticate, authorize } = require('../middleware/auth');
+const { authenticate, authorize, authorizeAny } = require('../middleware/auth');
 
 router.use(authenticate);
 // report first: '/reports/summary' must not be read as '/:id'
@@ -14,6 +14,11 @@ router.get('/reports/summary', authorize('stall_report', 'view'), c.summary);
 
 // stall return list: before '/:id' so 'returns' is not read as an id
 router.get('/returns/list', authorize('stall', 'view'), c.listReturns);
+
+// money received from stalls + approval 1 / 2 / 3 (the service checks the right of that level); before '/:id' as well
+const PAY_APPROVE = ['stall_pay_a1', 'stall_pay_a2', 'stall_pay_a3'];
+router.get('/payments/list', authorizeAny(['stall', ...PAY_APPROVE], 'view'), c.listPayments);
+router.patch('/payments/:id/approval', authorizeAny(PAY_APPROVE, 'approve'), c.decidePayment);
 
 router.get('/', authorize('stall', 'view'), c.list);
 router.post('/', authorize('stall', 'create'), c.create);

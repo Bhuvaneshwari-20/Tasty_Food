@@ -60,7 +60,7 @@ export default function StallReturnModal({ visible, stall: given, onDismiss, onS
   const totalQty = picked.reduce((a, it) => a + num(qty[it.id]), 0);
   // money: sales amount of the stall - already paid (the server refuses more than the balance)
   const sales = n(stall?.sales_amount), paidSoFar = n(stall?.paid_amount);
-  const balance = Math.max(0, Math.round((sales - paidSoFar) * 100) / 100);
+  const balance = Math.max(0, Math.round((sales - paidSoFar - n(stall?.pending_payment)) * 100) / 100);
   const paidNow = num(f.paid);
   const all = () => setQty(Object.fromEntries(rows.map((it) => [it.id, String(pendingOf(it))])));
 

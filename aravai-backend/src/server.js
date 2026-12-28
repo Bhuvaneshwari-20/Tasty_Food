@@ -40,7 +40,9 @@ async function ensure(label, file) {
   await ensure('Sales module', './utils/ensureSales'); // must run after Purchase (production requests raise indents)
     await ensure('Stall management', './utils/ensureStalls'); // stalls / stall_* tables + finished_goods_transactions.stall_id (after Sales: reads finished goods + number series)
 
+  await ensure('payment approvals', './utils/ensurePaymentApprovals'); // vendor + stall payments: approval 1, 2, 3 (after Purchase and Stalls)
   await ensure('Lab testing', './utils/ensureLabTesting'); // lab_test_* tables + batch_master.fp_qc_status
+  await ensure('lab Excel uploads', './utils/ensureLabProcessExcel'); // upload history of the Pre Sensory / Post Sensory / Moisture Excel files
   await ensure('user access tables', './utils/ensureAccess'); // users.custom_access + user_permissions
   await ensure('direct packing', './utils/ensureDirectPacking'); // direct_pack_materials, direct_packings, DPK- numbers (after stock / packing tables)
   await ensure('lab approval workflow', './utils/ensureLabApproval'); // per-test lab rights + can_reject, Submit for Approval, approval history (after access + lab tables)

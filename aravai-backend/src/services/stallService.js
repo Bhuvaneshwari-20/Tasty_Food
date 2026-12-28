@@ -11,6 +11,7 @@ const { codeSql } = require('../utils/batchCode');
 const v = require('../utils/validate');
 const { nextNumber } = require('../utils/numbering');
 const fg = require('./finishedGoodsService');
+const approvals = require('./paymentApprovalService');   // a payment counts as paid after approval 1, 2 and 3 (status POSTED)
 
 const ACTIVE = ['OPEN', 'PARTIALLY_RETURNED'];            // stock can still move
 const STATUSES = ['OPEN', 'PARTIALLY_RETURNED', 'CLOSED', 'CANCELLED'];
@@ -54,8 +55,9 @@ const PAY_MODES = ['CASH', 'UPI', 'BANK_TRANSFER', 'CHEQUE', 'OTHER'];
 async function moneyOf(conn, stallId) {
   const [[x]] = await conn.query(
     `SELECT (SELECT COALESCE(SUM(total_amount),0) FROM stall_sales_entries WHERE stall_id = ?) AS sales,
-            (SELECT COALESCE(SUM(amount),0) FROM stall_payments WHERE stall_id = ?) AS paid`, [stallId, stallId]);
-  return { sales: r2(x.sales), paid: r2(x.paid), balance: r2(Number(x.sales) - Number(x.paid)) };
+            (SELECT COALESCE(SUM(amount),0) FROM stall_payments WHERE stall_id = ? AND status = 'POSTED') AS paid,
+            (SELECT COALESCE(SUM(amount),0) FROM stall_payments WHERE stall_id = ? AND status = 'PENDING') AS pending`, [stallId, stallId, stallId]);
+  return { sales: r2(x.sales), paid: r2(x.paid), pending: r2(x.pending), balance: r2(Number(x.sales) - Number(x.paid)) };
 }
 // p = { payment_date, payment_mode, amount, reference_no, received_by, request_key, remarks }
 async function insertPayment(conn, stall, p, userId) {
@@ -72,15 +74,16 @@ async function insertPayment(conn, stall, p, userId) {
     if (dup) throw new AppError('This payment was already saved (duplicate request)', 409);
   }
   const m = await moneyOf(conn, stall.id);
-  if (amount > m.balance + 0.004) throw new AppError(`Amount received (${amount}) is more than the balance to be paid (${m.balance}). Sales ${m.sales}, already paid ${m.paid}`);
+  const left = r2(m.balance - m.pending);
+  if (amount > left + 0.004) throw new AppError(`Amount received (${amount}) is more than the balance to be paid (${left}). Sales ${m.sales}, already paid ${m.paid}${m.pending ? `, waiting for approval ${m.pending}` : ''}`);
   const [[twin]] = await conn.query(
     `SELECT id FROM stall_payments WHERE stall_id = ? AND payment_date = ? AND payment_mode = ? AND amount = ? AND created_by = ? AND created_at >= DATE_SUB(NOW(), INTERVAL 5 SECOND) LIMIT 1`,
     [stall.id, date, mode, amount, userId]);
   if (twin) throw new AppError('The same payment was just saved. Not saved again', 409);
   const [r] = await conn.query(
-    'INSERT INTO stall_payments (stall_id, payment_date, payment_mode, amount, reference_no, received_by, request_key, remarks, created_by) VALUES (?,?,?,?,?,?,?,?,?)',
+    'INSERT INTO stall_payments (stall_id, payment_date, payment_mode, amount, reference_no, received_by, request_key, remarks, status, created_by) VALUES (?,?,?,?,?,?,?,?,\'PENDING\',?)',
     [stall.id, date, mode, amount, ref, by, key, remarks, userId]);
-  return { id: r.insertId, payment_date: date, payment_mode: mode, amount, sales_amount: m.sales, paid_amount: r2(m.paid + amount), balance_amount: r2(m.balance - amount) };
+  return { id: r.insertId, payment_date: date, payment_mode: mode, amount, status: 'PENDING', sales_amount: m.sales, paid_amount: m.paid, pending_payment: r2(m.pending + amount), balance_amount: m.balance };
 }
 
 /* ---------- loading ---------- */
@@ -207,12 +210,13 @@ const TOTALS = `COALESCE((SELECT SUM(i.issued_qty) FROM stall_items i WHERE i.st
        COALESCE((SELECT SUM(i.sold_qty) FROM stall_items i WHERE i.stall_id = s.id), 0) AS sold_qty,
        COALESCE((SELECT SUM(i.returned_qty) FROM stall_items i WHERE i.stall_id = s.id), 0) AS returned_qty,
        COALESCE((SELECT SUM(e.total_amount) FROM stall_sales_entries e WHERE e.stall_id = s.id), 0) AS sales_amount,
-       COALESCE((SELECT SUM(py.amount) FROM stall_payments py WHERE py.stall_id = s.id), 0) AS paid_amount`;
+       COALESCE((SELECT SUM(py.amount) FROM stall_payments py WHERE py.stall_id = s.id AND py.status = 'POSTED'), 0) AS paid_amount,
+       COALESCE((SELECT SUM(py.amount) FROM stall_payments py WHERE py.stall_id = s.id AND py.status = 'PENDING'), 0) AS pending_payment`;
 
 const withPending = (r) => {
   const issued = Number(r.issued_qty), sold = Number(r.sold_qty), returned = Number(r.returned_qty);
   return { ...r, issued_qty: issued, sold_qty: sold, returned_qty: returned, pending_qty: r.status === 'CANCELLED' ? 0 : issued - sold - returned, sales_amount: Number(r.sales_amount),
-    paid_amount: Number(r.paid_amount), balance_amount: r2(Number(r.sales_amount) - Number(r.paid_amount)) };
+    paid_amount: Number(r.paid_amount), pending_payment: Number(r.pending_payment || 0), balance_amount: r2(Number(r.sales_amount) - Number(r.paid_amount)) };
 };
 
 async function list(q = {}, user) {
@@ -256,7 +260,7 @@ async function listReturns(q = {}, user) {
   const [rows] = await pool.query(
     `SELECT t.id, t.return_no, t.return_date, t.total_return_qty, t.remarks, t.status, t.created_at, s.id AS stall_id, s.stall_no, s.company_name, s.stall_name, u.full_name AS created_by_name,
             COALESCE((SELECT SUM(e.total_amount) FROM stall_sales_entries e WHERE e.stall_id = s.id), 0) AS sales_amount,
-            COALESCE((SELECT SUM(py.amount) FROM stall_payments py WHERE py.stall_id = s.id), 0) AS paid_amount
+            COALESCE((SELECT SUM(py.amount) FROM stall_payments py WHERE py.stall_id = s.id AND py.status = 'POSTED'), 0) AS paid_amount
        FROM stall_returns t JOIN stalls s ON s.id = t.stall_id LEFT JOIN users u ON u.id = t.created_by
        ${w} ORDER BY t.return_date DESC, t.id DESC LIMIT ? OFFSET ?`, [...args, limit, offset]);
   const [lines] = rows.length ? await pool.query(
@@ -302,7 +306,7 @@ async function getById(idRaw, user) {
        FROM stall_return_items ri JOIN product_master p ON p.id = ri.product_id JOIN product_packing_rates r ON r.id = ri.rate_id LEFT JOIN batch_master b ON b.id = ri.batch_id
       WHERE ri.return_id IN (?) ORDER BY ri.id`, [returns.map((x) => x.id)]) : [[]];
   const [payments] = await pool.query(
-    `SELECT y.id, y.payment_date, y.payment_mode, y.amount, y.reference_no, y.received_by, y.remarks, y.created_at, u.full_name AS created_by_name
+    `SELECT y.id, y.payment_date, y.payment_mode, y.amount, y.reference_no, y.received_by, y.remarks, y.status, y.created_at, u.full_name AS created_by_name
        FROM stall_payments y LEFT JOIN users u ON u.id = y.created_by WHERE y.stall_id = ? ORDER BY y.payment_date DESC, y.id DESC`, [id]);
   const num = (o, ks) => { const out = { ...o }; ks.forEach((k) => { out[k] = Number(o[k]); }); return out; };
   return {
@@ -310,7 +314,7 @@ async function getById(idRaw, user) {
     items: items.map((i) => ({ ...num(i, ['issued_qty', 'sold_qty', 'returned_qty', 'pending_qty', 'selling_price', 'sales_amount']), lots: picks.filter((k) => k.stall_item_id === i.id).map((k) => num(k, ['issued_qty', 'returned_qty', 'unit_cost'])) })),
     issues: issues.map((x) => num(x, ['total_qty'])),
     sales: sales.map((x) => num(x, ['sold_qty', 'selling_price', 'total_amount'])),
-    payments: payments.map((x) => num(x, ['amount'])),
+    payments: await approvals.attach('STALL', payments.map((x) => num(x, ['amount']))),
     returns: returns.map((t) => ({ ...num(t, ['total_return_qty']), items: retItems.filter((x) => x.return_id === t.id).map((x) => num(x, ['return_qty'])) })),
   };
 }
@@ -380,7 +384,7 @@ async function sales(idRaw, body, user, ip) {
   const salesDate = v.date(body.sales_date, 'Sales date');
   const key = reqKey(body.request_key);
   const remarks = v.optStr(body.remarks, 'Remarks', 255);
-  return withTransaction(async (conn) => {
+  const done = await withTransaction(async (conn) => {
     const s = await lockStall(conn, idRaw, user);
     mustBeActive(s, 'Recording sales');
     if (key) {
@@ -422,18 +426,69 @@ async function sales(idRaw, body, user, ip) {
     await audit({ userId: user.id, action: 'SALE', table: 'stall_sales_entries', recordId: out[0].id, newValues: result, ip }, conn);
     return result;
   });
+  tellPayment(done.payment, done, user);
+  return done;
 }
 
 /* ---------- money received later (after the sales were entered) ---------- */
 // body: { payment_date?, payment_mode, amount, reference_no?, received_by?, request_key?, remarks? }. Allowed on a CLOSED stall too (money can come after closing).
 async function addPayment(idRaw, body, user, ip) {
-  return withTransaction(async (conn) => {
+  const out = await withTransaction(async (conn) => {
     const s = await lockStall(conn, idRaw, user);
     if (s.status === 'CANCELLED') throw new AppError(`Stall ${s.stall_no} is cancelled. Payment is not allowed`, 409);
     const p = await insertPayment(conn, s, body || {}, user.id);
     const result = { stall_id: s.id, stall_no: s.stall_no, ...p };
     await audit({ userId: user.id, action: 'CREATE', table: 'stall_payments', recordId: p.id, newValues: result, ip }, conn);
-    return result;
+    return { ...result, stall_name: s.stall_name };
+  });
+  tellPayment(out, out, user);
+  return out;
+}
+// first alert of a new payment: goes to the people who give approval 1
+function tellPayment(p, stall, user) {
+  if (p) approvals.tell('STALL', { ...p, created_by: user.id, label: `${stall.stall_no}${stall.stall_name ? ` ${stall.stall_name}` : ''}` }, { level: 1 });
+}
+
+const PAY_SELECT = `SELECT y.id, y.stall_id, y.payment_date, y.payment_mode, y.amount, y.reference_no, y.received_by, y.remarks, y.status, y.created_by, y.created_at,
+       s.stall_no, s.stall_name, s.company_name, s.location, u.full_name AS created_by_name
+  FROM stall_payments y JOIN stalls s ON s.id = y.stall_id LEFT JOIN users u ON u.id = y.created_by`;
+const shapePay = (r) => ({ ...r, payment_date: String(r.payment_date).slice(0, 10), amount: Number(r.amount) });
+
+// GET /stalls/payments/list?search&status&from&to  -> money received from all stalls, with the three approvals
+async function listPayments(q = {}, user) {
+  const { page, limit, offset } = v.paging(q);
+  const args = [companyOf(user)];
+  let w = 'WHERE s.company_id <=> ?';
+  const search = v.clean(q.search);
+  if (search) { w += ' AND (s.stall_no LIKE ? OR s.stall_name LIKE ? OR s.company_name LIKE ? OR s.location LIKE ? OR y.reference_no LIKE ?)'; args.push(...Array(5).fill(`%${search}%`)); }
+  const status = v.clean(q.status);
+  if (status) {
+    if (!['PENDING', 'POSTED', 'REJECTED'].includes(status)) throw new AppError('Status must be PENDING, POSTED or REJECTED');
+    w += ' AND y.status = ?'; args.push(status);
+  }
+  if (v.clean(q.from)) { w += ' AND y.payment_date >= ?'; args.push(v.date(q.from, 'From', { allowFuture: true })); }
+  if (v.clean(q.to)) { w += ' AND y.payment_date <= ?'; args.push(v.date(q.to, 'To', { allowFuture: true })); }
+  const [[c]] = await pool.query(
+    `SELECT COUNT(*) AS n, COALESCE(SUM(IF(y.status = 'POSTED', y.amount, 0)), 0) AS paid, COALESCE(SUM(y.status = 'PENDING'), 0) AS waiting
+       FROM stall_payments y JOIN stalls s ON s.id = y.stall_id ${w}`, args);
+  const [rows] = await pool.query(`${PAY_SELECT} ${w} ORDER BY y.id DESC LIMIT ? OFFSET ?`, [...args, limit, offset]);
+  return { items: await approvals.attach('STALL', rows.map(shapePay)), page, limit, total: Number(c.n), total_pages: Math.max(Math.ceil(Number(c.n) / limit), 1),
+    summary: { paid: r2(c.paid), waiting: Number(c.waiting) } };
+}
+
+// approval 1 / 2 / 3 (or a rejection) of one payment
+async function decidePayment(idRaw, body, user, ip) {
+  const id = v.toId(idRaw, 'payment id');
+  const [[own]] = await pool.query('SELECT y.id FROM stall_payments y JOIN stalls s ON s.id = y.stall_id WHERE y.id = ? AND s.company_id <=> ?', [id, companyOf(user)]);
+  if (!own) throw new AppError('Payment not found', 404);
+  return approvals.decide('STALL', id, body, user, ip, {
+    load: async (x) => { const [[r]] = await pool.query(`${PAY_SELECT} WHERE y.id = ?`, [x]); return (await approvals.attach('STALL', [shapePay(r)]))[0]; },
+    label: async (conn, p) => { const [[s]] = await conn.query('SELECT stall_no, stall_name FROM stalls WHERE id = ?', [p.stall_id]); return `${s.stall_no} ${s.stall_name || ''}`.trim(); },
+    checkFinal: async (conn, p) => {
+      await conn.query('SELECT id FROM stalls WHERE id = ? FOR UPDATE', [p.stall_id]);
+      const m = await moneyOf(conn, p.stall_id);
+      if (Number(p.amount) > m.balance + 0.004) throw new AppError(`Only ${m.balance} is balance on this stall now. Reject this payment and enter the right amount`, 409);
+    },
   });
 }
 
@@ -445,7 +500,7 @@ async function returnStock(idRaw, body, user, ip) {
   const remarks = v.optStr(body.remarks, 'Remarks', 255);
   const all = body.return_all === true || body.return_all === 'true';
   if (!all) lines(body);
-  return withTransaction(async (conn) => {
+  const saved = await withTransaction(async (conn) => {
     const s = await lockStall(conn, idRaw, user);
     mustBeActive(s, 'Returning stock');
     if (key) {
@@ -509,6 +564,8 @@ async function returnStock(idRaw, body, user, ip) {
     await audit({ userId: user.id, action: 'RETURN', table: 'stall_returns', recordId: h.insertId, newValues: result, ip }, conn);
     return result;
   });
+  tellPayment(saved.payment, saved, user);
+  return saved;
 }
 
 /* ---------- close ---------- */
@@ -698,7 +755,7 @@ async function summary(q = {}, user) {
            COALESCE((SELECT SUM(e.sold_qty) FROM stall_sales_entries e WHERE e.stall_id = s.id), 0) AS sold,
            COALESCE((SELECT SUM(ri.return_qty) FROM stall_return_items ri JOIN stall_returns t ON t.id = ri.return_id AND t.status = 'POSTED' WHERE t.stall_id = s.id), 0) AS returned,
            COALESCE((SELECT SUM(e.total_amount) FROM stall_sales_entries e WHERE e.stall_id = s.id), 0) AS amount,
-           COALESCE((SELECT SUM(py.amount) FROM stall_payments py WHERE py.stall_id = s.id), 0) AS paid
+           COALESCE((SELECT SUM(py.amount) FROM stall_payments py WHERE py.stall_id = s.id AND py.status = 'POSTED'), 0) AS paid
       FROM stalls s ${w} AND ${live} ORDER BY s.stall_date DESC, s.id DESC`;
   const [stalls] = await pool.query(perStall, args);
   // profit: the same stall set, every sales entry costed FIFO from the lots actually issued (see salesProfit above)
@@ -805,4 +862,4 @@ async function summary(q = {}, user) {
   };
 }
 
-module.exports = { list, listReturns, getById, create, update, issue, sales, addPayment, returnStock, close, cancel, summary, salesProfit, _internal: { allocateFifo, rollup, finish } };
+module.exports = { list, listReturns, listPayments, decidePayment, getById, create, update, issue, sales, addPayment, returnStock, close, cancel, summary, salesProfit, _internal: { allocateFifo, rollup, finish } };
