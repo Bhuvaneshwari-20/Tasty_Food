@@ -23,6 +23,7 @@ import GrnQcDialog, { RAW_QC } from '../../components/lab/GrnQcDialog';
 import { statusOf, qtyText, typeLabel, QC, loadCompany, downloadXlsx, grnSheet } from '../../purchase';
 import { printGrn } from '../../printDoc';
 import { COLORS, VIEW, colorFor, money } from '../../theme';
+import DocList from '../../components/DocList';
 
 const GROUPS = [{ value: '', label: 'All' }, { value: 'POSTED', label: 'Posted' }, { value: 'CANCELLED', label: 'Cancelled' }];
 const initial = (t = '') => t.trim().charAt(0).toUpperCase();
@@ -85,6 +86,8 @@ function GrnViewModal({ visible, id, onDismiss, onCancel, onOpenPo, onQc }) {
               { key: 'line_value', label: 'Purchase value', flex: 1.2, width: 100, align: 'right', bold: true, render: (l) => money(l.line_value) },
             ]} />
             <TotalsBox rows={[{ label: 'GRN value (accepted goods)', value: g.grn_value, grand: true }]} />
+            <DocList type="grn_invoice" id={g.id} title="Invoice" />
+{g.lines.map((l) => <DocList key={l.id} type="grn_item" id={l.id} title={`Image: ${l.material_description}`} />)}
             <ViewLines rows={[['Remarks', g.remarks], ['Received by', g.created_by_name], ['Cancelled', g.cancelled_by_name && `${g.cancelled_by_name}: ${g.cancel_reason}`]]} />
           </>
         )}

@@ -14,6 +14,11 @@ import { LineCard, TotalsBox } from './FormParts';
 import { usePurchaseLookups, priceLine, totals, num, qtyText } from '../../purchase';
 import { COLORS, money } from '../../theme';
 import TermsPicker from './TermsPicker';
+import FilePickField, { uploadDoc } from '../FilePickField';
+import { Alert, Platform } from 'react-native';
+import DocList from '../DocList';
+const popup = (m) => (Platform.OS === 'web' ? window.alert(m) : Alert.alert('Quotation', m));
+
 
 // the indent is approved, so its quantity is shown but cannot be changed (the server uses the indent quantity too)
 const LOCK = { editable: false, style: { backgroundColor: '#F3F0EA' } };
@@ -41,6 +46,8 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
+    const [editFile, setEditFile] = useState(null);
+
   const set = (k) => (val) => setF((p) => ({ ...p, [k]: val }));
   const setLine = (i, k) => (val) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: val } : l)));
 
@@ -64,6 +71,8 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
   useEffect(() => {
     if (!visible) return;
     setErrors({}); setErr(''); setSaving(false); setIndent(null); setLines([]); setOrig(null); setBlocks([]); setQdate(todayStr());
+        setEditFile(null);
+
     if (id) {
       (async () => {
         try {
@@ -139,6 +148,11 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
   const itemPrice = (it) => priceLine(num(it.quantity), num(it.rate), num(it.disc_percent), num(it.gst_percent));
 
   const saveNew = async () => {
+      if (filled.length < 3) {
+  const m = `Minimum 3 vendor quotations are required. You added ${filled.length}.`;
+  setErr(m); popup(m); return;
+}
+
     const e = {};
     if (!f.indent_id) e.indent = 'Select the indent';
     if (!filled.length) e.lines = 'Choose a vendor and enter his rates';
@@ -162,6 +176,8 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
     setSaving(true); setErr('');
     const done = [];
     let last = null;
+        const failed = [];
+
     for (const b of filled) {
       const tm = b.terms;
       const body = { indent_id: f.indent_id, vendor_id: b.vendor_id, quotation_date: qdate, ...tm, delivery_days: tm.delivery_days === '' ? undefined : tm.delivery_days,
@@ -177,8 +193,15 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
         setSaving(false);
         return;
       }
+        if (b.file) {
+        try { await uploadDoc('quotation', last.id, b.file); }
+       catch (x) { failed.push(`${vById(b.vendor_id)?.vendor_name}: ${errMsg(x)}`); }
+      }
+
     }
     setSaving(false);
+        if (failed.length) popup(`Quotation saved, but the file upload failed for: ${failed.join(', ')}`);
+
     onSaved && onSaved({ ...last, count: filled.length });
   };
 
@@ -205,6 +228,11 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
       lines: on.map((l) => ({ indent_detail_id: l.indent_detail_id, quantity: l.quantity, rate: l.rate, disc_percent: l.disc_percent || 0, gst_percent: l.gst_percent || 0, remark: l.remark })) };
     try {
       const r = await api.put(`/purchase/quotations/${id}`, body);
+        if (editFile) {
+  try { await uploadDoc('quotation', id, editFile); }
+  catch (x) { popup(`Saved, but the file upload failed: ${errMsg(x)}`); }
+}
+
       setSaving(false);
       onSaved && onSaved(r.data.data);
     } catch (x) { setErr(errMsg(x)); setSaving(false); }
@@ -307,6 +335,9 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
                       <TermsPicker value={b.terms.standard_terms} onChange={setBTerm(b.key, 'standard_terms')}
                         other={b.terms.additional_terms} onOtherChange={setBTerm(b.key, 'additional_terms')} />
                       <FormField label="Remarks" value={b.terms.remarks} onChangeText={setBTerm(b.key, 'remarks')} maxLength={255} />
+                       <FilePickField label="Vendor quotation file (PDF / image)" value={b.file}
+  onChange={(x) => setBlock(b.key, (y) => ({ ...y, file: x }))} />
+
                       <TotalsBox rows={[
                         { label: 'Taxable value', value: tt.sub }, { label: 'GST', value: tt.gst },
                         num(b.terms.freight_amount) > 0 && { label: 'Freight', value: num(b.terms.freight_amount) },
@@ -397,6 +428,9 @@ export default function QuotationFormModal({ visible, indentId, id, onDismiss, o
             <TermsPicker value={f.standard_terms} onChange={set('standard_terms')}
               other={f.additional_terms} onOtherChange={set('additional_terms')} />
             <FormField label="Remarks" value={f.remarks || ''} onChangeText={set('remarks')} maxLength={255} />
+              <DocList type="quotation" id={id} />
+<FilePickField label="Add a new file (PDF / image)" value={editFile} onChange={setEditFile} />
+
           </>
         )}
         <ErrorBox text={err} />

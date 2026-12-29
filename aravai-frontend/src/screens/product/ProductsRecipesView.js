@@ -453,7 +453,7 @@ export default function ProductsRecipesView({ mode = 'product' }) {
           <Text style={s.secLabel}>PRODUCT</Text>
           {!editing && (
             <View style={{ flexDirection: 'row', marginBottom: 12 }}>
-              {[[false, 'Existing product'], [true, 'New product']].map(([v, l]) => (
+           {[[false, 'Masalas'], [true, 'Semiya / Asafoetida']].map(([v, l]) => (
                 <Pressable key={l} onPress={() => { setNewMode(v); setPErr({}); }} accessibilityRole="button"
                   style={{ flex: 1, paddingVertical: 10, alignItems: 'center', borderWidth: 1, borderColor: newMode === v ? COLORS.primary : COLORS.border, backgroundColor: newMode === v ? COLORS.primary : '#fff',
                     borderTopLeftRadius: v ? 0 : 10, borderBottomLeftRadius: v ? 0 : 10, borderTopRightRadius: v ? 10 : 0, borderBottomRightRadius: v ? 10 : 0 }}>

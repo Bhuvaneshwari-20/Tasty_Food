@@ -31,6 +31,7 @@ router.use('/terms', require('./terms'));
 
 router.use('/notifications', require('./notifications'));
 router.use('/purchase', require('./purchase'));
+router.use('/purchase-docs', require('./purchaseDocs'));
 router.use('/lab-tests', require('./labTests'));
 router.use('/sales', require('./sales'));
 router.use('/stalls', require('./stalls'));

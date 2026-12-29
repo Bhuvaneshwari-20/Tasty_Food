@@ -18,6 +18,7 @@ import StatusFilter from '../../components/purchase/StatusFilter';
 import PurchaseOrderFormModal from '../../components/purchase/PurchaseOrderFormModal';
 import { statusOf } from '../../purchase';
 import { COLORS, colorFor, money } from '../../theme';
+import PoSendModal from '../../components/purchase/PoSendModal';
 
 const GROUPS = [
   { value: '', label: 'All' }, { value: 'PENDING_APPROVAL', label: 'Pending approval' },
@@ -34,6 +35,12 @@ export default function PurchaseOrderListScreen({ navigation }) {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
   const [showForm, setShowForm] = useState(false);
+  const [sendPo, setSendPo] = useState(null);
+const canSend = (it) => ['APPROVED', 'ISSUED', 'PARTIALLY_RECEIVED', 'COMPLETED'].includes(it.status) && can('purchase_order', 'edit');
+const openSend = async (it) => {
+  try { setSendPo((await api.get(`/purchase/orders/${it.id}`)).data.data); } catch (x) { toast(errMsg(x)); }
+};
+const sendBtn = (it) => (canSend(it) ? <SmallBtn key="send" inRow icon="send" label="Send" color={COLORS.info} onPress={() => openSend(it)} /> : null);
   const dSearch = useDebounce(search, 400);
   const list = usePagedList('/purchase/orders', { search: dSearch || undefined, status: status || undefined });
 
@@ -49,15 +56,15 @@ export default function PurchaseOrderListScreen({ navigation }) {
   const dates = (it) => `${it.po_date}${it.delivery_date ? ` · delivery ${it.delivery_date}` : ''}`;
   const owed = (it) => (isLive(it) ? money(it.outstanding) : '');
 
-  const print = async (it) => {
-    try {
-      const d = (await api.get(`/purchase/orders/${it.id}`)).data.data;
-      if (!printPurchaseOrder(d, await loadCompany())) toast('Printing works in the web app');
-    } catch (x) { toast(errMsg(x)); }
-  };
-  const printBtn = (it) => (Platform.OS === 'web'
-    ? <SmallBtn key="print" inRow icon="printer-outline" label="Print" color={COLORS.textSoft} onPress={() => print(it)} />
-    : null);
+const print = async (it, copy) => {
+  try {
+    const d = (await api.get(`/purchase/orders/${it.id}`)).data.data;
+    if (!printPurchaseOrder(d, await loadCompany(), copy)) toast('Printing works in the web app');
+  } catch (x) { toast(errMsg(x)); }
+};
+const printBtn = (it) => (Platform.OS === 'web'
+  ? <SmallBtn key="print" inRow icon="printer-outline" label="Print" color={COLORS.textSoft} onPress={() => print(it)} />
+  : null);
 
   const columns = [
     { key: 'po_number', title: 'PO', flex: 1.9, render: (it) => <CellMain letter={initial(it.vendor_name)} color={colorFor(it.vendor_name)} title={it.po_number} sub={it.vendor_name} /> },
@@ -66,8 +73,8 @@ export default function PurchaseOrderListScreen({ navigation }) {
     { key: 'total_amount', title: 'Amount', flex: 1, align: 'right', mono: true, strong: true, sort: (it) => Number(it.total_amount), render: (it) => money(it.total_amount) },
     { key: 'outstanding', title: 'Outstanding', flex: 1, align: 'right', mono: true, sort: (it) => Number(it.outstanding || 0), render: owed,
       color: (it) => (it.outstanding > 0 ? COLORS.danger : COLORS.ok) },
-    { key: 'status', title: 'Status', flex: 1.5, render: (it) => <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>{statusBadge(it)}{payBadge(it)}</View> },
-    ...(Platform.OS === 'web' ? [{ key: 'act', title: '', width: 96, sort: false, render: printBtn }] : []),
+    { key: 'status', title: 'Status', flex: 1.5, render: (it) => <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>{statusBadge(it)}{payBadge(it)}{sendBtn(it)}</View>},
+    ...(Platform.OS === 'web' ? [{ key: 'act', title: '', width: 150, sort: false, render: printBtn }] : []),
   ];
 
   return (
@@ -87,9 +94,10 @@ export default function PurchaseOrderListScreen({ navigation }) {
           letter: initial(it.vendor_name), color: colorFor(it.vendor_name), title: it.po_number, subtitle: it.vendor_name,
           right: money(it.total_amount), rightSub: isLive(it) ? `Due ${money(it.outstanding)}` : undefined,
           meta: [{ icon: 'calendar-blank-outline', text: dates(it) }, { icon: 'clipboard-text-outline', text: `Indent ${it.indent_no}` }],
-          badges: [statusBadge(it), payBadge(it), srcBadge(it), printBtn(it)],
+          badges: [statusBadge(it), payBadge(it), srcBadge(it), sendBtn(it), printBtn(it)],
         })} />
 
+<PoSendModal visible={!!sendPo} po={sendPo} onDismiss={() => setSendPo(null)} onSaved={() => { setSendPo(null); toast('Proof saved'); }} />
       <PurchaseOrderFormModal visible={showForm} onDismiss={() => setShowForm(false)}
         onSaved={(po) => { setShowForm(false); list.reload(); toast(`PO ${po.po_number} created, waiting for approval`); navigation.navigate('PurchaseOrderDetail', { id: po.id }); }} />
     </View>

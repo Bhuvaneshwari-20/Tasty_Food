@@ -210,7 +210,7 @@ export const printPacking = (d) => printHtml(`Packing-${d.batch_no}-${d.sku_code
 // ---------------------------------------------------------------- Purchase order (purchase module)
 // d = GET /purchase/orders/:id ; co = GET /meta/company. Terms = preset terms (standard_terms) + free text (additional_terms), split on real line breaks.
 const PO_OK = ['APPROVED', 'ISSUED', 'PARTIALLY_RECEIVED', 'COMPLETED', 'CLOSED'];
-export function poHtml(d, co = {}) {
+export function poHtml(d, co = {}, copy = '') {
   const coName = co.name || 'Aravai Masala';
   const terms = [d.standard_terms, d.additional_terms].filter(Boolean).join('\n').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
   const rows = (d.lines || []).map((l, i) => {
@@ -221,6 +221,7 @@ export function poHtml(d, co = {}) {
   }).join('');
   const draft = !PO_OK.includes(d.status);
   return `
+      ${copy ? `<div style="text-align:right;font-weight:900;margin-bottom:4px">${copy}</div>` : ''}
     ${docHead('PURCHASE ORDER', [['PO No', d.po_number], ['PO Date', d.po_date]], [['Status', String(d.status || '').replace('_', ' ')], ...generated()])}
     ${draft ? `<div style="border:2px solid #b45309;color:#b45309;font-weight:900;text-align:center;padding:6px;margin-bottom:10px;letter-spacing:1px">DRAFT – NOT APPROVED${['CANCELLED', 'REJECTED'].includes(d.status) ? ` (${status(d.status)})` : ''}</div>` : ''}
     ${grid([
@@ -246,7 +247,8 @@ export function poHtml(d, co = {}) {
     ${sign([['Prepared by', d.created_by_name], ['Approved by', d.approved_by_name], [`For ${coName.toUpperCase()}`, '']])}
     <div class="foot">Computer generated purchase order</div>`;
 }
-export const printPurchaseOrder = (d, co) => printHtml(`PO-${d.po_number}`, poHtml(d, co));
+export const printPurchaseOrder = (d, co) => printHtml(`PO-${d.po_number}`,
+  `<!--sheets--><div class="sheet" style="page-break-after:always">${poHtml(d, co, 'OFFICE COPY')}</div><div class="sheet">${poHtml(d, co, 'SUPPLIER COPY')}</div>`);
 // several POs in one print job, one per page
 export const printPurchaseOrders = (list, co, title = 'Purchase-Orders') => printHtml(title,
   `<!--sheets-->${list.map((d, i) => `<div class="sheet" style="${i < list.length - 1 ? 'page-break-after:always' : ''}">${poHtml(d, co)}</div>`).join('')}`);

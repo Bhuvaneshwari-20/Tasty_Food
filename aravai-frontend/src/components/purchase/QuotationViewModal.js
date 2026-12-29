@@ -12,6 +12,8 @@ import { TotalsBox } from './FormParts';
 import { EmailChip, RejectionHistory } from './QuotationExtras';
 import { statusOf, qtyText } from '../../purchase';
 import { COLORS, VIEW, money } from '../../theme';
+import DocList from '../DocList';
+
 
 // Read-only quotation with its actions. onAction(kind, quotation): 'select' | 'reject' | 'edit' | 'cancel' | 'po' | 'indent' | 'email'
 // reloadKey: change it to load the quotation again (after a resend)
@@ -76,13 +78,15 @@ export default function QuotationViewModal({ visible, id, onDismiss, onAction, r
               q.additional_charges > 0 && { label: `Other charges${q.charges_note ? ` (${q.charges_note})` : ''}`, value: q.additional_charges },
               { label: 'Quotation total', value: q.total_amount, grand: true },
             ]} />
-            <ViewLines rows={[['Delivery', [q.delivery_days != null && `${q.delivery_days} days from PO`, q.delivery_period].filter(Boolean).join(' · ')], ['Payment terms', q.payment_terms],
+           <ViewLines rows={[['Delivery', [q.delivery_days != null && `${q.delivery_days} days from PO`, q.delivery_period].filter(Boolean).join(' · ')], ['Payment terms', q.payment_terms],
             ['Terms', q.standard_terms], ['Other terms', q.additional_terms],
               ['Remarks', q.remarks], [q.status === 'REJECTED' ? 'Rejection reason' : 'Approval remarks', q.approval_remarks],
               ['Vendor', [q.vendor_mobile, q.vendor_email, q.vendor_gst && `GST ${q.vendor_gst}`].filter(Boolean).join(' · ')],
-              [q.status === 'REJECTED' ? 'Rejected by' : 'Approved by', q.approved_by_name]]} />
+              ['Entered by', q.created_by_name], [q.status === 'REJECTED' ? 'Rejected by' : 'Approved by', q.approved_by_name]]} />
+              <DocList type="quotation" id={q.id} />
             <RejectionHistory history={q.history} />
           </>
+
         )}
       </View>
     </ModalShell>
