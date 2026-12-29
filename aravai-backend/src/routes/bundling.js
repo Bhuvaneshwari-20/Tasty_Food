@@ -8,6 +8,7 @@ router.get('/bundle-sizes', authorize('bundling', 'view'), c.bundleSizes);      
 router.put('/bundle-sizes/:rateId', authorize('bundling', 'create'), c.setBundleSize);
 router.get('/', authorize('bundling', 'view'), c.list);
 router.get('/batches', authorize('bundling', 'view'), c.batches);   // must stay above '/:id'
+router.post('/bundle-sizes/new', authorize('bundling', 'create'), c.addBundleSizes);
 router.get('/:id', authorize('bundling', 'view'), c.get);
 router.get('/:id/bags', authorize('bundling', 'view'), c.bags);
 router.post('/', authorize('bundling', 'create'), c.create);

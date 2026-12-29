@@ -45,11 +45,17 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
     if (!visible) return;
     setBags([]); setCamFor(null);
     setF({ ...EMPTY, bundle_date: todayStr() }); setErrors({}); setErr(''); setSaving(false); setLoading(true);
-    api.get('/bundling/lookups')
-      .then((r) => setLk(r.data.data))
-      .catch((e) => setErr(errMsg(e)))
-      .finally(() => setLoading(false));
   }, [visible]);
+
+    useEffect(() => {
+    if (!visible || !DATE_RE.test(f.bundle_date)) return undefined;
+    let live = true;
+    api.get('/bundling/lookups', { params: { date: f.bundle_date } })
+      .then((r) => { if (live) setLk(r.data.data); })
+      .catch((e) => { if (live) setErr(errMsg(e)); })
+      .finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
+  }, [visible, f.bundle_date]);
 
   const lots = lk?.lots || [];
   const key = (l) => `${l.batch_id}:${l.packing_rate_id}`;
@@ -83,7 +89,7 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
   const per = plan ? plan.per : 0;
   const packetsKg = r3((per * packG) / 1000);
   const netKg = !plan || !bagKg ? 0 : per === std ? bagKg : packetsKg;   // a smaller bag weighs its packets
-  const sackG = Math.floor(num(f.sack));   // one empty bag, in grams
+const sackG = 0;   // empty bag weight is not used  
 const expectedKg = netKg ? r3(netKg + sackG / 1000) : 0;   // what the scale should show: packets + empty bag
 
 const quick = std && lot ? [...new Set([std, std * 2, std * 4, Math.floor(lot.available_pcs / std) * std])]
@@ -100,13 +106,13 @@ const quick = std && lot ? [...new Set([std, std * 2, std * 4, Math.floor(lot.av
   const validate = () => {
     const e = {};
     if (!lot) e.lot = 'Select the packed batch and pack size';
-    else if (!std) e.lot = `Pieces per bundle is not set for ${lot.sku_code}. Set it in "Bundle sizes"`;
-    else if (!bagKg) e.lot = `Bag in kg is not set for ${lot.sku_code}. Set it in "Bundle sizes"`;
-    if (!DATE_RE.test(f.bundle_date)) e.bundle_date = 'Use YYYY-MM-DD';
+    else if (!std) e.lot = `${lot.sku_code} has no bag size on ${f.bundle_date}. Check "Bundle sizes"`;
+    else if (!bagKg) e.lot = `${lot.sku_code} has no bag kg on ${f.bundle_date}. Check "Bundle sizes"`;
+        if (!DATE_RE.test(f.bundle_date)) e.bundle_date = 'Use YYYY-MM-DD';
     if (!(totalPcs > 0)) e.total = 'Enter how many packets to bundle';
     else if (lot && totalPcs > lot.available_pcs) e.total = `Only ${fmt(lot.available_pcs)} packets are left`;
     else if (bagError) e.total = bagError;
-        if (sackG > 5000) e.sack = 'Enter grams, up to 5000';
+        
     if (REQUIRE_BAG_ENTRY && bagList.some((b) => !(num(b.weight) > 0) || !b.photo)) e.bags = 'Enter the weight and take a photo for every bag';
     else if (reading) e.bags = 'Wait a moment: the photos are still being read';
     else if (BLOCK_ON_MISMATCH && mismatches.length) e.bags = `Photo does not match the typed weight for bag ${mismatches.map((m) => m.no).join(', ')}. Correct the weight or retake the photo`;
@@ -152,7 +158,7 @@ const quick = std && lot ? [...new Set([std, std * 2, std * 4, Math.floor(lot.av
           <SelectField label="Batch & pack size *" value={f.lot} options={lotOptions} onChange={(v) => {
             const x = lots.find((l) => key(l) === v);
             set('lot')(v); setTotal('');
-            set('sack')(x && x.last_sack_kg ? String(Math.round(x.last_sack_kg * 1000)) : '');   // same as last time
+            
           }} error={errors.lot} />
           <DateField label="Bundle date *" value={f.bundle_date} onChangeText={set('bundle_date')} error={errors.bundle_date} />
 
@@ -161,7 +167,7 @@ const quick = std && lot ? [...new Set([std, std * 2, std * 4, Math.floor(lot.av
                hint={lot ? `${fmt(lot.available_pcs)} left · full bag = ${std ? fmt(std) : 'not set'}` : 'Select a batch & pack size first'} />
           {!!quick.length && (
             <FilterChips value={totalPcs} onChange={(v) => setTotal(String(v))} style={{ marginBottom: 12 }}
-              options={quick.map((x) => ({ value: x, label: x === lot.available_pcs ? `All ${fmt(x)}` : fmt(x) }))} />
+options={quick.map((x) => ({ value: x, label: `${x === lot.available_pcs ? 'All ' : ''}${fmt(x)} pkts (${fmt(x / std)} bag${x === std ? '' : 's'})` }))} />
           )}
 
           {!!plans.length && <Label style={{ marginTop: 2 }}>{`BAG SIZE FOR ${fmt(totalPcs)} PACKETS`}</Label>}
@@ -193,10 +199,7 @@ const quick = std && lot ? [...new Set([std, std * 2, std * 4, Math.floor(lot.av
               })}
             </View>
           )}
-          {!!plan && (
-            <FormField label="Empty bag weight (g)" digits maxLength={4} value={f.sack} onChangeText={set('sack')} error={errors.sack}
-hint={expectedKg ? `Scale should show: ${fmt(expectedKg)} kg` : 'Optional. Weight of one empty bag, e.g. 50'}/>
-          )}
+        
           {bagList.map((b, i) => (
             <BagWeightCard key={i} no={i + 1} bag={b} open={camFor === i}
               onOpen={() => setCamFor(i)} onClose={() => setCamFor(null)} onChange={(patch) => setBag(i, patch)} />
