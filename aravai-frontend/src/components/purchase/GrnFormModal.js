@@ -12,6 +12,7 @@ import { ErrorBox, ModalFooter, Label, InfoBox, todayStr } from '../FormBits';
 import { LineCard, TotalsBox } from './FormParts';
 import { num, qtyText } from '../../purchase';
 import { COLORS, money } from '../../theme';
+import FilePickField, { uploadDoc } from '../FilePickField';
 
 const isBox = (u) => /box|carton|case/i.test(String(u || ''));
 const isCount = (u) => /^(pcs|pc|nos|no|pkt|pkts|packet|packets|piece|pieces|unit|units)\.?$/i.test(String(u || '').trim());
@@ -26,6 +27,7 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
   const [lines, setLines] = useState([]);
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
+  const [invoiceFile, setInvoiceFile] = useState(null);
   const [err, setErr] = useState('');
   const lock = useRef(false); // one tap = one GRN = one stock inward
   const set = (k) => (val) => setF((p) => ({ ...p, [k]: val }));
@@ -47,6 +49,7 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
   useEffect(() => {
     if (!visible) return;
     setErrors({}); setErr(''); setSaving(false); lock.current = false;
+    setInvoiceFile(null);
     setF({ po_id: poId || null, grn_date: todayStr(), invoice_no: '', invoice_date: '', challan_no: '', vehicle_no: '', remarks: '' });
     if (poId) loadPo(poId); else { setPo(null); setLines([]); }
   }, [visible, poId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -87,6 +90,17 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
       cover_pcs: l.cover ? l.cover_pcs : undefined })) };
     try {
       const r = await api.post('/purchase/grns', body);
+      try {
+  const grnId = r.data.data.id;
+  if (invoiceFile) await uploadDoc('grn_invoice', grnId, invoiceFile);
+  if (lines.some((l) => l.file)) {
+    const saved = (await api.get(`/purchase/grns/${grnId}`)).data.data.lines;
+    for (const s of saved) {
+      const file = lines.find((l) => l.po_detail_id === s.po_detail_id)?.file;
+      if (file) await uploadDoc('grn_item', s.id, file);
+    }
+  }
+} catch (x) { window.alert(`GRN saved, but a file upload failed: ${errMsg(x)}`); }
       setSaving(false); lock.current = false;
       onSaved && onSaved(r.data.data);
     } catch (x) { setErr(errMsg(x)); setSaving(false); lock.current = false; }
@@ -103,15 +117,16 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
           ? <InfoBox tone="ok" text="Accepted quantity will be added to Material Stock automatically. Linked Semiya / Asafoetida items go straight to Finished Goods." />
           : <InfoBox text="Machine / other purchase: recorded only, Material Stock is not changed." />)}
         <FormRow>
-          <DateField label="Receipt date *" value={f.grn_date} onChangeText={set('grn_date')} min={po?.po_date} />
+          <DateField floating label="Receipt date *" value={f.grn_date} onChangeText={set('grn_date')} min={po?.po_date} />
           <FormField label="Vehicle no" value={f.vehicle_no || ''} onChangeText={set('vehicle_no')} maxLength={30} />
         </FormRow>
         <FormRow>
           <FormField label="Invoice no" value={f.invoice_no || ''} onChangeText={set('invoice_no')} error={errors.invoice} maxLength={50} />
-          <DateField label="Invoice date" value={f.invoice_date} onChangeText={set('invoice_date')} />
+          <DateField floating label="Invoice date" value={f.invoice_date} onChangeText={set('invoice_date')} />
           <FormField label="Delivery challan no" value={f.challan_no || ''} onChangeText={set('challan_no')} maxLength={50} />
         </FormRow>
 
+<FilePickField label="Invoice file (PDF / image)" value={invoiceFile} onChange={setInvoiceFile} />
         {!!po && (
           <>
             <Label style={{ marginTop: 6 }}>ITEMS RECEIVED</Label>
@@ -142,6 +157,11 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
                             hint="Pieces in the accepted quantity" />
                         </FormRow>
                       )}
+                    {(l.lab_results || []).map((t) => (
+  <FormField key={t.label} label={`${t.label} (lab test)`} value={t.value} editable={false} onChangeText={() => {}} />
+))}
+
+<FilePickField label="Material image" types={['image/jpeg', 'image/png']} value={l.file} onChange={setLine(i, 'file')} />
                       <FormField label="Remarks" value={l.remarks} onChangeText={setLine(i, 'remarks')} maxLength={255} />
                       <View style={{ backgroundColor: COLORS.surface2, borderRadius: 10, borderWidth: 1, borderColor: COLORS.line, padding: 10, marginBottom: 6 }}>
                         <Text style={{ fontSize: 12.5, color: COLORS.textSoft, fontWeight: '600' }}>{`PO rate ${money(l.po_rate)} · GRN unit cost ${money(l.unit_cost)} (net, incl. GST)`}</Text>

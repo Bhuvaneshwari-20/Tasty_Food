@@ -21,6 +21,8 @@ import RawTestRequestModal from '../../components/lab/RawTestRequestModal';
 import PaymentFormModal from '../../components/purchase/PaymentFormModal';
 
 import { typeLabel, statusOf, qtyText, modeLabel, emailState, loadCompany, LONG } from '../../purchase';
+import PoSendModal from '../../components/purchase/PoSendModal';
+
 import { printPurchaseOrder } from '../../printDoc';
 import { COLORS, money } from '../../theme';
 
@@ -66,7 +68,9 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
     title: approve ? 'Approve purchase order?' : 'Reject purchase order?', message: `${p.po_number} · ${p.vendor_name} · ${money(p.total_amount)}`,
     required: !approve, label: approve ? 'Remarks' : 'Reason', confirmText: approve ? 'Approve' : 'Reject', color: approve ? COLORS.ok : COLORS.danger,
     icon: approve ? 'check-decagram' : 'close-octagon', run: (t) => api.patch(`/purchase/orders/${id}/decision`, { approve, remarks: t }), msg: approve ? 'PO approved' : 'PO rejected',
+
   });
+  const print = async (copy) => { if (!printPurchaseOrder(p, await loadCompany(), copy)) toast('Printing works in the web app'); };
 
   const print = async () => { if (!printPurchaseOrder(p, await loadCompany())) toast('Printing works in the web app'); };
   const mailPo = async () => {
@@ -222,6 +226,8 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
         onSaved={(g) => done(g.low_stock_alerts?.length ? g.low_stock_alerts[0] : `${g.grn_no} saved${g.stock_updated ? ', stock updated' : ''}${g.qc_pending ? ', tested material waits for final QC' : ''}`)} />
       <RawTestRequestModal visible={modal?.kind === 'lab'} poNumber={p.po_number} line={modal?.line} onDismiss={close}
         onSaved={(t) => { done(`Lab test ${t.test_no} created`); navigation.navigate('RawLabTestList'); }} />
+                <PoSendModal visible={modal?.kind === 'send'} po={p} onDismiss={close} onSaved={() => done('Proof saved')} />
+
       <PaymentFormModal visible={modal?.kind === 'pay'} poId={id} onDismiss={close} onSaved={(x) => done(`${x.payment_no} saved. Approval 1 is next`)} />
       <ReasonDialog visible={modal?.kind === 'reason'} title={modal?.title} message={modal?.message} label={modal?.label} required={modal?.required}
         confirmText={modal?.confirmText} color={modal?.color} icon={modal?.icon} onDismiss={close}

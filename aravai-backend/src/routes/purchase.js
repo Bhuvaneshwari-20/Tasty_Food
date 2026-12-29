@@ -44,6 +44,8 @@ router.patch('/orders/:id/decision', authorize('purchase_order', 'approve'), c.p
 router.post('/orders/:id/email', authorize('purchase_order', 'edit'), c.po.email);
 router.patch('/orders/:id/cancel', authorize('purchase_order', 'edit'), c.po.cancel);
 router.patch('/orders/:id/close', authorize('purchase_order', 'edit'), c.po.close);
+router.use('/purchase-docs', require('./purchaseDocs'));
+
 
 // GRN
 router.get('/grns', authorize('grn', 'view'), c.grn.list);
