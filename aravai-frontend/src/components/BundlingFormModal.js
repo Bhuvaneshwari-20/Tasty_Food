@@ -65,15 +65,18 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
   const totalPcs = Math.floor(num(f.total));
   // equal bags that hold exactly the packets asked for, biggest bag first (none bigger than a full bag)
   const plans = [];
-  if (std && lot && totalPcs > 0 && totalPcs <= lot.available_pcs) {
-    const add = (size) => {
-      const n = totalPcs / size;
-      if (Number.isInteger(size) && Number.isInteger(n) && size <= std && n >= 1 && n <= MAX_BAGS && !plans.some((p) => p.per === size)) plans.push({ count: n, per: size });
-    };
-    // first the number typed (if one bag can hold it), then the full bag and its half / quarter / eighth
-    [totalPcs, std, std / 2, std / 4, std / 8].forEach(add);
-    // none of those fit (e.g. 500 with a 400 bag): fewest equal bags
-    for (let n = Math.ceil(totalPcs / std); n <= MAX_BAGS && !plans.length; n += 1) add(totalPcs / n);
+   if (std && lot && totalPcs > 0 && totalPcs <= lot.available_pcs && totalPcs % std === 0 && totalPcs / std <= MAX_BAGS) {
+    plans.push({ count: totalPcs / std, per: std });   // full bags only
+  }
+
+  let bagError = '';
+  if (lot && std && totalPcs > 0 && totalPcs <= lot.available_pcs) {
+    const lower = Math.floor(totalPcs / std) * std;
+    const upper = lower + std;
+    if (lot.available_pcs < std) bagError = `A full bag needs ${fmt(std)} packets. Only ${fmt(lot.available_pcs)} left`;
+    else if (totalPcs < std) bagError = `A full bag needs ${fmt(std)} packets`;
+    else if (totalPcs % std) bagError = `Only full bags of ${fmt(std)}. Enter ${fmt(lower)}${upper <= lot.available_pcs ? ` or ${fmt(upper)}` : ''}`;
+    else if (totalPcs / std > MAX_BAGS) bagError = `At most ${MAX_BAGS} bags in one entry`;
   }
   const plan = plans[f.pick] || plans[0];
   const count = plan ? plan.count : 0;
@@ -81,10 +84,10 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
   const packetsKg = r3((per * packG) / 1000);
   const netKg = !plan || !bagKg ? 0 : per === std ? bagKg : packetsKg;   // a smaller bag weighs its packets
   const sackG = Math.floor(num(f.sack));   // one empty bag, in grams
-  const expectedKg = netKg ? r3(netKg + sackG / 1000) : 0;   // what the scale should show
-  const quick = std && lot ? [...new Set([std / 4, std / 2, std, std * 2, lot.available_pcs])]
-    .filter((x) => Number.isInteger(x) && x > 0 && x <= lot.available_pcs && x <= std * MAX_BAGS) : [];
-  const setTotal = (v) => { setF((p) => ({ ...p, total: v, pick: 0 })); setBags([]); setCamFor(null); setErrors((p) => ({ ...p, total: undefined })); };
+const expectedKg = netKg ? r3(netKg + sackG / 1000) : 0;   // what the scale should show: packets + empty bag
+
+const quick = std && lot ? [...new Set([std, std * 2, std * 4, Math.floor(lot.available_pcs / std) * std])]
+  .filter((x) => x > 0 && x <= lot.available_pcs && x <= std * MAX_BAGS) : [];  const setTotal = (v) => { setF((p) => ({ ...p, total: v, pick: 0 })); setBags([]); setCamFor(null); setErrors((p) => ({ ...p, total: undefined })); };
   const bagList = Array.from({ length: Math.min(Math.max(count || 0, 0), MAX_BAGS) }, (_, i) => bags[i] || NO_BAG);
   const setBag = (i, patch) => setBags((p) => { const n = [...p]; n[i] = { ...(n[i] || NO_BAG), ...patch }; return n; });
   const left = lot && plan ? lot.available_pcs - totalPcs : null;
@@ -102,8 +105,8 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
     if (!DATE_RE.test(f.bundle_date)) e.bundle_date = 'Use YYYY-MM-DD';
     if (!(totalPcs > 0)) e.total = 'Enter how many packets to bundle';
     else if (lot && totalPcs > lot.available_pcs) e.total = `Only ${fmt(lot.available_pcs)} packets are left`;
-    else if (lot && std && !plan) e.total = `${fmt(totalPcs)} cannot be split into equal bags (at most ${MAX_BAGS} bags of ${fmt(std)}). Try another number`;
-    if (sackG > 5000) e.sack = 'Enter grams, up to 5000';
+    else if (bagError) e.total = bagError;
+        if (sackG > 5000) e.sack = 'Enter grams, up to 5000';
     if (REQUIRE_BAG_ENTRY && bagList.some((b) => !(num(b.weight) > 0) || !b.photo)) e.bags = 'Enter the weight and take a photo for every bag';
     else if (reading) e.bags = 'Wait a moment: the photos are still being read';
     else if (BLOCK_ON_MISMATCH && mismatches.length) e.bags = `Photo does not match the typed weight for bag ${mismatches.map((m) => m.no).join(', ')}. Correct the weight or retake the photo`;
@@ -154,8 +157,8 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
           <DateField label="Bundle date *" value={f.bundle_date} onChangeText={set('bundle_date')} error={errors.bundle_date} />
 
           <Label style={{ marginTop: 6 }}>HOW MANY PACKETS?</Label>
-          <FormField label="Packets to bundle *" digits value={f.total} onChangeText={setTotal} error={errors.total}
-            hint={lot ? `${fmt(lot.available_pcs)} left · full bag = ${std ? fmt(std) : 'not set'}` : 'Select a batch & pack size first'} />
+          <FormField label="Packets to bundle *" digits value={f.total} onChangeText={setTotal} error={errors.total || bagError}       
+               hint={lot ? `${fmt(lot.available_pcs)} left · full bag = ${std ? fmt(std) : 'not set'}` : 'Select a batch & pack size first'} />
           {!!quick.length && (
             <FilterChips value={totalPcs} onChange={(v) => setTotal(String(v))} style={{ marginBottom: 12 }}
               options={quick.map((x) => ({ value: x, label: x === lot.available_pcs ? `All ${fmt(x)}` : fmt(x) }))} />
@@ -192,7 +195,7 @@ export default function BundlingFormModal({ visible, onDismiss, onSaved }) {
           )}
           {!!plan && (
             <FormField label="Empty bag weight (g)" digits maxLength={4} value={f.sack} onChangeText={set('sack')} error={errors.sack}
-              hint={sackG ? `Scale should show: ${fmt(netKg)} kg + ${fmt(sackG)} g = ${fmt(expectedKg)} kg` : 'Optional. Weight of one empty bag, e.g. 50'} />
+hint={expectedKg ? `Scale should show: ${fmt(expectedKg)} kg` : 'Optional. Weight of one empty bag, e.g. 50'}/>
           )}
           {bagList.map((b, i) => (
             <BagWeightCard key={i} no={i + 1} bag={b} open={camFor === i}

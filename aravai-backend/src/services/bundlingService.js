@@ -122,10 +122,19 @@ async function setBundleSize(rateIdRaw, body = {}, userId, ip) {
 
   return withTransaction(async (conn) => {
     const [rows] = await conn.query(
-      'SELECT id, sku_code, pcs_per_bundle, bag_kg, sack_weight_g, hsn_code FROM product_packing_rates WHERE id = ? FOR UPDATE', [rateId]);
+      'SELECT id, sku_code,weight_grams, pcs_per_bundle, bag_kg, sack_weight_g, hsn_code FROM product_packing_rates WHERE id = ? FOR UPDATE', [rateId]);
     if (!rows.length) throw new AppError('Pack size not found', 404);
     const old = rows[0];
-    try {
+
+    const pcs = changes.pcs_per_bundle !== undefined ? changes.pcs_per_bundle : old.pcs_per_bundle;
+const kg = changes.bag_kg !== undefined ? changes.bag_kg : old.bag_kg;
+if (pcs && kg) {
+  const w = h.r3((Number(pcs) * Number(old.weight_grams)) / 1000);   // packets only, no empty bag
+  if (Math.abs(Number(kg) - w) >= 0.001) {
+    throw new AppError(`Bag kg must be ${w} for ${old.sku_code}`);
+  }
+}
+  try {
       await conn.query('UPDATE product_packing_rates SET ? WHERE id = ?', [changes, rateId]);
     } catch (e) {
       if (e.code === 'ER_DUP_ENTRY') throw new AppError('This HNS code is already used by another pack size', 409);
@@ -210,7 +219,7 @@ async function create(body, userId, ip) {
     if (!lot.bag_kg) throw new AppError(`Bag weight (kg) is not set for ${lot.sku_code}. Set it in "Bundle sizes" first`);
 
     const per = d.pcs_per_bundle || lot.pcs_per_bundle;
-    if (per > lot.pcs_per_bundle) throw new AppError(`A bag of ${lot.sku_code} holds at most ${lot.pcs_per_bundle} packets`);
+if (per !== lot.pcs_per_bundle) throw new AppError(`Only full bags: ${lot.sku_code} needs ${lot.pcs_per_bundle} packets per bag`);
     const totalPcs = d.bundle_count * per;
     if (totalPcs > lot.available_pcs) {
       throw new AppError(`Only ${lot.available_pcs} packets of ${lot.sku_code} are left to bundle in batch ${bl[0].batch_no}`);
@@ -219,8 +228,7 @@ async function create(body, userId, ip) {
     // bundled bag weight = fixed bag weight + the packets in it (pieces per bundle x pack size)
     const packetsKg = h.r3((per * lot.weight_grams) / 1000);
     const netKg = per === lot.pcs_per_bundle ? Number(lot.bag_kg) : packetsKg;   // sheet "Bag in kg" = a full bag, packets only
-    const expectedKg = h.r3(netKg + d.sack_weight_kg);   // what the scale should show: packets + empty bag
-
+const expectedKg = h.r3(netKg + d.sack_weight_kg);
   
 
     // CHANGED: totals use only the bags that have a weight

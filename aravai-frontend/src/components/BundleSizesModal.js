@@ -41,19 +41,24 @@ export default function BundleSizesModal({ visible, onDismiss, canEdit }) {
   const saveAll = async () => {
     // 1) check only the boxes you changed
     const errs = {};
+items.forEach((it) => {
+  if (!changedFields(it).length) return;
+  const pcs = Number(draft[`${it.id}:pcs_per_bundle`]);
+  const kg = Number(draft[`${it.id}:bag_kg`]);
+  if (!pcs || !kg) return;
+  const w = Math.round(pcs * it.weight_grams) / 1000;
+  if (Math.abs(kg - w) >= 0.001) errs[`${it.id}:bag_kg`] = `Bag kg must be ${w} (${fmt(pcs)} × ${it.weight_grams} g)`;
+});
+
     items.forEach((it) => {
-      changedFields(it).forEach((f) => {
-        const k = `${it.id}:${f}`;
-        const t = String(draft[k] ?? '').trim();
-        if (!t) return;   // blank = clear the value
-        if (f === 'hsn_code') {
-          if (!/^\d{4,8}$/.test(t)) errs[k] = 'HSN code must be 4 to 8 digits';
-        }
-        if (f === 'pcs_per_bundle' && !(Number(t) >= 1)) errs[k] = 'Pcs must be 1 or more';
-        if (f === 'bag_kg' && !(Number(t) > 0 && Number(t) <= 100)) errs[k] = 'Bag kg must be more than 0 and up to 100';
-        if (f === 'sack_weight_g' && !(Number(t) >= 1 && Number(t) <= 5000)) errs[k] = 'Empty bag must be 1 to 5000 grams';
-      });
-    });
+  if (!changedFields(it).length) return;
+  const pcs = Number(draft[`${it.id}:pcs_per_bundle`]);
+  const kg = Number(draft[`${it.id}:bag_kg`]);
+  if (!pcs || !kg) return;
+  const w = Math.round(pcs * it.weight_grams) / 1000;
+  if (Math.abs(kg - w) >= 0.001) errs[`${it.id}:bag_kg`] = `Bag kg must be ${w} (${fmt(pcs)} × ${it.weight_grams} g)`;
+});
+
     setRowErr(errs);
     if (Object.keys(errs).length) return;   // stay open, nothing saved
 
@@ -84,12 +89,11 @@ export default function BundleSizesModal({ visible, onDismiss, canEdit }) {
     const pcs = Number(draft[`${it.id}:pcs_per_bundle`]); const kg = Number(draft[`${it.id}:bag_kg`]);
     if (!pcs) return { text: 'Enter packets per bag', color: COLORS.grey };
     const w = Math.round(pcs * it.weight_grams) / 1000;
-    const ok = !kg || Math.abs(kg - w) < 0.001;
-    const sack = Number(draft[`${it.id}:sack_weight_g`]) || 0;   // empty bag, in grams
-    const scale = sack ? ` · with bag ${Math.round((kg || w) * 1000 + sack) / 1000} kg` : '';
-    return { text: `${fmt(pcs)} × ${it.weight_grams} g = ${w} kg${ok ? '' : ` · Bag kg says ${kg}`}${scale}`, color: ok ? COLORS.grey : COLORS.warn };
-  };
-  // typing packets fills "Bag kg" while it is empty or still the old automatic value
+const ok = !kg || Math.abs(kg - w) < 0.001;
+const sack = Number(draft[`${it.id}:sack_weight_g`]) || 0;   // empty bag, in grams
+const scale = sack ? ` · with bag ${Math.round(w * 1000 + sack) / 1000} kg` : '';
+return { text: `${fmt(pcs)} × ${it.weight_grams} g = ${w} kg${ok ? '' : ` · Bag kg says ${kg}`}${scale}`, color: ok ? COLORS.grey : COLORS.warn };
+};  // typing packets fills "Bag kg" while it is empty or still the old automatic value
   const type = (it, field, text) => setDraft((p) => {
     const next = { ...p, [`${it.id}:${field}`]: text };
     if (field === 'pcs_per_bundle') {
