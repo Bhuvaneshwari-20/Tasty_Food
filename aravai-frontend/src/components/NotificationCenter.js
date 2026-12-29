@@ -9,6 +9,7 @@ import { API_URL } from '../config';
 import { onPush } from '../pushNotifications';
 import useLayout from '../hooks/useLayout';
 import { COLORS } from '../theme';
+import { useToastBottom } from './TopToast';
 
 // Bell icon in the top-right corner of every screen.
 //   inside the website : red count on the bell + a pop-up banner when a new alert arrives (checked every 20 s)
@@ -92,6 +93,7 @@ export default function NotificationCenter({ navRef, route }) {
   const { open, inline } = useStore();
   const setOpen = useCallback((v) => setStore({ open: typeof v === 'function' ? v(store.state.open) : v }), []);
   const [popups, setPopups] = useState([]);
+  const toastBottom = useToastBottom();
   const [pushBusy, setPushBusy] = useState(false);
   const [pushMsg, setPushMsg] = useState('');       // only errors of the test push
   const [settings, setSettings] = useState({ web_enabled: true, push_enabled: true, push_available: false, devices: 0 }); // channel switches of this user
@@ -227,8 +229,8 @@ export default function NotificationCenter({ navRef, route }) {
       )}
 
       {!open && popups.length > 0 && (
-        <View style={[s.stack, { top: panelTop }, isWide ? { right: 16, width: 400 } : { left: 8, right: 8 }]} pointerEvents="box-none">
-          {popups.map((n) => (
+        <View style={[s.stack, { top: toastBottom ? toastBottom + 10 : panelTop }, isWide ? { right: 24, width: 380 } : { left: 12, right: 12 }]} pointerEvents="box-none">
+          {popups.slice(0, 1).map((n) => (
             <Banner key={n.id} n={n} onOpen={() => go(n)} onClose={() => setPopups((p) => p.filter((x) => x.id !== n.id))} />
           ))}
         </View>

@@ -20,8 +20,17 @@ async function takeFrom(conn, lots, qty) {
   }
   return left;
 }
+// HOLD: a GRN lot with a failed (or rejected) raw material test, until a later attempt is approved. Worked out live, nothing stored.
+const HELD = `(l.grn_detail_id IS NOT NULL
+  AND EXISTS (SELECT 1 FROM lab_tests f WHERE f.grn_detail_id = l.grn_detail_id AND f.stage = 'RAW_MATERIAL'
+               AND (f.result = 'FAIL' OR (f.approved_at IS NOT NULL AND f.qc_approved_qty = 0)))
+  AND NOT EXISTS (SELECT 1 FROM lab_tests p WHERE p.grn_detail_id = l.grn_detail_id AND p.stage = 'RAW_MATERIAL' AND p.is_current = 1
+               AND p.approved_at IS NOT NULL AND p.qc_approved_qty > 0))`;
+const heldLots = (db, materialId) => db.query(
+  `SELECT l.id, l.grn_detail_id, l.remaining_qty FROM stock_lots l WHERE l.material_id = ? AND l.status = 'ACTIVE' AND l.remaining_qty > 0 AND ${HELD}`, [materialId]);
+const heldQty = async (db, materialId) => r3((await heldLots(db, materialId))[0].reduce((s, x) => s + Number(x.remaining_qty), 0));
 const activeLots = async (conn, materialId) => (await conn.query(
-  `SELECT id, remaining_qty, po_approved, lab_test_id, source FROM stock_lots WHERE material_id = ? AND status = 'ACTIVE' AND remaining_qty > 0 ${ORDER} FOR UPDATE`, [materialId]))[0];
+  `SELECT l.id, l.remaining_qty, l.po_approved, l.lab_test_id, l.source FROM stock_lots l WHERE l.material_id = ? AND l.status = 'ACTIVE' AND l.remaining_qty > 0 AND NOT ${HELD} ${ORDER} FOR UPDATE`, [materialId]))[0];
 
 async function addToOpening(conn, materialId, qty) {
   const [[l]] = await conn.query("SELECT id FROM stock_lots WHERE lot_no = ? FOR UPDATE", [`OPEN-${materialId}`]);
@@ -156,4 +165,4 @@ async function consumeSample(conn, lotId, qty) {
   await setRemaining(conn, l.id, r3(Number(l.remaining_qty) - qty));
 }
 
-module.exports = { EPS, r3, onStockMove, adjustReceiptLot, createGrnLot, lotOfGrnLine, reconcile, validTests, pickValid, consume, restoreForBatch, addToOpening, consumeSample };
+module.exports = { EPS, r3, onStockMove, adjustReceiptLot, createGrnLot, lotOfGrnLine, reconcile, validTests, pickValid, consume, restoreForBatch, addToOpening, consumeSample, heldLots, heldQty };

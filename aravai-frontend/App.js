@@ -66,6 +66,7 @@ import QuotationListScreen from './src/screens/purchase/QuotationListScreen';
 import PurchaseOrderListScreen from './src/screens/purchase/PurchaseOrderListScreen';
 import PurchaseOrderDetailScreen from './src/screens/purchase/PurchaseOrderDetailScreen';
 import GrnListScreen from './src/screens/purchase/GrnListScreen';
+import PhysicalQcPanel from './src/components/purchase/PhysicalQcPanel';
 import PaymentListScreen from './src/screens/purchase/PaymentListScreen';
 import DirectPackingScreen from './src/screens/production/DirectPackingScreen';
 import PurchaseReportScreen from './src/screens/purchase/PurchaseReportScreen';
@@ -205,6 +206,7 @@ function Root() {
               <Stack.Screen name="PurchaseOrderDetail" component={PurchaseOrderDetailScreen} options={{ title: 'Purchase Order' }} />
               <Stack.Screen name="GrnList" component={GrnListScreen} options={{ title: 'Goods Receipt (GRN)' }} />
                             <Stack.Screen name="RawLabTestList" component={RawLabTestListScreen} options={{ title: 'Raw Material Lab Test' }} />
+              <Stack.Screen name="QualityCheck" component={PhysicalQcPanel} options={{ title: 'Quality Check' }} />
               <Stack.Screen name="PaymentList" component={PaymentListScreen} options={{ title: 'Vendor Payments' }} />
               <Stack.Screen name="PurchaseReport" component={PurchaseReportScreen} options={{ title: 'Purchase Reports' }} />
 

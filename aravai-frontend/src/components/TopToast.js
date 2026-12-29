@@ -14,7 +14,15 @@ const TONE = {
 const DONE = /\b(saved|added|updated|deleted|created|completed|started|approved|activated|deactivated|cancelled|paid|kept|given|recorded|moved|changed|put back|marked)\b/i;
 const toneOf = (msg) => (isErrMsg(msg) ? 'error' : DONE.test(msg) ? 'ok' : 'info');   // server error = red, finished work = green, the rest = blue
 const WEB = Platform.OS === 'web';
-
+// where the toast ends on screen (0 = no toast), so other popups can sit below it
+let bottom = 0;
+const listeners = new Set();
+const tell = (v) => { bottom = v; listeners.forEach((f) => f(v)); };
+export function useToastBottom() {
+  const [n, setN] = useState(bottom);
+  useEffect(() => { listeners.add(setN); setN(bottom); return () => { listeners.delete(setN); }; }, []);
+  return n;
+}
 // Message card at the top right (full width on a phone). Slides in, closes by itself or with the X.
 export default function TopToast({ msg, onDismiss }) {
   const { width } = useWindowDimensions();
@@ -38,13 +46,18 @@ export default function TopToast({ msg, onDismiss }) {
     return () => clearTimeout(t);
   }, [msg, hover]);
 
+  const visible = !!msg;
+  useEffect(() => (visible ? () => tell(0) : undefined), [visible]);
+  const top = ((insets && insets.top) || 0) + (phone ? 10 : 76);
+
   if (!msg) return null;
   const c = TONE[tone];
   const from = phone ? { translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [-24, 0] }) }
     : { translateX: anim.interpolate({ inputRange: [0, 1], outputRange: [40, 0] }) };
   return (
-    <Animated.View accessibilityRole="alert" accessibilityLiveRegion="polite"
-      style={[{ position: WEB ? 'fixed' : 'absolute', zIndex: 9999, top: ((insets && insets.top) || 0) + (phone ? 10 : 76), right: phone ? 12 : 24,
+        <Animated.View accessibilityRole="alert" accessibilityLiveRegion="polite"
+      onLayout={(e) => tell(top + e.nativeEvent.layout.height)}
+        style={[{ position: WEB ? 'fixed' : 'absolute', zIndex: 9999, top, right: phone ? 12 : 24,
         backgroundColor: COLORS.surface, borderRadius: 14, borderWidth: 1, borderColor: COLORS.border, opacity: anim, transform: [from] },
       phone ? { left: 12 } : { width: 380 }, SHADOW.lg]}>
       <Pressable onHoverIn={() => setHover(true)} onHoverOut={() => setHover(false)} style={{ flexDirection: 'row', alignItems: 'center', padding: 12 }}>

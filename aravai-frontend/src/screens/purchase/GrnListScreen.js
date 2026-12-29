@@ -19,7 +19,6 @@ import LinesTable from '../../components/purchase/LinesTable';
 import { TotalsBox, Segmented, SmallBtn } from '../../components/purchase/FormParts';
 import GrnFormModal from '../../components/purchase/GrnFormModal';
 import ReasonDialog from '../../components/purchase/ReasonDialog';
-import GrnQcDialog, { RAW_QC } from '../../components/lab/GrnQcDialog';
 import { statusOf, qtyText, typeLabel, QC, loadCompany, downloadXlsx, grnSheet } from '../../purchase';
 import { printGrn } from '../../printDoc';
 import { COLORS, VIEW, colorFor, money } from '../../theme';
@@ -27,7 +26,7 @@ import { COLORS, VIEW, colorFor, money } from '../../theme';
 const GROUPS = [{ value: '', label: 'All' }, { value: 'POSTED', label: 'Posted' }, { value: 'CANCELLED', label: 'Cancelled' }];
 const initial = (t = '') => t.trim().charAt(0).toUpperCase();
 
-function GrnViewModal({ visible, id, onDismiss, onCancel, onOpenPo, onQc }) {
+function GrnViewModal({ visible, id, onDismiss, onCancel, onOpenPo }) {
   const { can, user } = useAuth();
   const { toast } = useUi();
   const [g, setG] = useState(null);
@@ -74,13 +73,7 @@ function GrnViewModal({ visible, id, onDismiss, onCancel, onOpenPo, onQc }) {
               { key: 'rate', label: 'PO rate', flex: 1, width: 90, align: 'right', render: (l) => money(l.rate) },
               { key: 'unit_cost', label: 'GRN unit cost', flex: 1.1, width: 100, align: 'right', render: (l) => money(l.unit_cost) },
               { key: 'stocked', label: 'Stock inward', flex: 1.3, width: 120, render: (l) => (l.stocked ? `Added @ ${money(l.unit_cost)}` : '-') },
-              { key: 'raw_qc_status', label: 'Lab / final QC', flex: 1.6, width: 150, render: (l) => (!l.lab_test_id ? '-' : (
-                <View>
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.textSoft }}>{l.lab_test_no || `Test ${l.lab_test_id}`}</Text>
-                  <Badge tone={RAW_QC[l.raw_qc_status]?.tone || 'grey'} text={RAW_QC[l.raw_qc_status]?.label || l.raw_qc_status} />
-                  {l.raw_qc_status === 'PENDING' && g.status === 'POSTED' && (can('qc', 'approve') || user.role_name === 'Super Admin') && <SmallBtn inRow icon="check-decagram-outline" label="Final QC" color={COLORS.ok} onPress={() => onQc(g, l)} />}
-                </View>
-              )) },
+              { key: 'raw_qc_status', label: 'Quality Check', flex: 1.3, width: 120, render: (l) => { const x = { PENDING: ['info', 'QC Pending'], APPROVED: ['ok', 'QC Approved'], PARTIAL: ['warn', 'QC Partial'], REJECTED: ['danger', 'QC Rejected'] }[l.raw_qc_status]; return x ? <Badge tone={x[0]} text={x[1]} /> : '-'; } },
 
               { key: 'line_value', label: 'Purchase value', flex: 1.2, width: 100, align: 'right', bold: true, render: (l) => money(l.line_value) },
             ]} />
@@ -128,8 +121,8 @@ export default function GrnListScreen({ navigation }) {
   const done = (msg) => { close(); list.reload(); pos.reload(); if (msg) toast(msg); };
 
   const statusBadge = (it) => { const st = statusOf('posted', it.status); return <Badge tone={st.tone} text={st.label} />; };
-  const rawQcBadge = (it) => (Number(it.raw_qc_pending) > 0 && it.status === 'POSTED' ? <Badge key="rq" tone="info" text="Final QC pending" /> : null);
-  const qcBadge = (it) => { const x = QC[it.qc_status]; return x && it.status === 'POSTED' ? <Badge key="qc" tone={x.tone} text={x.label} /> : null; };
+  const rawQcBadge = (it) => (Number(it.raw_qc_pending) > 0 && it.status === 'POSTED' ? <Badge key="rq" tone="info" text="QC pending"/> : null);
+  const qcBadge = (it) => { const x = QC[it.qc_status]; return x && it.status === 'POSTED' && !Number(it.raw_qc_pending) ? <Badge key="qc" tone={x.tone} text={x.label} /> : null; };
   const docs = (it) => [it.invoice_no && `Invoice ${it.invoice_no}`, it.challan_no && `DC ${it.challan_no}`].filter(Boolean).join(' · ');
   const items = (it) => `${it.item_count} item${it.item_count > 1 ? 's' : ''}`;
   const qtyLine = (it) => `Rec ${qtyText(it.received_qty)} · acc ${qtyText(it.accepted_qty)}${it.rejected_qty > 0 ? ` · rej ${qtyText(it.rejected_qty)}` : ''}`;
@@ -162,7 +155,7 @@ export default function GrnListScreen({ navigation }) {
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
-     <PageToolbar icon="truck-check-outline" title="Goods Receipt (GRN)" desc="What actually arrived against each PO, with the quality check result. Accepted raw material goes into stock (Turmeric / Chilli / Pepper after lab test PASS and final QC)."
+     <PageToolbar icon="truck-check-outline" title="Goods Receipt (GRN)" desc="What actually arrived against each PO, with the quality check status. Raw material goes into stock after Quality Check approval."
         search={search} onSearch={setSearch} placeholder={tab === 'grn' ? 'Search GRN / PO / invoice / vendor' : 'Search PO / vendor / indent'}
         addLabel="Receive Goods" onAdd={can('grn', 'create') ? () => setModal({ kind: 'form' }) : null}>
         <View style={{ marginTop: 12 }}>
@@ -210,11 +203,9 @@ export default function GrnListScreen({ navigation }) {
       )}
   <GrnViewModal visible={modal?.kind === 'view'} id={modal?.id} onDismiss={close}
         onOpenPo={(g) => { close(); navigation.navigate('PurchaseOrderDetail', { id: g.po_id }); }}
-        onCancel={(g) => setModal({ kind: 'reason', grn: g })}
-        onQc={(g, l) => setModal({ kind: 'qc', grn: g, line: l })} />
-      <GrnQcDialog visible={modal?.kind === 'qc'} grn={modal?.grn} line={modal?.line} onDismiss={close} onDone={(m) => done(m)} />
+        onCancel={(g) => setModal({ kind: 'reason', grn: g })} />
       <GrnFormModal visible={modal?.kind === 'form'} poId={modal?.poId} onDismiss={close}
-        onSaved={(g) => done(g.low_stock_alerts?.length ? g.low_stock_alerts[0] : `${g.grn_no} saved${g.stock_updated ? ', stock updated' : ''}${g.qc_pending ? ', tested material waits for final QC' : ''}`)} />
+        onSaved={(g) => done(g.low_stock_alerts?.length ? g.low_stock_alerts[0] : `${g.grn_no} saved${g.stock_updated ? ', stock updated' : ''}${g.qc_pending ? ', sent to Quality Check' : ''}`)} />
       <ReasonDialog visible={modal?.kind === 'reason'} title={`Cancel ${modal?.grn?.grn_no || 'GRN'}?`}
         message="The accepted quantity is taken back out of Material Stock. Not possible when that stock was already used." required label="Reason"
         confirmText="Cancel GRN" color={COLORS.danger} icon="cancel" onDismiss={close}

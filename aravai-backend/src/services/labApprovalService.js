@@ -68,7 +68,8 @@ async function lockFor(conn, idRaw) {
   if (!t) throw new AppError('Lab test not found', 404);
   if (!DECIDED_HERE.includes(t.stage)) throw new AppError('Finished product tests are approved in Final QC', 409);
   if (t.stage === 'RAW_MATERIAL' && t.submit_state == null) throw new AppError('This raw material test was made before the approval workflow: its PASS already counts for GRN', 409);
-  if (!t.is_current) throw new AppError('This attempt was replaced by a retest. Open the latest attempt', 409);
+ if (!t.is_current) throw new AppError('This attempt was replaced by a retest. Open the latest attempt', 409);
+  await require('./grnQcService').assertLabOpen(conn, t);
   return t;
 }
 
@@ -84,6 +85,7 @@ async function assertCanSave(user, t) {
 // After the reading is written (same transaction): history line, and Submit when the user pressed "Save & Submit".
 // Returns the test to alert about after the commit (or null).
 async function afterSave(conn, user, testId, { submit = false, wasEntered = false } = {}) {
+  await require('./labTestService').assertSampleTaken(conn, testId);   // rolls the save back
   if (!user) return null;
   const t = await loadTest(conn, testId, true);
   await logEvent(conn, t, wasEntered ? 'EDITED' : 'ENTERED', user.id);
@@ -143,6 +145,7 @@ async function decide(user, idRaw, body, approve, ip) {
     await conn.query('UPDATE lab_tests SET approved_by = ?, approved_at = NOW(), qc_approved_qty = ?, qc_remarks = ? WHERE id = ?', [user.id, qty, remarks, x.id]);
     await logEvent(conn, x, approve ? 'APPROVED' : 'REJECTED', user.id, { remarks: x.stage === 'RAW_MATERIAL' && approve ? [remarks, `approved qty ${qty}`].filter(Boolean).join(' · ') : remarks });
     await audit({ userId: user.id, action: approve ? 'APPROVE' : 'REJECT', table: 'lab_tests', recordId: x.id, newValues: { module: x.module, stage: x.stage, remarks }, ip }, conn);
+  if (approve && x.stage === 'RAW_MATERIAL' && x.grn_detail_id) await require('./grnQcService').tryRelease(conn, x.grn_detail_id, user.id);
     return x;
   });
   await notify.decided(t, approve, user.id, remarks);

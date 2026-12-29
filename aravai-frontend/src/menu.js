@@ -9,8 +9,9 @@ export const MENU = [
   M('indent', 'Indent', 'IndentList'),
   M('quotation', 'Quotation', 'QuotationList'),
   M('purchase_order', 'Purchase Order', 'PurchaseOrderList'),
-  M('raw_lab_test', 'Raw Material Lab Test', 'RawLabTestList'),   // raw material lab test comes before GRN (follows the Lab Testing right)
   M('grn', 'Goods Receipt (GRN)', 'GrnList'),
+  M('quality_check', 'Quality Check', 'QualityCheck'),
+  M('raw_lab_test', 'Raw Material Lab Test', 'RawLabTestList'),
   M('vendor_payment', 'Vendor Payment', 'PaymentList'),
   M('purchase_report', 'Purchase Reports', 'PurchaseReport'),   // follows the GRN right (AuthContext FOLLOWS)
   M('stock', 'Material Stock', 'StockList'),
@@ -94,15 +95,7 @@ export const GROUPS = [
     title: 'Purchase',
     icon: 'cart-outline',
     color: '#2459C9',
-    modules: [
-      'indent',
-      'quotation',
-      'purchase_order',
-      'raw_lab_test',
-      'grn',
-      'vendor_payment',
-      'purchase_report'
-    ]
+modules: ['indent', 'quotation', 'purchase_order', 'grn', 'quality_check', 'raw_lab_test', 'vendor_payment', 'purchase_report']
   },
   {
     title: 'Production',

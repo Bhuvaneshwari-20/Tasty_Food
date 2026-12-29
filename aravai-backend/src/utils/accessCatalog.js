@@ -28,6 +28,7 @@ const GROUPS = [
     { module: 'quotation', label: 'Quotation', actions: [V, C, E, P], needs: ['vendor', 'material'], labels: { edit: 'Edit / cancel', approve: 'Approve quotation (choose vendor)' } },
     { module: 'purchase_order', label: 'Purchase Order', actions: [V, C, E, P],needs: ['vendor', 'material', 'terms'], labels: { edit: 'Edit / cancel / close', approve: 'Approve / reject PO' } },
     { module: 'grn', label: 'Goods Receipt (GRN)', actions: [V, C, E], needs: ['material'], labels: { edit: 'Cancel GRN' } },
+    { module: 'quality_check', label: 'Quality Check', actions: [V, C, P], labels: { create: 'Inspect and submit for approval', approve: 'Quality Check Approval (approve / reject)' } },
     { module: 'vendor_payment', label: 'Vendor Payment', actions: [V, C, E], needs: ['vendor'], labels: { edit: 'Cancel payment' } },
   ] },
   { key: 'production', title: 'Production', icon: 'factory', modules: [

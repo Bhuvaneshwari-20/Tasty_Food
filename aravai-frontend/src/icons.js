@@ -7,6 +7,7 @@ export const ICON = {
   "quotation": "file-document-multiple-outline",
   "purchase_order": "cart-outline",
   "grn": "truck-check-outline",
+  "quality_check": "clipboard-check-outline",
   "vendor_payment": "cash-multiple",
   "purchase_report": "chart-box-outline",
   "customer": "account-group-outline",

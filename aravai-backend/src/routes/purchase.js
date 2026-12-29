@@ -52,6 +52,16 @@ router.post('/grns', authorize('grn', 'create'), c.grn.create);
 router.get('/grns/:id', authorize('grn', 'view'), c.grn.get);
 router.patch('/grns/:id/cancel', authorize('grn', 'edit'), c.grn.cancel);
 
+// Physical QC (Procurement) and Production Head approval
+const qcSvc = require('../services/grnQcService');
+const qcSend = (fn) => (req, res, next) =>
+  fn(req).then((data) => res.json({ success: true, data })).catch(next);
+router.get('/physical-qc', authorize('quality_check', 'view'), qcSend((req) => qcSvc.list(req.query)));
+router.post('/physical-qc/:id', authorize('quality_check', 'create'), qcSend((req) => qcSvc.physical(req.params.id, req.body, req.user.id, req.ip)));
+router.post('/physical-qc/:id/decision', authorize('quality_check', 'approve'), qcSend((req) => qcSvc.decide(req.params.id, req.body, req.user.id, req.ip)));
+
+router.post('/physical-qc/:id/reject-stock', authorize('quality_check', 'approve'), qcSend((req) => qcSvc.rejectHeld(req.params.id, req.body, req.user.id, req.ip)));
+
 // Vendor payment
 router.get('/payments', authorize('vendor_payment', 'view'), c.payment.list);
 router.get('/payments/vendor/:vendorId', authorize('vendor_payment', 'view'), c.payment.vendorSummary);

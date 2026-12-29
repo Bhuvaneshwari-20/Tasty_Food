@@ -142,9 +142,6 @@ export default function GrnFormModal({ visible, poId, onDismiss, onSaved }) {
                             hint="Pieces in the accepted quantity" />
                         </FormRow>
                       )}
-                    {(l.lab_results || []).map((t) => (
-  <FormField key={t.label} label={`${t.label} (lab test)`} value={t.value} editable={false} onChangeText={() => {}} />
-))}
                       <FormField label="Remarks" value={l.remarks} onChangeText={setLine(i, 'remarks')} maxLength={255} />
                       <View style={{ backgroundColor: COLORS.surface2, borderRadius: 10, borderWidth: 1, borderColor: COLORS.line, padding: 10, marginBottom: 6 }}>
                         <Text style={{ fontSize: 12.5, color: COLORS.textSoft, fontWeight: '600' }}>{`PO rate ${money(l.po_rate)} · GRN unit cost ${money(l.unit_cost)} (net, incl. GST)`}</Text>

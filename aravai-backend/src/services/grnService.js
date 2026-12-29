@@ -221,28 +221,9 @@ async function create(body, userId, ip) {
         l.per = per;
         if (l.packs <= 0) throw new AppError(`${l.pl.material_description}: the accepted quantity is less than one packet`);
       }
-      if (po.indent_type !== 'RAW_MATERIAL' || !l.pl.material_id || l.accepted <= 0 || free.has(l.pl.material_id) || covers.has(l.pl.material_id)) continue;
-         if (!(await lab.requiresRawTest(conn, l.pl.material_id))) continue;   // no purchase test configured for this material (e.g. Salt): stock posts as before
-      // PASS is not approval. A test in the approval workflow counts only after the Quality Engineer APPROVED it, and only for the
-      // approved quantity (qc_approved_qty). Tests made before the workflow (submit_state NULL) keep the old rule: PASS, tested quantity.
-      const [tests] = await conn.query(
-        `SELECT id, test_no, submit_state, approved_at,
-                (CASE WHEN submit_state IS NULL THEN tested_qty ELSE COALESCE(qc_approved_qty, 0) END) - consumed_qty AS free
-           FROM lab_tests
-          WHERE po_detail_id = ? AND stage = 'RAW_MATERIAL' AND is_current = 1 AND result = 'PASS'
-            AND (submit_state IS NULL OR (approved_at IS NOT NULL AND qc_approved_qty > 0))
-          ORDER BY id FOR UPDATE`, [l.pl.id]);
-      const t = tests.find((x) => Number(x.free) + P.EPS >= l.accepted);
-      if (!t) {
-        const best = tests.reduce((m, x) => Math.max(m, Number(x.free)), 0);
-        const [[w]] = await conn.query(
-          `SELECT COUNT(*) AS n FROM lab_tests WHERE po_detail_id = ? AND stage = 'RAW_MATERIAL' AND is_current = 1 AND submit_state IS NOT NULL
-              AND approved_at IS NULL AND result = 'PASS'`, [l.pl.id]);
-        throw new AppError(`${l.pl.material_description}: the lab test must be APPROVED by the Quality Engineer before GRN${Number(w.n) ? ' (PASS, waiting for approval)' : ''}. `
-          + `Approved quantity available ${P.r3(best)} ${l.pl.unit || ''}, accepted ${l.accepted}`, 409);
-      }
-      l.test = t;
-      await lab.assertPurchaseTestsPassed(conn, t.id);
+           // raw material: received now, stock released only after Physical QC + Production approval + Lab (grnQcService)
+      l.gate = po.indent_type === 'RAW_MATERIAL' && !!l.pl.material_id && l.accepted > 0 && !l.link && !free.has(l.pl.material_id) && !covers.has(l.pl.material_id);
+      l.labRequired = l.gate && (await lab.requiresRawTest(conn, l.pl.material_id));
     }
     const no = await nextNumber(conn, 'GRN');
     const value = P.r2(lines.reduce((s, l) => s + l.accepted * l.pl.unit_cost, 0));
@@ -256,7 +237,7 @@ async function create(body, userId, ip) {
     for (const l of lines) {
       let txnId = null;
 
-      if (toStock && l.pl.material_id && l.accepted > 0 && !l.lab && !l.link) {
+      if (toStock && l.pl.material_id && l.accepted > 0 && !l.lab && !l.link && !l.gate) {
         const [[m]] = await conn.query('SELECT id, material_name, unit, material_type FROM materials WHERE id = ? FOR UPDATE', [l.pl.material_id]);
         const unit = String(m.unit || '').trim();
 
@@ -331,6 +312,9 @@ async function create(body, userId, ip) {
         // Stock is posted later, at QC approval (after the moisture test)
         await conn.query(`UPDATE grn_details SET raw_qc_status = 'PENDING' WHERE id = ?`, [gd.insertId]);
       }
+      if (l.gate) {
+        await require('./grnQcService').openLine(conn, { grnDetailId: gd.insertId, poId, poDetailId: l.pl.id, materialId: l.pl.material_id, qty: l.accepted, labRequired: l.labRequired, userId });
+      }
       if (l.test) {
         // tested before GRN: link the passed test, use up its quantity
         await conn.query(`UPDATE grn_details SET lab_test_id = ?, raw_qc_status = 'APPROVED', qc_approved_qty = ? WHERE id = ?`, [l.test.id, l.accepted, gd.insertId]);
@@ -347,8 +331,8 @@ async function create(body, userId, ip) {
     await audit({ userId, action: 'CREATE', table: 'grn_master', recordId: r.insertId,
       newValues: { grn_no: no, po_id: poId, invoice_no: invoiceNo, value, lines: lines.map((l) => ({ po_detail_id: l.pl.id, received: l.received, accepted: l.accepted, cover_pcs: l.coverPcs || null })) }, ip }, conn);
     const grn = await getById(r.insertId, conn);
-    return { ...grn, po_status: poStatus, stock_updated: toStock && lines.some((l) => !l.lab && !l.link && l.accepted > 0),
-      fg_added: lines.reduce((s, l) => s + (l.packs || 0), 0), qc_pending: lines.some((l) => l.lab), low_stock_alerts: alerts, po_created_by: po.created_by };
+    return { ...grn, po_status: poStatus, stock_updated: toStock && lines.some((l) => !l.lab && !l.link && !l.gate && l.accepted > 0),
+      fg_added: lines.reduce((s, l) => s + (l.packs || 0), 0), qc_pending: lines.some((l) => l.lab || l.gate), low_stock_alerts: alerts, po_created_by: po.created_by };
   });
   purchaseAlerts.grnPosted(out, out.po_created_by, userId);
   return out;
@@ -365,6 +349,7 @@ async function cancel(idRaw, body, userId, ip) {
     if (po.status === 'CLOSED') throw new AppError(`PO ${po.po_number} is closed. A GRN of a closed PO cannot be cancelled`);
     const [lines] = await conn.query('SELECT * FROM grn_details WHERE grn_id = ?', [id]);
     for (const l of lines) {
+     await conn.query('UPDATE lab_tests SET active_key = NULL WHERE grn_detail_id = ?', [l.id]);
       if (l.lab_test_id) {
         await conn.query('UPDATE lab_tests SET consumed_qty = GREATEST(consumed_qty - ?, 0) WHERE id = ?', [Number(l.accepted_qty), l.lab_test_id]);
       }
@@ -452,6 +437,7 @@ async function qcDecide(lineIdRaw, body, userId, ip, approve) {
          FROM grn_details d JOIN grn_master g ON g.id = d.grn_id WHERE d.id = ? FOR UPDATE`, [lineId]);
     if (!l) throw new AppError('GRN item not found', 404);
     if (l.grn_status !== 'POSTED') throw new AppError(`GRN ${l.grn_no} is cancelled`);
+    if (l.physical_status) throw new AppError('Use Physical QC and Production approval for this item', 409);
     if (l.raw_qc_status !== 'PENDING' || l.stock_txn_id) throw new AppError('This item is not waiting for QC approval', 409); // also stops a second stock posting
     const [[po]] = await conn.query('SELECT id, po_number, status, indent_id FROM purchase_order_master WHERE id = ? FOR UPDATE', [l.po_id]);
     if (po.status === 'CLOSED') throw new AppError(`PO ${po.po_number} is closed`);

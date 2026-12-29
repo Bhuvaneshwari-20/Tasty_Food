@@ -20,6 +20,7 @@ import { ErrorBox, ModalFooter } from './FormBits';
 import { COLORS, VIEW, fmt } from '../theme';
 import PurchaseTests from './lab/PurchaseTests';
 import ApprovalPanel from './lab/ApprovalPanel';
+import StockSample from './lab/StockSample';
 import SegTabs from './ui/SegTabs';
 import { downloadLabTemplate } from './lab/excelTemplate';
 import LabExcelPreview from './lab/LabExcelPreview';
@@ -198,6 +199,7 @@ const autoResult = (p) => p;
               {!!qcLabel(t) && <Text style={[s.line, { fontWeight: '800' }]}>{qcLabel(t)}</Text>}
               {!!t.qc_remarks && <Text style={s.line}>Remarks: {t.qc_remarks}</Text>}
             </View>}
+            <StockSample key={t.id} t={t} onDone={async () => { await load(); if (onChanged) onChanged(); }} />
             {selectMode && <PurchaseTests t={t} editable={!!editable}
               onTemplate={Platform.OS === 'web' ? () => downloadLabTemplate(t.po_id).catch((e) => setErr(errMsg(e))) : null} onUpload={() => setExcel(true)} onUpdated={(x) => { fill(x); onChanged && onChanged(); }} />}
             {selectMode && <LabExcelPreview visible={excel} onDismiss={() => setExcel(false)} onDone={() => { load(); if (onChanged) onChanged(); }} />}

@@ -101,7 +101,7 @@ export default function LabTestListScreen({ fixedStage, route } = {}) {   // fix
     onRowPress={(t) => setOpenId(t.id)}
     emptyIcon="flask-outline"
     emptyTitle="No lab tests"
-    emptyMessage={fixedStage ? 'A test is created automatically when a raw material Purchase Order is approved.' : 'A test request is created automatically when Blending is completed.'}
+    emptyMessage={fixedStage ? 'A test is created automatically when raw material is received (GRN).' : 'A test request is created automatically when Blending is completed.'}
     card={(t) => ({
       icon: 'flask-outline',
       color: '#C2410C',

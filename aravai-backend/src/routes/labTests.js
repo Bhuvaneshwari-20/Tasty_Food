@@ -42,6 +42,7 @@ router.post('/process-excel/:process/import', authorizeAny(LAB, 'create'), c.pro
 router.get('/process-excel/:process/history', authorizeAny(LAB, 'view'), c.processHistory);
 router.put('/:id/selection', authorizeAny(['lab_test', 'lab_raw'], 'create'), c.setSelection);
 router.get('/:id', authorizeAny(['qc', ...LAB], 'view'), c.get);
+router.post('/:id/sample', authorizeAny(['lab_test', 'lab_raw'], 'create'), c.takeSample);
 router.put('/:id/results', authorizeAny(LAB, 'create'), c.saveResults);
 router.post('/:id/retest', authorizeAny(LAB, 'edit'), c.retest);
 router.post('/:id/qc-approve', authorize('qc', 'approve'), c.qcApprove);

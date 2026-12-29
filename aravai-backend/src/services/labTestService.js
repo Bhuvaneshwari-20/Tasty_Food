@@ -538,6 +538,52 @@ const shape = (r) => {
 };
 
 
+// the lab sample of a received raw material leaves that GRN's own stock lot, once per attempt
+const sampleTaken = async (db, t) => Number((await db.query(
+  "SELECT COALESCE(SUM(despatch_qty), 0) AS q FROM material_stock_transactions WHERE material_id = ? AND reference_type = 'LAB_SAMPLE' AND reference_no = ?",
+  [t.material_id, t.test_no]))[0][0].q);
+async function stockLine(db, t) {
+  if (t.stage !== 'RAW_MATERIAL' || !t.grn_detail_id) return null;
+  const [[l]] = await db.query(
+    'SELECT d.id, d.stock_txn_id, g.grn_no, g.po_id, g.vendor_id, m.unit FROM grn_details d JOIN grn_master g ON g.id = d.grn_id JOIN materials m ON m.id = d.material_id WHERE d.id = ?',
+    [t.grn_detail_id]);
+  return l && l.stock_txn_id ? l : null;
+}
+async function assertSampleTaken(conn, testId) {
+  const [[t]] = await conn.query('SELECT stage, grn_detail_id, material_id, test_no, result FROM lab_tests WHERE id = ?', [testId]);
+  if (!t || !['PASS', 'FAIL'].includes(t.result) || !(await stockLine(conn, t))) return;
+  if (!(await sampleTaken(conn, t))) throw new AppError('Enter the sample quantity (Sample from stock) before marking PASS / FAIL', 409);
+}
+async function takeSample(idRaw, body, userId, ip, user) {
+  const id = v.toId(idRaw, 'lab test');
+  const grams = v.num(body.grams, 'Sample quantity (g)', { max: 100000 });
+  if (!(grams >= 1)) throw new AppError('Sample quantity must be at least 1 g');
+  await withTransaction(async (conn) => {
+    const [[t]] = await conn.query('SELECT * FROM lab_tests WHERE id = ? FOR UPDATE', [id]);
+    if (!t) throw new AppError('Lab test not found', 404);
+    await require('./grnQcService').assertLabOpen(conn, t);
+    await approvals().assertCanSave(user, await labMods.loadTest(conn, id, true));
+    if (!t.is_current || t.approved_at) throw new AppError('This attempt is already closed', 409);
+    const l = await stockLine(conn, t);
+    if (!l) throw new AppError('This test has no stock entry yet. Approve the Quality Check first', 409);
+    if (await sampleTaken(conn, t)) throw new AppError('The sample of this attempt is already taken', 409);
+    const factor = { KG: 0.001, GRAM: 1 }[String(l.unit || '').toUpperCase()];
+    if (!factor) throw new AppError(`Stock is kept in ${l.unit}; a gram sample cannot be deducted from it`, 409);
+    const qty = P.r3(grams * factor);
+    const lots = require('./stockLotService');
+    const lot = await lots.lotOfGrnLine(conn, t.grn_detail_id);
+    if (!lot) throw new AppError('Stock lot of this GRN was not found', 409);
+    await lots.consumeSample(conn, lot.id, qty);
+    await require('./stockService').postTxn(conn, {
+      material_id: t.material_id, direction: 'OUT', txn_type: 'LAB_SAMPLE_CONSUMPTION', qty, txn_date: v.date(null), issue_type: 'SAMPLE',
+      purpose: `Lab sample ${t.test_no} (${l.grn_no})`, reference_type: 'LAB_SAMPLE', reference_no: t.test_no,
+      po_id: l.po_id, vendor_id: l.vendor_id, grn_no: l.grn_no, grn_detail_id: l.id, entered_by: userId, skip_lot_sync: true,
+    });
+    await audit({ userId, action: 'UPDATE', table: 'lab_tests', recordId: id, newValues: { sample_from_stock_g: grams }, ip }, conn);
+  });
+  return get(id);
+}
+
 async function get(idRaw, db = pool) {
   const id = v.toId(idRaw, 'lab test');
   const [rows] = await db.query(`${HEAD} WHERE t.id = ?`, [id]);
@@ -560,6 +606,8 @@ async function get(idRaw, db = pool) {
       'SELECT ingredient_name, ingredient_weight FROM blending_ingredients WHERE blending_id = ? ORDER BY id', [t.blending_id]);
     t.input_materials = ing.map((i) => ({ name: i.ingredient_name, weight: Number(i.ingredient_weight) }));
   }
+    const line = await stockLine(db, t);
+    if (line) t.stock_sample = { unit: line.unit, qty: await sampleTaken(db, t) };
     if (t.stage === 'RAW_MATERIAL') {
       t.default_material_code = t.material_sku || t.material_code || null;
     t.selected_tests = selOf(t.selected_tests);
@@ -693,6 +741,7 @@ async function createForFilterOnly(conn, { batch_id, user_id }) {
 }
 
 async function createRawMaterial(body, userId, ip) {
+  throw new AppError('A Raw Material Lab Test is now created when the goods are received (GRN)', 409);
   const poDetailId = v.toId(body.po_detail_id, 'PO item');
   const qty = v.num(body.tested_qty, 'Quantity to test', { max: 99999999 });
   if (!(qty > 0)) throw new AppError('Enter the quantity to be tested');
@@ -735,7 +784,32 @@ async function createRawMaterial(body, userId, ip) {
 // PO approved -> a lab test is raised for every raw material line whose material is configured as required (full ordered quantity).
 // Only materials configured as required (lab_test_configs.is_required = 1) get a test.
 // The GRN of that line is allowed only for the PASSED quantity (grnService). A problem here never blocks the PO approval.
+// The lab test of a GRN item. Only an UNTOUCHED pre-GRN record is reused; anything already tested stays as history and a new test is made.
+async function createForGrnLine(conn, { grnDetailId, poId, poDetailId, materialId, qty, userId }) {
+  const [[old]] = await conn.query(
+    `SELECT t.id FROM lab_tests t WHERE t.po_detail_id = ? AND t.stage = 'RAW_MATERIAL' AND t.is_current = 1 AND t.grn_detail_id IS NULL
+        AND t.result = 'PENDING' AND t.tested_by IS NULL AND t.consumed_qty = 0
+        AND NOT EXISTS (SELECT 1 FROM lab_test_components c WHERE c.test_id = t.id) ORDER BY t.id LIMIT 1 FOR UPDATE`, [poDetailId]);
+  if (old) {
+    await conn.query("UPDATE lab_tests SET grn_detail_id = ?, tested_qty = ?, submit_state = 'DRAFT', active_key = ? WHERE id = ?", [grnDetailId, qty, `RM-GRN-${grnDetailId}`, old.id]);
+    await applyMode(conn, old.id, materialId);   // the tests configured in Material Master now
+    return old.id;
+  }
+  const conf = await loadConfig(conn, 'RAW_MATERIAL', materialId);
+  const no = await nextNumber(conn, 'LABTEST');
+  const [r] = await conn.query(
+    `INSERT INTO lab_tests (test_no, stage, attempt_no, is_current, material_id, po_id, po_detail_id, grn_detail_id, tested_qty, sample_weight_g, temperature_c,
+       result, active_key, created_by, submit_state)
+     VALUES (?, 'RAW_MATERIAL', 1, 1, ?,?,?,?,?,?,?, 'PENDING', ?, ?, 'DRAFT')`,
+    [no, materialId, poId, poDetailId, grnDetailId, qty, conf ? conf.cfg.sample_weight_g : null, conf ? conf.cfg.temperature_c : null, `RM-GRN-${grnDetailId}`, userId]);
+  await conn.query('UPDATE lab_tests SET root_test_id = ? WHERE id = ?', [r.insertId, r.insertId]);
+  await applyMode(conn, r.insertId, materialId);
+  if (conf) await copyParams(conn, r.insertId, conf.params.map((p) => ({ parameter_id: p.id, ...p })));
+  return r.insertId;
+}
+
 async function createForPo(conn, poId, userId, ip) {
+  return [];   // tests are now created when the goods are received (createForGrnLine)
   const [[po]] = await conn.query('SELECT p.id, i.indent_type FROM purchase_order_master p LEFT JOIN indent_master i ON i.id = p.indent_id WHERE p.id = ?', [poId]);
   if (!po || po.indent_type !== 'RAW_MATERIAL') return [];
   const [lines] = await conn.query('SELECT id, material_id, ordered_qty FROM purchase_order_details WHERE po_id = ? AND material_id IS NOT NULL ORDER BY id', [poId]);
@@ -776,6 +850,7 @@ async function saveResults(idRaw, body, userId, ip, user = null,guard = null) {
     if (!t) throw new AppError('Lab test not found', 404);
      if (guard) await guard(conn, t);  
     if (t.stage === 'SAMPLE') throw new AppError('Enter this result in the sample test form', 409);
+    await require('./grnQcService').assertLabOpen(conn, t);
     if (!t.is_current) throw new AppError('This attempt was replaced by a retest. Open the latest attempt');
     // a pre-batch test that passed but is still waiting for lab approval can still be corrected
     // a raw material test in the approval workflow too (until the Quality Engineer decides it)
@@ -1037,6 +1112,7 @@ async function retest(idRaw, body, userId, ip, user = null) {
     if (!t) throw new AppError('Lab test not found', 404);
     if (user) await approvals().need(user, t, 'edit');   // Retest = Edit right of this test's module
     if (!t.is_current) throw new AppError('This attempt already has a retest');
+    await require('./grnQcService').assertLabOpen(conn, t);
     const qcRejected = t.approved_at && Number(t.qc_approved_qty) === 0;
     if (!RETESTABLE.includes(t.result) && !qcRejected) throw new AppError(`A test with result ${t.result.replace(/_/g, ' ')} cannot be retested`);
     const [old] = await conn.query('SELECT * FROM lab_test_results WHERE test_id = ? ORDER BY id', [id]);
@@ -1049,7 +1125,7 @@ async function retest(idRaw, body, userId, ip, user = null) {
           ? `BT-${t.batching_detail_id}`
           : t.stage === 'PRE_BATCH'
             ? (String(t.test_type || '').toUpperCase() === 'MOISTURE' ? `PBM-${t.lot_id}-${t.plan_id}` : `PB-${t.lot_id}-${t.plan_id}`)
-            : `RM-${t.po_detail_id}`;
+            : t.grn_detail_id ? `RM-GRN-${t.grn_detail_id}` : `RM-${t.po_detail_id}`;
     await conn.query('UPDATE lab_tests SET is_current = 0, active_key = NULL WHERE id = ?', [id]); // old attempt stays as it is
     const no = await nextNumber(conn, 'LABTEST');
     let nid;
@@ -1075,6 +1151,7 @@ async function retest(idRaw, body, userId, ip, user = null) {
         ]);
       nid = r.insertId;
     } catch (e) { dupMsg(e, 'Another lab test for this item is already open. Finish it first'); }
+if (t.grn_detail_id) await conn.query('UPDATE lab_tests SET grn_detail_id = ? WHERE id = ?', [t.grn_detail_id, nid]);
     if (t.stage === 'RAW_MATERIAL') {
   // Carry the manually saved Material Code into the new attempt
   const [[pc]] = await conn.query(
@@ -1180,6 +1257,6 @@ async function assertPurchaseTestsPassed(conn, testId) {
   if (!sel || !sel.length || purchaseParentResult(sel, comps) !== 'PASS') throw new AppError(`${t.test_no}: every required lab test must be PASS before GRN`, 409);
 }
 
-module.exports = { lookups, listConfigs, getConfig, createConfig, updateConfig, list, get, createRawMaterial, createForBlending, createForFilterOnly,
+module.exports = { takeSample, assertSampleTaken, createForGrnLine, lookups, listConfigs, getConfig, createConfig, updateConfig, list, get, createRawMaterial, createForBlending, createForFilterOnly,
   saveResults, createForLot, retest, qcApprove, qcReject, requiresRawTest, createForBatchDetail, createForPo,
   REQ_TYPES, requirementsOf, moistureLimit, recordPreSensory, getRequirements, setRequirements ,getMaterialTests, setMaterialTests, setSelection, PURCHASE_TESTS,purchaseParentResult,assertPurchaseTestsPassed,calcComponent};

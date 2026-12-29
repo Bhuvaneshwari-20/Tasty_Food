@@ -5,6 +5,7 @@ const excel = require('../services/labExcelService');
 const processExcel = require('../services/labProcessExcelService');
 
 exports.lookups = wrap(() => svc.lookups());
+exports.takeSample = wrap((req) => svc.takeSample(req.params.id, req.body, req.user.id, req.ip, req.user));
 exports.listConfigs = wrap((req) => svc.listConfigs(req.query));
 exports.getConfig = wrap((req) => svc.getConfig(req.params.id));
 exports.createConfig = wrap((req) => svc.createConfig(req.body, req.user.id, req.ip), 201);

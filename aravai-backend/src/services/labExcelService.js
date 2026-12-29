@@ -84,7 +84,7 @@ async function template(poIdRaw, db = pool) {
        FROM lab_tests t
        JOIN purchase_order_master po ON po.id = t.po_id
        LEFT JOIN materials m ON m.id = t.material_id
-      WHERE t.po_id = ? AND t.stage = 'RAW_MATERIAL' AND t.is_current = 1 ORDER BY t.id`, [poId]);
+      WHERE t.po_id = ? AND t.stage = 'RAW_MATERIAL' AND t.is_current = 1 AND t.grn_detail_id IS NOT NULL ORDER BY t.id`, [poId]);
   if (!tests.length) throw new AppError('No Raw Material Lab Test found for this PO', 404);
 
   const [comps] = await db.query(

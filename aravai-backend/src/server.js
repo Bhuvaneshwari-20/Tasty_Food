@@ -48,6 +48,7 @@ async function ensure(label, file) {
   await ensure('lab approval workflow', './utils/ensureLabApproval'); // per-test lab rights + can_reject, Submit for Approval, approval history (after access + lab tables)
   await ensure('pack cover ledger', './utils/ensureCoverLedger'); // cover_pcs_ledger + grn_details.cover_pcs + packing_details.cover_* (GRN / Packing of covers)
   await ensure('recipe lab tests', './utils/ensureRecipeLabTests'); // lab_test_requirements stage RECIPE + batch_master.lab_snapshot + Sieve reference code (after Lab testing)
+  await ensure('GRN physical QC', './utils/ensureGrnQc'); // physical QC columns, lab_tests.grn_detail_id, approval history
   await ensure('data clean-up', './utils/ensureDataFixes'); // one-time fixes of rows written by older code (duplicate quotation lines)
 require('./migrations/bundlingMigration')(require('./config/db').pool)
   .then(() => console.log('Bundling migration OK'))

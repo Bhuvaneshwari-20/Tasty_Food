@@ -59,6 +59,14 @@ async function postTxn(conn, t) {
     throw new AppError(`Insufficient stock for ${m.material_name}. Available: ${opening} ${m.unit}, required: ${qty} ${m.unit}`);
   }
 
+  // stock on Hold (failed lab test) cannot go out; a movement of one named GRN lot (sample, rejection) is allowed
+  if (!isIn && !t.grn_detail_id) {
+    const held = await require('./stockLotService').heldQty(conn, m.id);
+    if (held > 0 && closing < held - 0.0005) {
+      throw new AppError(`${m.material_name}: ${held} ${m.unit} is on Hold after a failed lab test. Available: ${r3(Math.max(opening - held, 0))} ${m.unit}`, 409);
+    }
+  }
+
   // ----- cost of this movement and the new weighted average -----
   const avgBefore = Number(m.avg_cost) || 0;
   const effAvg = avgBefore > 0 ? avgBefore : (Number(m.purchase_rate) || 0);   // what the stock on hand is worth per unit
@@ -150,6 +158,7 @@ async function receipt(body, userId, ip) {
       throw new AppError(`This material is already stocked in ${curUnit}. Its unit cannot be changed`);
     }
 
+    await require('./grnQcService').assertManualStockAllowed(conn, materialId);
     const stockUnit = curUnit || unitIn;
     const cost = perStockUnit(unitCost, stockUnit, body.rate_unit);
     if (!(cost > 0)) throw new AppError('Unit cost is too small');
@@ -218,6 +227,7 @@ async function updateReceipt(idRaw, body, userId, ip) {
 
     const round = r3;
     const delta = round(qty - Number(old.inward_qty));
+    if (delta > 0) await require('./grnQcService').assertManualStockAllowed(conn, old.material_id);
     // cost reconciliation of the current average (history of issues is left alone)
     const avgNow = Number(m.avg_cost) || 0;
     const effAvg = avgNow > 0 ? avgNow : (Number(m.purchase_rate) || 0);
@@ -300,6 +310,7 @@ async function adjustment(body, userId, ip) {
   if (!['IN', 'OUT'].includes(dir)) throw new AppError('Direction must be IN or OUT');
 
   return withTransaction(async (conn) => {
+    if (dir === 'IN') await require('./grnQcService').assertManualStockAllowed(conn, materialId);
     const res = await postTxn(conn, {
       material_id: materialId, direction: dir, txn_type: dir === 'IN' ? 'ADJUSTMENT_IN' : 'ADJUSTMENT_OUT', qty, txn_date: date,
       purpose: `Stock correction: ${reason}`, reference_type: 'ADJUSTMENT', entered_by: userId, remarks: reason,
