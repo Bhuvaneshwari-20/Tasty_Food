@@ -1,8 +1,9 @@
 const svc = require('../services/bundlingService');
 const wrap = require('../utils/asyncWrap');
-exports.lookups = wrap(() => svc.lookups());
+exports.lookups = wrap((req) => svc.lookups(req.query.date));
 exports.bundleSizes = wrap(() => svc.bundleSizes());
 exports.setBundleSize = wrap((req) => svc.setBundleSize(req.params.rateId, req.body, req.user.id, req.ip));
+exports.addBundleSizes = wrap((req) => svc.addBundleSizes(req.body, req.user.id, req.ip), 201);
 exports.list = wrap((req) => svc.list(req.query));
 exports.get = wrap((req) => svc.get(req.params.id));
 exports.create = wrap((req) => svc.create(req.body, req.user.id, req.ip), 201);

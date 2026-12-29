@@ -11,10 +11,14 @@ const { checkPhoto } = require('../utils/scaleOcr');
 // CHANGED: true = every bag needs a weight AND a photo (old behaviour); false = both optional
 const REQUIRE_BAG_ENTRY = false;
 
+
+const todayStr = () => new Date(Date.now() + 19800000).toISOString().slice(0, 10);   // IST
+const dayBefore = (d) => new Date(Date.parse(d) - 86400000).toISOString().slice(0, 10);
+
 /* A "lot" = one batch + one pack size: what Packing accepted, minus what is already bundled and what went to stalls. */
 const LOT_SELECT = `
   SELECT pd.batch_id, ${codeSql('pd.batch_id', 'pd.packing_rate_id')} AS batch_no, b.batch_no AS bat_no, pd.product_id, p.product_name, pd.packing_rate_id,
-         r.sku_code, r.packing_size_label, r.weight_grams, r.pcs_per_bundle, r.bag_kg, r.hsn_code,
+         r.sku_code, r.packing_size_label, r.weight_grams, s.pcs_per_bundle, s.bag_kg, r.hsn_code,
          SUM(pd.accepted_bag_count) AS packed_pcs,
          COALESCE(bd.bundled_pcs, 0) AS bundled_pcs,
          COALESCE(sl.stall_pcs, 0) AS stall_pcs
@@ -22,6 +26,8 @@ const LOT_SELECT = `
     JOIN batch_master b ON b.id = pd.batch_id
     JOIN product_master p ON p.id = pd.product_id
     JOIN product_packing_rates r ON r.id = pd.packing_rate_id
+        LEFT JOIN bundle_size_periods s ON s.packing_rate_id = r.id
+          AND ? BETWEEN s.from_date AND COALESCE(s.to_date, '9999-12-31')
     LEFT JOIN (SELECT batch_id, packing_rate_id, SUM(total_pcs) AS bundled_pcs
                  FROM bundling_details WHERE status <> 'CANCELLED'
                 GROUP BY batch_id, packing_rate_id) bd
@@ -34,7 +40,7 @@ const LOT_SELECT = `
 `;
 const LOT_GROUP = `
    GROUP BY pd.batch_id, pd.packing_rate_id, b.batch_no, pd.product_id, p.product_name,
-            r.sku_code, r.packing_size_label, r.weight_grams, r.pcs_per_bundle, r.bag_kg, r.hsn_code, bd.bundled_pcs, sl.stall_pcs
+            r.sku_code, r.packing_size_label, r.weight_grams, s.pcs_per_bundle, s.bag_kg, r.hsn_code, bd.bundled_pcs, sl.stall_pcs
 `;
 const numOrNull = (x) => (x == null ? null : Number(x));
 const lotShape = (l) => {
@@ -57,13 +63,14 @@ const lotShape = (l) => {
 };
 
 /* ---------- dropdown data for the form ---------- */
-async function lookups() {
+async function lookups(date) {
+  const day = todayStr();   // always the size running today
   const [rows] = await pool.query(
     `${LOT_SELECT}
      WHERE pd.status <> 'CANCELLED' AND b.status <> 'CANCELLED'
      ${LOT_GROUP}
      HAVING SUM(pd.accepted_bag_count) - COALESCE(bd.bundled_pcs, 0) - COALESCE(sl.stall_pcs, 0) > 0
-     ORDER BY pd.batch_id DESC, r.weight_grams`);
+     ORDER BY pd.batch_id DESC, r.weight_grams`, [day]);
   // empty bag weight for the form: the one set in "Bundle sizes", else the one typed last time
   const [set] = await pool.query('SELECT id, sack_weight_g FROM product_packing_rates WHERE sack_weight_g IS NOT NULL');
   const [sacks] = await pool.query(
@@ -73,16 +80,32 @@ async function lookups() {
   set.forEach((s) => { last[s.id] = Number(s.sack_weight_g) / 1000; });
   return { lots: rows.map((r) => ({ ...lotShape(r), last_sack_kg: last[r.packing_rate_id] || 0 })) };
 }
-
 /* ---------- fixed pieces and bag kg, per pack size ---------- */
 async function bundleSizes() {
   const [rows] = await pool.query(
-    `SELECT r.id, r.sku_code, r.packing_size_label, r.weight_grams, r.pcs_per_bundle, r.bag_kg, r.sack_weight_g, r.hsn_code, p.product_name
+    `SELECT r.id, r.sku_code, r.packing_size_label, r.weight_grams, r.sack_weight_g, r.hsn_code, p.product_name,
+            s.pcs_per_bundle, s.bag_kg,
+            DATE_FORMAT(s.from_date, '%Y-%m-%d') AS from_date, DATE_FORMAT(s.to_date, '%Y-%m-%d') AS to_date
        FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id
+       LEFT JOIN bundle_size_periods s ON s.id = (SELECT x.id FROM bundle_size_periods x
+             WHERE x.packing_rate_id = r.id ORDER BY x.from_date DESC LIMIT 1)
       WHERE r.is_active = 1 ORDER BY p.product_name, r.weight_grams`);
+
+  // NEW: all periods, for the history list
+  const [periods] = await pool.query(
+    `SELECT packing_rate_id, pcs_per_bundle, bag_kg,
+            DATE_FORMAT(from_date, '%Y-%m-%d') AS from_date, DATE_FORMAT(to_date, '%Y-%m-%d') AS to_date
+       FROM bundle_size_periods ORDER BY from_date`);
+  const [log] = await pool.query(
+    `SELECT l.id, l.packing_rate_id, l.field, l.old_value, l.new_value, u.full_name AS edited_by,
+            DATE_FORMAT(l.edited_at, '%d-%m-%Y %h:%i %p') AS edited_at
+       FROM bundle_size_log l LEFT JOIN users u ON u.id = l.edited_by ORDER BY l.id DESC`);
+
   return {
     items: rows.map((r) => ({
       ...r,
+      history: periods.filter((p) => p.packing_rate_id === r.id),
+      log: log.filter((x) => x.packing_rate_id === r.id),
       weight_grams: Number(r.weight_grams),
       pcs_per_bundle: numOrNull(r.pcs_per_bundle),
       bag_kg: numOrNull(r.bag_kg),
@@ -94,60 +117,224 @@ async function bundleSizes() {
     }))
   };
 }
-
-// PUT /bundling/bundle-sizes/:rateId  { pcs_per_bundle?, bag_kg?, hsn_code? }  (blank = clear, not sent = unchanged)
+// PUT /bundling/bundle-sizes/:rateId  { pcs_per_bundle?, bag_kg?, sack_weight_g?, hsn_code?, from_date?, to_date? }
+// not sent = unchanged; blank to_date = still running
 async function setBundleSize(rateIdRaw, body = {}, userId, ip) {
   const rateId = v.toId(rateIdRaw, 'pack size');
-  const changes = {};
+  const rate = {};   // saved on product_packing_rates (no dates)
+  const size = {};   // saved on bundle_size_periods (with dates)
   if (body.pcs_per_bundle !== undefined) {
-    changes.pcs_per_bundle = v.clean(body.pcs_per_bundle)
+    size.pcs_per_bundle = v.clean(body.pcs_per_bundle)
       ? v.intRange(body.pcs_per_bundle, 'Pieces per bundle', 1, 1000000) : null;
   }
   if (body.bag_kg !== undefined) {
-    changes.bag_kg = v.clean(body.bag_kg)
-     ? v.num(body.bag_kg, 'Bag in kg', { max: 100, decimals: 3 }) : null;   // weight of the empty sack itself (a few kg), not of the packets
-
-    if (changes.bag_kg !== null && changes.bag_kg <= 0) throw new AppError('Bag in kg must be more than 0');
+    size.bag_kg = v.clean(body.bag_kg) ? v.num(body.bag_kg, 'Bag in kg', { max: 100, decimals: 3 }) : null;
+    if (size.bag_kg !== null && size.bag_kg <= 0) throw new AppError('Bag in kg must be more than 0');
   }
   if (body.sack_weight_g !== undefined) {
-    changes.sack_weight_g = v.clean(body.sack_weight_g)
+    rate.sack_weight_g = v.clean(body.sack_weight_g)
       ? v.intRange(body.sack_weight_g, 'Empty bag weight (g)', 1, 5000) : null;
   }
   if (body.hsn_code !== undefined) {
     const t = String(body.hsn_code || '').trim();
     if (t && !/^\d{4,8}$/.test(t)) throw new AppError('HSN code must be 4 to 8 digits');
-    changes.hsn_code = t || null;
+    rate.hsn_code = t || null;
   }
-  if (!Object.keys(changes).length) throw new AppError('Nothing to update');
+  const from = v.clean(body.from_date) ? h.reqDate(body.from_date, 'From date') : null;
+  let to;   // undefined = not changed, null = cleared
+  if (body.to_date !== undefined) to = v.clean(body.to_date) ? h.reqDate(body.to_date, 'To date') : null;
+
+  const periodChange = Object.keys(size).length > 0 || !!from || to !== undefined;
+  if (!periodChange && !Object.keys(rate).length) throw new AppError('Nothing to update');
 
   return withTransaction(async (conn) => {
     const [rows] = await conn.query(
-      'SELECT id, sku_code,weight_grams, pcs_per_bundle, bag_kg, sack_weight_g, hsn_code FROM product_packing_rates WHERE id = ? FOR UPDATE', [rateId]);
+      'SELECT id, sku_code, weight_grams, sack_weight_g, hsn_code FROM product_packing_rates WHERE id = ? FOR UPDATE', [rateId]);
     if (!rows.length) throw new AppError('Pack size not found', 404);
     const old = rows[0];
+    let last;
+    let after = {};
 
-    const pcs = changes.pcs_per_bundle !== undefined ? changes.pcs_per_bundle : old.pcs_per_bundle;
-const kg = changes.bag_kg !== undefined ? changes.bag_kg : old.bag_kg;
-if (pcs && kg) {
-  const w = h.r3((Number(pcs) * Number(old.weight_grams)) / 1000);   // packets only, no empty bag
-  if (Math.abs(Number(kg) - w) >= 0.001) {
-    throw new AppError(`Bag kg must be ${w} for ${old.sku_code}`);
-  }
-}
-  try {
-      await conn.query('UPDATE product_packing_rates SET ? WHERE id = ?', [changes, rateId]);
-    } catch (e) {
-      if (e.code === 'ER_DUP_ENTRY') throw new AppError('This HNS code is already used by another pack size', 409);
-      throw e;
+    // a From date that belongs to an older saved period: leave that history as it is
+    let already = null;
+    if (periodChange && from) {
+      const [found] = await conn.query(
+        `SELECT DATE_FORMAT(from_date, '%Y-%m-%d') AS f FROM bundle_size_periods
+          WHERE packing_rate_id = ? ORDER BY from_date DESC`, [rateId]);
+      if (found.slice(1).some((p) => p.f === from)) {
+        already = `Size from ${from.split('-').reverse().join('-')} already exists, not changed`;
+      }
     }
-        await audit({
+    if (periodChange && !already) {
+      [[last]] = await conn.query(
+        `SELECT id, pcs_per_bundle, bag_kg, DATE_FORMAT(from_date, '%Y-%m-%d') AS from_date,
+                DATE_FORMAT(to_date, '%Y-%m-%d') AS to_date
+           FROM bundle_size_periods WHERE packing_rate_id = ? ORDER BY from_date DESC LIMIT 1`, [rateId]);
+      const today = todayStr();
+      // packets or kg changed without a From date = new period from today
+      const start = from || (!last ? today
+        : Object.keys(size).length && last.from_date < today ? today : last.from_date);
+      const isNew = !last || start > last.from_date;
+      const end = to !== undefined ? to : isNew ? null : last.to_date;
+      if (end && end < start) throw new AppError('To date cannot be before From date');
+
+      const pcs = size.pcs_per_bundle !== undefined ? size.pcs_per_bundle : last ? last.pcs_per_bundle : null;
+      const kg = size.bag_kg !== undefined ? size.bag_kg : last ? last.bag_kg : null;
+      if (pcs && kg) {
+        const w = h.r3((Number(pcs) * Number(old.weight_grams)) / 1000);   // packets only, no empty bag
+        if (Math.abs(Number(kg) - w) >= 0.001) throw new AppError(`Bag kg must be ${w} for ${old.sku_code}`);
+      }
+
+      after = { pcs_per_bundle: pcs, bag_kg: kg, from_date: start, to_date: end };
+
+      if (isNew) {
+        // close the old period the day before the new one starts
+        if (last && (!last.to_date || last.to_date >= start)) {
+          await conn.query('UPDATE bundle_size_periods SET to_date = ? WHERE id = ?', [dayBefore(start), last.id]);
+        }
+        await conn.query(
+          'INSERT INTO bundle_size_periods (packing_rate_id, pcs_per_bundle, bag_kg, from_date, to_date) VALUES (?,?,?,?,?)',
+          [rateId, pcs, kg, start, end]);
+      } else {
+        // same period, or an earlier From date: update it in place (From date included)
+        await conn.query('UPDATE bundle_size_periods SET pcs_per_bundle = ?, bag_kg = ?, from_date = ?, to_date = ? WHERE id = ?',
+          [pcs, kg, start, end, last.id]);
+        // keep older periods from overlapping it (overlaps would show a pack size twice in Bundling)
+        await conn.query('DELETE FROM bundle_size_periods WHERE packing_rate_id = ? AND id <> ? AND from_date >= ?', [rateId, last.id, start]);
+        await conn.query(
+          `UPDATE bundle_size_periods SET to_date = ?
+            WHERE packing_rate_id = ? AND id <> ? AND from_date < ? AND (to_date IS NULL OR to_date >= ?)`,
+          [dayBefore(start), rateId, last.id, start, start]);
+      }
+    }
+
+    if (Object.keys(rate).length) {
+      try {
+        await conn.query('UPDATE product_packing_rates SET ? WHERE id = ?', [rate, rateId]);
+      } catch (e) {
+        if (e.code === 'ER_DUP_ENTRY') throw new AppError('This HSN code is already used by another pack size', 409);
+        throw e;
+      }
+    }
+
+    const changes = { ...rate, ...size, ...(from && { from_date: from }), ...(to !== undefined && { to_date: to }) };
+    await audit({
       userId, action: 'UPDATE', table: 'product_packing_rates', recordId: rateId,
-      oldValues: { pcs_per_bundle: old.pcs_per_bundle, bag_kg: old.bag_kg, sack_weight_g: old.sack_weight_g, hsn_code: old.hsn_code },
-      newValues: changes, ip
+      oldValues: { ...last, sack_weight_g: old.sack_weight_g, hsn_code: old.hsn_code }, newValues: changes, ip
     }, conn);
 
-    return { id: rateId, sku_code: old.sku_code, pcs_per_bundle: old.pcs_per_bundle, bag_kg: old.bag_kg, sack_weight_g: old.sack_weight_g, hsn_code: old.hsn_code, ...changes };
+    // one log row for every field that really changed
+    const before = { ...last, sack_weight_g: old.sack_weight_g, hsn_code: old.hsn_code };
+    const txt = (k, x) => (x == null || x === '' ? null : k === 'bag_kg' ? String(Number(x)) : String(x));
+    for (const [k, x] of Object.entries({ ...after, ...rate })) {
+      if ((k === 'from_date' && !from) || (k === 'to_date' && to === undefined)) continue;   // dates of a new period set automatically, not typed by the user
+      if (txt(k, before[k]) === txt(k, x)) continue;
+      await conn.query('INSERT INTO bundle_size_log (packing_rate_id, field, old_value, new_value, edited_by) VALUES (?,?,?,?,?)',
+        [rateId, k, txt(k, before[k]), txt(k, x), userId]);
+    }
+
+    return { id: rateId, sku_code: old.sku_code, ...changes, already };
   });
+}
+
+// "10 GM" / "10G" / "1 KG" -> { grams, label }, null if not a size
+const parseSize = (s) => {
+  const m = /^(\d+(?:\.\d+)?)\s*(GM|G|KG)$/i.exec(String(s || '').trim());
+  if (!m) return null;
+  const n = Number(m[1]);
+  const kg = m[2].toUpperCase() === 'KG';
+  return n > 0 ? { grams: kg ? n * 1000 : n, label: `${n} ${kg ? 'KG' : 'GM'}` } : null;
+};
+
+// POST /bundling/bundle-sizes/new  { rows: [{ product_name, size, hsn_code, pcs_per_bundle, mrp, bag_rate, from_date, to_date }] }
+// new product / pack size = added (all or none). A pack size that already exists is updated instead.
+async function addBundleSizes(body = {}, userId, ip) {
+  const rows = Array.isArray(body.rows) ? body.rows : [];
+  if (!rows.length) throw new AppError('No new rows');
+  if (rows.length > 200) throw new AppError('Maximum 200 new rows at a time');
+
+  const result = await withTransaction(async (conn) => {
+    const today = todayStr();
+    const created = [];
+    const existing = [];
+    for (const [i, r] of rows.entries()) {
+      const line = `New row ${i + 1}`;
+      const name = String(r.product_name || '').trim();
+      if (!name || name.length > 120) throw new AppError(`${line}: enter the product name (max 120 characters)`);
+      const size = parseSize(r.size);
+      if (!size) throw new AppError(`${line}: size must look like "10 GM" or "1 KG"`);
+      const hsn = String(r.hsn_code || '').trim();
+      if (hsn && !/^\d{4,8}$/.test(hsn)) throw new AppError(`${line}: HSN code must be 4 to 8 digits`);
+      const mrp = 0;       // price is set later in Product & MRP
+      const bagRate = 0;
+      const pcs = v.clean(r.pcs_per_bundle) ? v.intRange(r.pcs_per_bundle, 'Packets per bag', 1, 1000000) : null;
+      const from = v.clean(r.from_date) ? h.reqDate(r.from_date, 'From date') : today;
+      const to = v.clean(r.to_date) ? h.reqDate(r.to_date, 'To date') : null;
+      if (to && to < from) throw new AppError(`${line}: To date cannot be before From date`);
+
+      // product: reuse by name, else create with the next PRD code
+      let [[p]] = await conn.query('SELECT id, product_code FROM product_master WHERE LOWER(product_name) = LOWER(?) LIMIT 1', [name]);
+      if (!p) {
+        const [[last]] = await conn.query(
+          `SELECT product_code FROM product_master WHERE product_code REGEXP '^PRD[0-9]+$'
+            ORDER BY CAST(SUBSTRING(product_code, 4) AS UNSIGNED) DESC LIMIT 1 FOR UPDATE`);
+        const code = `PRD${String((last ? Number(last.product_code.slice(3)) : 0) + 1).padStart(3, '0')}`;
+        const [ins] = await conn.query('INSERT INTO product_master (product_code, product_name, hsn_code) VALUES (?,?,?)', [code, name, hsn || null]);
+        p = { id: ins.insertId, product_code: code };
+      }
+
+      const [[dup]] = await conn.query('SELECT id FROM product_packing_rates WHERE product_id = ? AND weight_grams = ? LIMIT 1', [p.id, size.grams]);
+      if (dup) { existing.push({ id: dup.id, grams: size.grams, label: `${name} ${size.label}`, r }); continue; }
+
+      const sku = `${p.product_code}-${size.grams}G`;
+      let rate;
+      try {
+        [rate] = await conn.query(
+          `INSERT INTO product_packing_rates (product_id, sku_code, packing_size_label, weight_grams, hsn_code, mrp, bag_rate)
+           VALUES (?,?,?,?,?,?,?)`, [p.id, sku, size.label, size.grams, hsn || null, mrp, bagRate]);
+      } catch (e) {
+        if (e.code === 'ER_DUP_ENTRY') throw new AppError(`${line}: this SKU or HSN code is already used by another pack size`, 409);
+        throw e;
+      }
+      if (pcs) {
+        await conn.query('INSERT INTO bundle_size_periods (packing_rate_id, pcs_per_bundle, bag_kg, from_date, to_date) VALUES (?,?,?,?,?)',
+          [rate.insertId, pcs, h.r3((pcs * size.grams) / 1000), from, to]);
+      }
+      created.push({ id: rate.insertId, product_name: name, sku_code: sku });
+    }
+    if (created.length) {
+      await audit({ userId, action: 'CREATE', table: 'product_packing_rates', recordId: created[0].id, newValues: { created }, ip }, conn);
+    }
+    return { created, existing };
+  });
+
+  // already existing pack sizes: update them with what the Excel has
+  const updated = [];
+  const failed = [];
+  for (const { id, grams, label, r } of result.existing) {
+    const change = {};
+    ['hsn_code', 'from_date', 'to_date'].forEach((k) => { if (v.clean(r[k])) change[k] = r[k]; });
+    const [[cur]] = await pool.query(
+      `SELECT pcs_per_bundle, DATE_FORMAT(from_date, '%Y-%m-%d') AS from_date
+         FROM bundle_size_periods WHERE packing_rate_id = ? ORDER BY from_date DESC LIMIT 1`, [id]);
+
+    // older From date in Excel = update the current size, keep its dates
+    if (cur && change.from_date && change.from_date < cur.from_date) {
+      change.from_date = cur.from_date;
+      delete change.to_date;
+    }
+
+    if (v.clean(r.pcs_per_bundle)
+        && (v.clean(r.from_date) || !cur || Number(cur.pcs_per_bundle) !== Number(r.pcs_per_bundle))) {
+      change.pcs_per_bundle = r.pcs_per_bundle;
+      change.bag_kg = h.r3((Number(r.pcs_per_bundle) * grams) / 1000);
+    }
+    if (!Object.keys(change).length) continue;
+    try { await setBundleSize(id, change, userId, ip); updated.push(label); }
+    catch (e) { failed.push(`${label}: ${e.message}`); }
+  }
+  if (failed.length) throw new AppError(failed.join('; '));
+  return { created: result.created, updated };
 }
 
 /* ---------- validation ---------- */
@@ -211,7 +398,7 @@ async function create(body, userId, ip) {
 
     const [lots] = await conn.query(
       `${LOT_SELECT} WHERE pd.status <> 'CANCELLED' AND pd.batch_id = ? AND pd.packing_rate_id = ? ${LOT_GROUP}`,
-      [d.batch_id, d.packing_rate_id]);
+      [todayStr(), d.batch_id, d.packing_rate_id]);   // was d.bundle_date      
     if (!lots.length) throw new AppError(`Nothing is packed for this pack size in batch ${bl[0].batch_no}. Add a packing entry first`);
     const lot = lotShape(lots[0]);
 
@@ -219,7 +406,7 @@ async function create(body, userId, ip) {
     if (!lot.bag_kg) throw new AppError(`Bag weight (kg) is not set for ${lot.sku_code}. Set it in "Bundle sizes" first`);
 
     const per = d.pcs_per_bundle || lot.pcs_per_bundle;
-if (per !== lot.pcs_per_bundle) throw new AppError(`Only full bags: ${lot.sku_code} needs ${lot.pcs_per_bundle} packets per bag`);
+    if (per !== lot.pcs_per_bundle) throw new AppError(`Only full bags: ${lot.sku_code} needs ${lot.pcs_per_bundle} packets per bag`);
     const totalPcs = d.bundle_count * per;
     if (totalPcs > lot.available_pcs) {
       throw new AppError(`Only ${lot.available_pcs} packets of ${lot.sku_code} are left to bundle in batch ${bl[0].batch_no}`);
@@ -228,8 +415,7 @@ if (per !== lot.pcs_per_bundle) throw new AppError(`Only full bags: ${lot.sku_co
     // bundled bag weight = fixed bag weight + the packets in it (pieces per bundle x pack size)
     const packetsKg = h.r3((per * lot.weight_grams) / 1000);
     const netKg = per === lot.pcs_per_bundle ? Number(lot.bag_kg) : packetsKg;   // sheet "Bag in kg" = a full bag, packets only
-const expectedKg = h.r3(netKg + d.sack_weight_kg);
-  
+    const expectedKg = h.r3(netKg + d.sack_weight_kg);
 
     // CHANGED: totals use only the bags that have a weight
     const weighed = d.bags.filter((b) => b.weight_kg != null);
@@ -255,7 +441,7 @@ const expectedKg = h.r3(netKg + d.sack_weight_kg);
     for (const [i, b] of d.bags.entries()) {
       await conn.query('INSERT INTO bundling_bag_weights (bundling_id, bag_no, weight_kg, photo, photo_match, photo_read) VALUES (?,?,?,?,?,?)',
         [r.insertId, i + 1, b.weight_kg, b.photo || '', b.photo_match, b.photo_read]);
-          }
+    }
 
     const result = {
       id: r.insertId, batch_no: bl[0].batch_no, sku_code: lot.sku_code, bundle_count: d.bundle_count,
@@ -329,7 +515,7 @@ async function bags(idRaw) {
 async function batches() {
   const [rows] = await pool.query(
     `${LOT_SELECT} WHERE pd.status <> 'CANCELLED' AND b.status <> 'CANCELLED' ${LOT_GROUP}
-     ORDER BY pd.batch_id DESC, r.weight_grams`);
+     ORDER BY pd.batch_id DESC, r.weight_grams`, [todayStr()]);
   const [ents] = await pool.query(
     `SELECT batch_id, COUNT(*) AS n, MAX(bundle_date) AS last_date
        FROM bundling_details WHERE status <> 'CANCELLED' GROUP BY batch_id`);
@@ -359,4 +545,4 @@ async function batches() {
   return { items };
 }
 
-module.exports = { lookups, bundleSizes, setBundleSize, create, list, get, bags, batches };
+module.exports = { lookups, bundleSizes, setBundleSize, addBundleSizes, create, list, get, bags, batches };
