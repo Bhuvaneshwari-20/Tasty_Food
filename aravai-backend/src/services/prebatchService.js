@@ -434,7 +434,7 @@ async function authorizeBatchStart(conn, { plan_id, product_id, recipe_id, items
     }
     const kg = r3(x.quantity_kg);
     if (!(kg > 0)) throw new AppError(`${it.material_name}: enter the actual quantity`, 409);
-    if (kg > it.max_batch_kg + EPS) throw new AppError(`${it.material_name}: only ${it.max_batch_kg} kg is available in the checked stock lot(s) (sample taken ${it.sample_consumed_kg} kg). You entered ${kg} kg. Create another pre sensory process for more stock`, 409);
+    // more than the checked lots hold is accepted: the lots give what they have, the rest is batched without a lot (stock goes below 0)
     let left = r3(kg * (FACTOR[String(it.unit).toUpperCase()] || 1));
     const out = [];
     for (const a of it.allocations) {            // only the approved lots of this plan, FIFO
@@ -443,7 +443,6 @@ async function authorizeBatchStart(conn, { plan_id, product_id, recipe_id, items
       if (take > 0) out.push({ lot_id: a.lot_id, qty: r3(take), basis: a.lab.basis, test_id: a.lab.test_id || null });
       left = r3(left - take);
     }
-    if (left > EPS) throw new AppError(`${it.material_name}: insufficient approved stock for ${kg} kg`, 409);
     byMaterial.set(x.material_id, out);
   }
   return { plan: ev, byMaterial };

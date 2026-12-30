@@ -7,45 +7,39 @@ import ModalShell from '../ModalShell';
 import FormField from '../FormField';
 import FormRow from '../FormRow';
 import SelectField from '../SelectField';
+import ProductSearch from './ProductSearch';
 import DateField from '../DateField';
 import { ErrorBox, ModalFooter, InfoBox, todayStr } from '../FormBits';
 import { totals, num } from '../../purchase';
-import { useSalesLookups, rateFromMrp, packLabel, taxLabel, bagText, kgText, kgOf, priceSaleLine, defaultFreeValue } from '../../sales';
+import { useSalesLookups, rateFromMrp, packLabel, taxLabel, kgText, kgOf, priceSaleLine, FREE_VALUE_DEFAULT } from '../../sales';
 import useLayout from '../../hooks/useLayout';
 import { COLORS, FONT, money } from '../../theme';
 
-const blank = () => ({ packing_rate_id: null, bags: '', loose: '', free: '', free_value: null, bag_rate: '', rate: '', disc_percent: '', gst_percent: '' });
+// one pack size (gram) of the order. qty = packets. free / free_rate (Rs added for the free packets of this gram, 10 for any number of them): null = worked out by itself, text = typed by the user
+const blank = (rid) => ({ packing_rate_id: rid, qty: '', free: null, free_rate: null, rate: '', disc_percent: '', gst_percent: '' });
+const r4 = (n) => Math.round(Number(n || 0) * 10000) / 10000;
 const str = (x) => (Number(x) ? String(Number(x)) : '');
 const r3 = (n) => Math.round(Number(n || 0) * 1000) / 1000;
 const q3 = (n) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 const n2 = (n) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 const decimal = (t) => { const x = t.replace(/[^0-9.]/g, ''); const i = x.indexOf('.'); return i < 0 ? x : x.slice(0, i + 1) + x.slice(i + 1).replace(/\./g, ''); };
-// the row on top: quantity (bags, 0.5 = half a bag) and pieces (packets) follow each other; pieces is what counts
-const blankEntry = () => ({ ...blank(), quantity: '', pieces: '' });
-// free pieces from the Free Pcs Rules: buy 10 free 1 -> 200 pieces get 20
-const ruleFree = (p, pieces) => (p && p.free_buy_qty > 0 ? Math.floor(num(pieces) / p.free_buy_qty) * p.free_give_qty : 0);
+// free packets from the customer's own rule: buy 10 free 1 -> 200 packets get 20. No rule = no free packets
+const ruleFree = (rule, qty) => (rule && rule.buy_qty > 0 ? Math.floor(num(qty) / rule.buy_qty) * rule.free_qty : 0);
+// default rate per packet, before GST: bag rate / packets per bag, else from the MRP
+const packetRate = (p) => (p.bag_rate > 0 && p.pcs_per_bundle > 0 ? r4(p.bag_rate / p.pcs_per_bundle) : rateFromMrp(p.mrp, p.gst_percent));
 
-// one input of the entry row. The label sits on the border and the height is the same as the dropdown and date boxes beside it.
-function Cell({ label, value, onChange, error, hint, digits, onEnter, width = 96 }) {
-  return (
-    <View style={{ flexGrow: 1, flexBasis: width, marginRight: 10, marginBottom: 6 }}>
-      <TextInput value={value} onChangeText={(t) => onChange(digits ? t.replace(/[^0-9]/g, '') : decimal(t))} onSubmitEditing={onEnter} accessibilityLabel={label}
-        keyboardType={digits ? 'number-pad' : 'decimal-pad'} selectTextOnFocus style={[s.box, !!error && { borderColor: COLORS.danger }]} />
-      <Text style={[s.cap, !!error && { color: COLORS.danger }]} numberOfLines={1}>{label}</Text>
-      <Text style={[s.hint, !!error && { color: COLORS.danger }]} numberOfLines={1}>{error || hint || ' '}</Text>
-    </View>
-  );
-}
-// a worked-out value of the item being typed
-const Fact = ({ label, value, strong }) => (
-  <View style={{ marginRight: 22, marginVertical: 4 }}>
-    <Text style={s.factL}>{label}</Text>
-    <Text style={[s.factV, strong && { color: COLORS.primary, fontSize: 16 }]}>{value}</Text>
-  </View>
+// one input of the gram table
+const Box = ({ label, value, onChange, digits, onEnter, red, off, focus }) => (
+  <TextInput value={value} onChangeText={(x) => onChange(digits ? x.replace(/[^0-9]/g, '') : decimal(x))} onSubmitEditing={onEnter} accessibilityLabel={label} editable={!off} autoFocus={focus}
+    keyboardType={digits ? 'number-pad' : 'decimal-pad'} selectTextOnFocus placeholder="-" placeholderTextColor={COLORS.greyLight}
+    style={[s.box, off && s.boxOff, red && { borderColor: COLORS.danger, backgroundColor: COLORS.dangerBg }]} />
 );
+// columns of the gram table: [title, width]
+const GRID = [['Gram', 150], ['Packets *', 92], ['Free', 104], ['Free amount \u20b9', 104], ['Rate / packet *', 108], ['Dis %', 72], ['GST %', 72], ['Amount', 104]];
+const GRID_W = GRID.reduce((a, c) => a + c[1], 0);
 
 // columns of the item table: [title, width, align]
-const COLS = [['#', 36, 'center'], ['Material', 200], ['Quantity', 76, 'right'], ['Packing KG', 92, 'right'], ['Pieces', 66, 'right'], ['Rate', 90, 'right'],
+const COLS = [['#', 36, 'center'], ['Material', 200], ['Packets', 76, 'right'], ['Weight KG', 92, 'right'], ['Rate', 90, 'right'],
   ['Dis %', 58, 'right'], ['Dis. Amt', 74, 'right'], ['GST %', 60, 'right'], ['GST Amt', 78, 'right'], ['Gross Amt', 98, 'right'], ['', 84, 'center']];
 const TABLE_W = COLS.reduce((a, c) => a + c[1], 0);
 const Tr = ({ cells, head, alt, on }) => (
@@ -58,17 +52,19 @@ const Tr = ({ cells, head, alt, on }) => (
   </View>
 );
 
-// Sales order: customer + bags / loose packets / free packets of each pack size. The rate is per bag, before GST (from the product, can be changed).
-// A pack size without a bag size is sold in packets, with a rate per packet. The server works out every quantity and amount again.
-// Looks like the billing screen the office uses: type one item on top, press Add Item, it goes to the table below. Select brings it back to change it.
+// Sales order: customer, then type the product name -> tap the grams (pack sizes) the customer wants; only those open. Type the packets and press Add.
+// Everything is in packets, with a rate per packet before GST. Free packets come only from the selected customer's own rule (Free pcs rules).
+// The items go to the table below; the pencil opens that product again. The server works out every quantity and amount again.
 // Stock is shown while typing, but the order can be taken even when stock is short (production is started from the order).
 export default function SalesOrderFormModal({ visible, id, customerId, onDismiss, onSaved }) {
   const { data: lk } = useSalesLookups(visible);
   const { isWide } = useLayout();
   const [f, setF] = useState({});
   const [lines, setLines] = useState([]);                // items in the table
-  const [entry, setEntry] = useState(blankEntry());      // the item being typed on top
-  const [editing, setEditing] = useState(null);          // row number of the table item being changed
+  const [productId, setProductId] = useState(null);      // the product whose grams are open on top
+  const [grid, setGrid] = useState([]);                  // one row per gram tapped of that product
+  const [fresh, setFresh] = useState(null);              // the gram tapped last: its packets box gets the cursor
+  const [bad, setBad] = useState({});                    // packing_rate_id -> { qty, rate, disc }
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
@@ -78,7 +74,7 @@ export default function SalesOrderFormModal({ visible, id, customerId, onDismiss
     if (!visible) return;
     setErrors({}); setErr(''); setSaving(false);
     setF({ customer_id: customerId || null, order_date: todayStr(), delivery_date: '', customer_ref: '', delivery_address: '', advance_amount: '',remarks: '' });
-    setLines([]); setEntry(blankEntry()); setEditing(null);
+    setLines([]); setProductId(null); setGrid([]); setBad({});
     if (!id) return;
     (async () => {
       try {
@@ -87,13 +83,13 @@ export default function SalesOrderFormModal({ visible, id, customerId, onDismiss
         // a line of an older order has a rate per packet; an older free line is joined to its paid line
         const oldFree = (rid) => o.lines.find((x) => x.is_free && x.packing_rate_id === rid);
         setLines(o.lines.filter((l) => !l.is_free).map((l) => {
-          const pcs = l.pcs_per_bundle;
           const was = oldFree(l.packing_rate_id);
-          const bagRate = !pcs ? '' : l.bag_rate !== null && l.pcs_per_bag === pcs ? l.bag_rate : l.bag_rate !== null ? (l.bag_rate * pcs) / l.pcs_per_bag : l.rate * pcs;
+          const free = l.free_qty || (was ? was.quantity : 0);
+          const value = Number(l.free_qty ? l.free_value : was ? was.taxable_amount : 0);
           return {
-            packing_rate_id: l.packing_rate_id, bags: pcs ? str(Math.floor(l.quantity / pcs)) : '', loose: str(pcs ? l.quantity % pcs : l.quantity),
-            free: str(l.free_qty || (was ? was.quantity : 0)), free_value: l.free_qty ? String(l.free_value) : was ? String(was.taxable_amount) : null,
-            bag_rate: bagRate === '' ? '' : String(Math.round(bagRate * 10000) / 10000), rate: String(l.rate), disc_percent: l.disc_percent ? String(l.disc_percent) : '', gst_percent: String(l.gst_percent),
+            packing_rate_id: l.packing_rate_id, qty: str(l.quantity), free: String(free),
+            free_rate: !free || value === FREE_VALUE_DEFAULT ? null : String(value),   // the saved amount stays as it is
+            rate: String(l.bag_rate !== null && l.pcs_per_bag ? r4(l.bag_rate / l.pcs_per_bag) : l.rate), disc_percent: l.disc_percent ? String(l.disc_percent) : '', gst_percent: String(l.gst_percent),
           };
         }));
       } catch (x) { setErr(errMsg(x)); }
@@ -104,62 +100,81 @@ export default function SalesOrderFormModal({ visible, id, customerId, onDismiss
   const packOf = (rid) => packs.find((p) => p.packing_rate_id === rid);
   const customerOpts = useMemo(() => (lk?.customers || []).map((c) => ({ value: c.id, label: `${c.customer_name}${c.city ? ` · ${c.city}` : ''}` })), [lk]);
   const customer = (lk?.customers || []).find((c) => c.id === f.customer_id);
-  const setE = (k) => (val) => { setEntry((p) => ({ ...p, [k]: val })); setErrors((p) => ({ ...p, entry: undefined, items: undefined })); };
-  const pcsOf = (rid) => packOf(rid)?.pcs_per_bundle || null;
-  // free pieces follow the rule until the user types his own (freeTyped)
-  const withFree = (p) => (p.freeTyped ? p : { ...p, free: str(ruleFree(packOf(p.packing_rate_id), p.pieces)), free_value: null });
-  const setFree = (val) => { setE('free')(val); setEntry((p) => ({ ...p, freeTyped: true })); };
-  // quantity (bags) <-> pieces
-  const setQuantity = (val) => setEntry((p) => { const pcs = pcsOf(p.packing_rate_id); return withFree({ ...p, quantity: val, pieces: pcs && num(val) ? String(r3(num(val) * pcs)) : '' }); });
-  const setPieces = (val) => setEntry((p) => { const pcs = pcsOf(p.packing_rate_id); return withFree({ ...p, pieces: val, quantity: pcs && num(val) ? String(r3(num(val) / pcs)) : '' }); });
-  const pickPack = (rid) => {
-    const p = packOf(rid);
-    const pcs = p?.pcs_per_bundle;
-    setErrors((x) => ({ ...x, entry: undefined }));
-    setEntry((l) => withFree({ ...l, freeTyped: false, packing_rate_id: rid, quantity: pcs && num(l.pieces) ? String(r3(num(l.pieces) / pcs)) : '', free_value: null, bag_rate: p ? str(p.bag_rate) : '',
-      rate: p ? String(rateFromMrp(p.mrp, p.gst_percent)) : '', gst_percent: p ? String(p.gst_percent) : '' }));
+  const ruleOf = (rid) => (lk?.free_rules || []).find((x) => x.customer_id === f.customer_id && x.packing_rate_id === rid) || null;
+  // another customer = another free rule: typed free packets are dropped and worked out again
+  const pickCustomer = (cid) => {
+    if (cid !== f.customer_id) {
+      const auto = (l) => ({ ...l, free: null, free_rate: null });
+      setLines((ls) => ls.map(auto)); setGrid((g) => g.map(auto));
+    }
+    set('customer_id')(cid); setErrors((p) => ({ ...p, customer: undefined }));
   };
-  const toLine = ({ quantity: _bags, pieces, freeTyped: _typed, ...l }) => {
-    const pcs = pcsOf(l.packing_rate_id);
-    const q = num(pieces);
-    return { ...l, bags: pcs ? str(Math.floor(q / pcs)) : '', loose: str(pcs ? r3(q % pcs) : q) };
-  };
-  const clearEntry = () => { setEntry(blankEntry()); setEditing(null); setErrors((p) => ({ ...p, entry: undefined, items: undefined })); };
-  const addItem = () => {
-    const e = {};
-    const pcs = pcsOf(entry.packing_rate_id);
-    if (!entry.packing_rate_id) e.pack = 'Select the material';
-    else if (lines.some((l, i) => i !== editing && l.packing_rate_id === entry.packing_rate_id)) e.pack = 'Already in the table. Press Select there to change it';
-    if (!(num(entry.pieces) > 0)) e.pieces = 'Enter';
-    else if (!Number.isInteger(num(entry.pieces))) e.pieces = 'Not whole pieces';
-    if (!(num(pcs ? entry.bag_rate : entry.rate) > 0)) e.rate = 'Enter';
-    if (num(entry.disc_percent) > 100) e.disc = 'Up to 100';
-    if (Object.keys(e).length) { setErrors((p) => ({ ...p, entry: e })); return; }
-    const line = toLine(entry);
-    setLines((ls) => (editing === null ? [...ls, line] : ls.map((l, i) => (i === editing ? line : l))));
-    clearEntry();
-  };
-  const selectItem = (i) => {
-    const l = lines[i]; const pcs = pcsOf(l.packing_rate_id);
-    const q = (pcs ? num(l.bags) * pcs : 0) + num(l.loose);
-    // free pieces that are not what the rule gives were typed by the user: keep them
-    setEntry({ ...l, freeTyped: num(l.free) !== ruleFree(packOf(l.packing_rate_id), q), pieces: String(q), quantity: pcs ? String(r3(q / pcs)) : '' }); setEditing(i); setErrors({});
-  };
-  const deleteItem = (i) => { setLines((ls) => ls.filter((_, j) => j !== i)); if (editing !== null) clearEntry(); };
-  const deleteFree = (i) => { setLines((ls) => ls.map((l, j) => (j === i ? { ...l, free: '', free_value: null } : l))); if (editing === i) clearEntry(); };
 
-  // everything shown for a line: paid packets, free packets, free value, price
+  const products = useMemo(() => {
+    const m = new Map();
+    packs.forEach((p) => { const x = m.get(p.product_id) || { id: p.product_id, name: p.product_name, grams: [], codes: '' }; x.grams.push(p.packing_size_label); x.codes += ` ${p.sku_code}`; m.set(p.product_id, x); });
+    return [...m.values()];
+  }, [lk]); // eslint-disable-line react-hooks/exhaustive-deps
+  const clearGrid = () => { setProductId(null); setGrid([]); setBad({}); setErrors((p) => ({ ...p, grid: undefined, items: undefined })); };
+  const grams = packs.filter((p) => p.product_id === productId);   // every gram the product has
+  const newRow = (p) => ({ ...blank(p.packing_rate_id), rate: str(packetRate(p)), gst_percent: String(p.gst_percent) });
+  // the grams already in the order come back with what was typed; a product with one gram opens it at once
+  const openProduct = (pid) => {
+    const all = packs.filter((p) => p.product_id === pid);
+    const mine = all.map((p) => lines.find((l) => l.packing_rate_id === p.packing_rate_id)).filter(Boolean);
+    setProductId(pid); setBad({}); setErrors((p) => ({ ...p, grid: undefined, items: undefined }));
+    setGrid(mine.length ? mine : all.length === 1 ? [newRow(all[0])] : []); setFresh(!mine.length && all.length === 1 ? all[0].packing_rate_id : null);
+  };
+  // tap a gram = its row opens, tap again = it goes away
+  const toggleGram = (p) => {
+    const rid = p.packing_rate_id; const on = grid.some((l) => l.packing_rate_id === rid);
+    setGrid(on ? grid.filter((l) => l.packing_rate_id !== rid)
+      : grams.map((x) => (x.packing_rate_id === rid ? lines.find((l) => l.packing_rate_id === rid) || newRow(p) : grid.find((l) => l.packing_rate_id === x.packing_rate_id))).filter(Boolean));
+    setFresh(on ? null : rid); setBad((b) => ({ ...b, [rid]: undefined })); setErrors((e) => ({ ...e, grid: undefined, items: undefined }));
+  };
+  const setCell = (rid, k) => (val) => {
+    setGrid((g) => g.map((l) => {
+      if (l.packing_rate_id !== rid) return l;
+      const n = { ...l, [k]: val };
+      // new packets: free follows the rule again, unless the user typed his own number
+      if (k === 'qty' && l.free !== null && num(l.free) === ruleFree(ruleOf(rid), l.qty)) { n.free = null; }
+      return n;
+    }));
+    setBad((p) => ({ ...p, [rid]: undefined })); setErrors((p) => ({ ...p, grid: undefined, items: undefined }));
+  };
+  const inOrder = grams.some((g) => lines.some((l) => l.packing_rate_id === g.packing_rate_id));
+  const addGrid = () => {
+    const used = grid.filter((l) => num(l.qty) > 0);
+    if (!used.length && !inOrder) { setErrors((p) => ({ ...p, grid: grid.length ? 'Enter the packets' : 'Tap a gram first' })); return; }
+    const e = {};
+    grid.forEach((l) => { if (!(num(l.qty) > 0) && l.free !== null && num(l.free) > 0) e[l.packing_rate_id] = { qty: true }; });
+    used.forEach((l) => { const x = { rate: !(num(l.rate) > 0), disc: num(l.disc_percent) > 100, gst: num(l.gst_percent) > 100 }; if (x.rate || x.disc || x.gst) e[l.packing_rate_id] = x; });
+    setBad(e);
+    if (Object.keys(e).length) { setErrors((p) => ({ ...p, grid: 'Correct the red boxes: packets, rate per packet, discount / GST up to 100' })); return; }
+    // the grams of this product stay together, at the place they had in the table
+    const ids = new Set(grams.map((l) => l.packing_rate_id));   // a gram that was tapped off leaves the order
+    const at = lines.findIndex((l) => ids.has(l.packing_rate_id));
+    const rest = lines.filter((l) => !ids.has(l.packing_rate_id));
+    const pos = at < 0 ? rest.length : lines.slice(0, at).filter((l) => !ids.has(l.packing_rate_id)).length;
+    setLines([...rest.slice(0, pos), ...used, ...rest.slice(pos)]);
+    clearGrid();
+  };
+  const deleteItem = (i) => { const pid = packOf(lines[i].packing_rate_id)?.product_id; setLines((ls) => ls.filter((_, j) => j !== i)); if (pid === productId) clearGrid(); };
+  const deleteFree = (i) => { const pid = packOf(lines[i].packing_rate_id)?.product_id; setLines((ls) => ls.map((l, j) => (j === i ? { ...l, free: '0', free_rate: null } : l))); if (pid === productId) clearGrid(); };
+
+  // everything shown for a line: paid packets, free packets (only with a rule), free value, price
   const work = (l) => {
     const p = packOf(l.packing_rate_id);
-    const pcs = p?.pcs_per_bundle || null;
-    const qty = (pcs ? num(l.bags) * pcs : 0) + num(l.loose);
-    const free = num(l.free);
-    const freeValue = !free ? 0 : l.free_value !== null && l.free_value !== '' ? num(l.free_value) : defaultFreeValue(free, pcs, lk?.free_value_per_bag);
-    return { p, pcs, qty, free, freeValue, all: qty + free,
-      pr: priceSaleLine({ qty, pcs, bagRate: pcs ? num(l.bag_rate) : null, rate: num(l.rate), disc: num(l.disc_percent), gst: num(l.gst_percent), freeValue }) };
+    const rule = ruleOf(l.packing_rate_id);
+    const qty = num(l.qty);
+    const free = !rule ? 0 : l.free === null ? ruleFree(rule, qty) : num(l.free);
+    // a flat amount for the free packets of this gram: 500 packets x 50 + 10 = 25010, whether 5 or 50 are free
+    const freeRate = l.free_rate !== null && l.free_rate !== '' ? num(l.free_rate) : FREE_VALUE_DEFAULT;
+    const freeValue = !free ? 0 : Math.round(freeRate * 100) / 100;
+    return { p, rule, qty, free, freeRate, freeValue, all: qty + free,
+      pr: priceSaleLine({ qty, bagRate: null, rate: num(l.rate), disc: num(l.disc_percent), gst: num(l.gst_percent), freeValue }) };
   };
   const calc = lines.map(work);
-  const now = work(toLine(entry));
   const t = totals(calc.map((c) => c.pr));
   const allPkts = calc.reduce((s, c) => s + c.all, 0);
   const allKg = calc.reduce((s, c) => s + kgOf(c.all, c.p?.weight_grams), 0);
@@ -167,9 +182,9 @@ export default function SalesOrderFormModal({ visible, id, customerId, onDismiss
   const save = async () => {
     const e = {};
     if (!f.customer_id) e.customer = 'Select the customer';
-    if (entry.packing_rate_id || entry.pieces) e.items = `Press ${editing === null ? 'Add Item' : 'Update Item'} (or Clear) for the item on top first`;
+    if (grid.some((l) => num(l.qty) > 0) || (productId && inOrder)) e.items = `Press ${inOrder ? 'Update Items' : 'Add Items'} (or Clear) for the product on top first`;
     else if (!lines.length) e.items = 'Add at least one item';
-    else if (lines.some((l, i) => !(calc[i].qty > 0) || !(num(calc[i].pcs ? l.bag_rate : l.rate) > 0))) e.items = 'An item has no pieces or no rate. Press Select on it and correct it';
+    else if (lines.some((l, i) => !(calc[i].qty > 0) || !(num(l.rate) > 0))) e.items = 'An item has no packets or no rate. Press the pencil on it and correct it';
     if (f.delivery_date && f.delivery_date < f.order_date) e.delivery_date = 'Before the order date';
         if (num(f.advance_amount) < 0) e.advance = 'Cannot be negative';
     else if (num(f.advance_amount) > t.total + 0.001) e.advance = `More than the order total (${money(t.total)})`;
@@ -177,8 +192,7 @@ export default function SalesOrderFormModal({ visible, id, customerId, onDismiss
     if (Object.keys(e).length) return;
     setSaving(true); setErr('');
     const body = { ...f, delivery_date: f.delivery_date || undefined,
-      lines: lines.map((l, i) => ({ packing_rate_id: l.packing_rate_id,
-        ...(calc[i].pcs ? { bags: num(l.bags), loose_pkts: num(l.loose), bag_rate: l.bag_rate } : { quantity: num(l.loose), rate: l.rate }),
+      lines: lines.map((l, i) => ({ packing_rate_id: l.packing_rate_id, quantity: calc[i].qty, rate: l.rate,
         free_qty: calc[i].free, free_value: calc[i].free ? calc[i].freeValue : undefined, disc_percent: l.disc_percent || 0, gst_percent: l.gst_percent || 0 })) };
     try {
       const r = id ? await api.put(`/sales/orders/${id}`, body) : await api.post('/sales/orders', body);
@@ -187,15 +201,15 @@ export default function SalesOrderFormModal({ visible, id, customerId, onDismiss
     } catch (x) { setErr(errMsg(x)); setSaving(false); }
   };
 
-  const packOpts = packs.map((p) => ({ value: p.packing_rate_id, label: `${packLabel(p)} · MRP ${money(p.mrp)} · stock ${bagText(p.in_stock, p.pcs_per_bundle)}` }));
+  const lostFree = lk ? lines.filter((l, i) => l.free !== null && num(l.free) > 0 && !calc[i].rule).length : 0;   // saved before the customer-wise rule
   return (
     <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="receipt-text-outline" maxWidth={1260}
       title={id ? 'Edit Sales Order' : 'New Sales Order'} subtitle={customer ? `${customer.customer_name} · ${taxLabel(customer.tax_type)} · Credit ${customer.credit_days ?? 0} days` : 'Order received from a customer'}
-      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} label={id ? 'Save Order' : 'Create Order'} />}>
+      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} disabled={!lk} label={id ? 'Save Order' : 'Create Order'} />}>
       <View>
         <View style={isWide ? s.headRow : undefined}>
           <View style={isWide && { flex: 1.7, marginRight: 10 }}>
-            <SelectField label="Customer *" value={f.customer_id} options={customerOpts} onChange={(v) => { set('customer_id')(v); setErrors((p) => ({ ...p, customer: undefined })); }} error={errors.customer} disabled={!!customerId && !id} />
+            <SelectField label="Customer *" value={f.customer_id} options={customerOpts} onChange={pickCustomer} error={errors.customer} disabled={!!customerId && !id} />
           </View>
           <View style={[s.dates, isWide && { flex: 1, marginRight: 10 }]}>
             <DateField floating label="Order date *" value={f.order_date} onChangeText={set('order_date')} />
@@ -213,39 +227,74 @@ export default function SalesOrderFormModal({ visible, id, customerId, onDismiss
         {!!lk && !customerOpts.length && <InfoBox text="No customer yet. Add the customer first in Customers." />}
 
         {!!lk && !packs.length && <InfoBox text="No product has a pack size with MRP yet. Add it in Product & MRP." />}
-        {/* ---------- the item being typed ---------- */}
-        <View style={[s.entry, editing !== null && { borderColor: COLORS.warn, backgroundColor: COLORS.warnBg }]}>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start' }}>
-            <View style={{ flexGrow: 3, flexBasis: 280, marginRight: 10 }}>
-              <SelectField label="Material *" value={entry.packing_rate_id} options={packOpts} onChange={pickPack} error={errors.entry?.pack} />
-            </View>
-            {(!now.p || now.pcs) && <Cell label="Bags" value={entry.quantity} onChange={setQuantity} onEnter={addItem} hint={now.pcs ? `${now.pcs} pcs / bag` : ''} />}
-            <Cell label="Pieces *" value={entry.pieces} onChange={setPieces} error={errors.entry?.pieces} digits onEnter={addItem} hint={now.p && !now.pcs ? 'Bag size not set' : ''} />
-            <Cell label="Free pieces" value={entry.free} onChange={setFree} digits onEnter={addItem}
-              hint={now.p?.free_buy_qty > 0 ? `Buy ${now.p.free_buy_qty}, free ${now.p.free_give_qty}` : ''} />
-            {!!now.free && <Cell label="Free value ₹" value={entry.free_value ?? String(now.freeValue)} onChange={setE('free_value')} onEnter={addItem} />}
-            {!now.p || now.pcs
-              ? <Cell label="Rate / bag *" value={entry.bag_rate} onChange={setE('bag_rate')} error={errors.entry?.rate} onEnter={addItem} width={112} hint={now.pcs && num(entry.bag_rate) ? `= ${money(num(entry.bag_rate) / now.pcs)} / piece` : ''} />
-              : <Cell label="Rate / piece *" value={entry.rate} onChange={setE('rate')} error={errors.entry?.rate} onEnter={addItem} width={112} />}
-            <Cell label="Dis %" value={entry.disc_percent} onChange={setE('disc_percent')} error={errors.entry?.disc} onEnter={addItem} width={68} />
-            <Cell label="GST %" value={entry.gst_percent} onChange={setE('gst_percent')} onEnter={addItem} width={68} />
-          </View>
-          <View style={s.entryFoot}>
-            {now.p ? (
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', flexGrow: 1, flexShrink: 1 }}>
-                <Fact label="Stock" value={bagText(now.p.in_stock, now.pcs)} />
-                {!!now.pcs && <Fact label="Packing KG" value={n2(kgOf(now.pcs, now.p.weight_grams))} />}
-                {now.pr.discount > 0 && <Fact label="Dis. Amt" value={n2(now.pr.discount)} />}
-                <Fact label="GST Amt" value={n2(now.pr.gst)} />
-                <Fact label="Gross Amt" value={money(now.pr.total)} strong />
+        {!!lk && !!f.customer_id && <InfoBox tone="ok" text={(lk.free_rules || []).some((x) => x.customer_id === f.customer_id) ? 'This customer has a free packet rule. Free packets are filled by themselves.' : 'This customer has no free packet rule, so no free packets.'} />}
+        {lostFree > 0 && <InfoBox text={`${lostFree} item(s) of this order had free packets, but this customer has no rule for them. They are removed when you save.`} />}
+        {/* ---------- a product: all its grams together ---------- */}
+        <View style={[s.entry, inOrder && { borderColor: COLORS.warn, backgroundColor: COLORS.warnBg }]}>
+          <View style={{ marginRight: 10, marginBottom: 12 }}>
+            <Text style={s.cap}>1. Product</Text>
+            <ProductSearch products={products} value={productId} onChange={openProduct} />
+            {!!grams.length && (<>
+              <Text style={[s.cap, { marginTop: 14 }]}>2. Tap the grams the customer wants</Text>
+              <View style={s.chips}>
+                {grams.map((p) => {
+                  const on = grid.some((l) => l.packing_rate_id === p.packing_rate_id);
+                  return (
+                    <Pressable key={p.packing_rate_id} onPress={() => toggleGram(p)} accessibilityRole="checkbox" accessibilityState={{ checked: on }} accessibilityLabel={`Gram ${p.packing_size_label}`}
+                      style={({ hovered }) => [s.chip, hovered && { borderColor: COLORS.primary }, on && s.chipOn]}>
+                      <MCI name={on ? 'check-circle' : 'plus-circle-outline'} size={20} color={on ? COLORS.surface : COLORS.primary} />
+                      <View style={{ marginLeft: 8 }}>
+                        <Text style={[s.chipT, on && { color: COLORS.surface }]}>{p.packing_size_label}</Text>
+                        <Text style={[s.chipS, on && { color: COLORS.primary100 }]}>{`Stock ${p.in_stock.toLocaleString('en-IN')}`}</Text>
+                      </View>
+                    </Pressable>
+                  );
+                })}
               </View>
-            ) : <Text style={[s.hint, { flexGrow: 1 }]}>Select a material, type bags or pieces, then press Enter or Add Item.</Text>}
-            <View style={{ flexDirection: 'row' }}>
-              <Button mode="text" onPress={clearEntry}><Text style={{ color: COLORS.grey, fontWeight: '700' }}>Clear</Text></Button>
-              <Button mode="contained" icon={editing === null ? 'plus' : 'check'} buttonColor={COLORS.primary} textColor={COLORS.surface} style={s.btn} onPress={addItem}><Text style={{ color: COLORS.surface, fontWeight: '700' }}>{editing === null ? 'Add Item' : 'Update Item'}</Text></Button>
-            </View>
+            </>)}
           </View>
-          {!!now.p && now.all > now.p.in_stock && <Text style={s.short}>{`Stock short by ${bagText(now.all - now.p.in_stock, now.pcs)} - production can be started after accepting`}</Text>}
+          {!!grid.length && (
+            <ScrollView horizontal style={[s.table, { marginRight: 10 }]} contentContainerStyle={{ flexGrow: 1 }}>
+              <View style={{ minWidth: GRID_W, flexGrow: 1 }}>
+                <View style={[s.tr, s.trHead, { alignItems: 'center' }]}>
+                  {GRID.map(([h, w], i) => <Text key={h} style={[s.td, s.th, { width: w, flexGrow: i ? 0 : 1, paddingHorizontal: 6, textAlign: i ? 'center' : 'left' }]}>{h}</Text>)}
+                </View>
+                {grid.map((l) => {
+                  const rid = l.packing_rate_id; const c = work(l); const b = bad[rid] || {};
+                  const cells = [
+                    <View><Text style={s.name}>{c.p.packing_size_label}</Text><Text style={[s.code, c.all > c.p.in_stock && { color: COLORS.warn, fontWeight: '700' }]}>{`Stock ${c.p.in_stock.toLocaleString('en-IN')}${c.all > c.p.in_stock ? ` \u00b7 short ${(c.all - c.p.in_stock).toLocaleString('en-IN')}` : ''}`}</Text></View>,
+                    <Box label={`Packets ${packLabel(c.p)}`} value={l.qty} onChange={setCell(rid, 'qty')} digits onEnter={addGrid} red={b.qty} focus={fresh === rid} />,
+                    <View>
+                      <Box label={`Free packets ${packLabel(c.p)}`} value={c.rule ? (l.free ?? str(c.free)) : ''} onChange={setCell(rid, 'free')} digits onEnter={addGrid} off={!c.rule} />
+                      <Text style={s.rule} numberOfLines={1}>{c.rule ? `Buy ${c.rule.buy_qty}, free ${c.rule.free_qty}` : 'No free rule'}</Text>
+                    </View>,
+                    <View>
+                      <Box label={`Free amount ${packLabel(c.p)}`} value={c.free ? (l.free_rate ?? String(c.freeRate)) : ''} onChange={setCell(rid, 'free_rate')} onEnter={addGrid} off={!c.free} />
+                    </View>,
+                    <Box label={`Rate per packet ${packLabel(c.p)}`} value={l.rate} onChange={setCell(rid, 'rate')} onEnter={addGrid} red={b.rate} />,
+                    <Box label={`Discount % ${packLabel(c.p)}`} value={l.disc_percent} onChange={setCell(rid, 'disc_percent')} onEnter={addGrid} red={b.disc} />,
+                    <Box label={`GST % ${packLabel(c.p)}`} value={l.gst_percent} onChange={setCell(rid, 'gst_percent')} onEnter={addGrid} red={b.gst} />,
+                    <Text style={[s.td, { textAlign: 'right' }]}>{c.qty ? n2(c.pr.total) : '-'}</Text>,
+                  ];
+                  return (
+                    <View key={rid} style={[s.tr, { minHeight: 62 }]}>
+                      {cells.map((x, i) => <View key={GRID[i][0]} style={{ width: GRID[i][1], flexGrow: i ? 0 : 1, paddingHorizontal: 6, justifyContent: 'center' }}>{x}</View>)}
+                    </View>
+                  );
+                })}
+              </View>
+            </ScrollView>
+          )}
+          <View style={s.entryFoot}>
+            <Text style={[s.hint, { flexGrow: 1, flexShrink: 1 }]}>{!productId ? 'Type a product name, then tap the grams.' : !grid.length ? 'Tap a gram to type its packets.' : 'Type the packets, then press Add. Tap a gram again to remove it.'}</Text>
+            {!!productId && (
+              <View style={{ flexDirection: 'row' }}>
+                <Button mode="text" onPress={clearGrid}><Text style={{ color: COLORS.grey, fontWeight: '700' }}>Clear</Text></Button>
+                <Button mode="contained" icon={inOrder ? 'check' : 'plus'} buttonColor={COLORS.primary} textColor={COLORS.surface} style={s.btn} onPress={addGrid}><Text style={{ color: COLORS.surface, fontWeight: '700' }}>{inOrder ? 'Update Items' : 'Add Items'}</Text></Button>
+              </View>
+            )}
+          </View>
+          <ErrorBox text={errors.grid} />
         </View>
 
         {/* ---------- item table: free packets are shown as their own row, like on the bill ---------- */}
@@ -255,14 +304,14 @@ export default function SalesOrderFormModal({ visible, id, customerId, onDismiss
             {!lines.length && <Text style={s.none}>No items yet</Text>}
             {(() => { let no = 0; return lines.map((l, i) => {
               const c = calc[i];
-              const paid = priceSaleLine({ qty: c.qty, pcs: c.pcs, bagRate: c.pcs ? num(l.bag_rate) : null, rate: num(l.rate), disc: num(l.disc_percent), gst: num(l.gst_percent) });
+              const paid = priceSaleLine({ qty: c.qty, bagRate: null, rate: num(l.rate), disc: num(l.disc_percent), gst: num(l.gst_percent) });
               const freeGst = Math.round((c.pr.gst - paid.gst) * 100) / 100;   // the two rows always add up to the saved line
-              const pack = c.pcs ? n2(kgOf(c.pcs, c.p.weight_grams)) : '-';
-              const bagsOf = (q) => (c.pcs ? q3(q / c.pcs) : '-');
+              const on = !!c.p && c.p.product_id === productId;
+              const wt = (q) => q3(kgOf(q, c.p?.weight_grams));
               const name = c.p ? packLabel(c.p) : '';
               const act = (onDelete) => (
                 <View style={{ flexDirection: 'row', justifyContent: 'center' }}>
-                  <Pressable onPress={() => selectItem(i)} accessibilityRole="button" accessibilityLabel={`Select ${name}`} style={({ hovered }) => [s.icon, hovered && { backgroundColor: COLORS.infoBg }]}><MCI name="pencil-outline" size={18} color={COLORS.info} /></Pressable>
+                  <Pressable onPress={() => c.p && openProduct(c.p.product_id)} accessibilityRole="button" accessibilityLabel={`Select ${name}`} style={({ hovered }) => [s.icon, hovered && { backgroundColor: COLORS.infoBg }]}><MCI name="pencil-outline" size={18} color={COLORS.info} /></Pressable>
                   <Pressable onPress={onDelete} accessibilityRole="button" accessibilityLabel={`Delete ${name}`} style={({ hovered }) => [s.icon, hovered && { backgroundColor: COLORS.dangerBg }]}><MCI name="trash-can-outline" size={18} color={COLORS.danger} /></Pressable>
                 </View>
               );
@@ -275,9 +324,9 @@ export default function SalesOrderFormModal({ visible, id, customerId, onDismiss
               no += 1; const a = no; if (c.free) no += 1;
               return (
                 <View key={l.packing_rate_id}>
-                  <Tr alt={a % 2 === 0} on={editing === i} cells={[a, title(false), bagsOf(c.qty), pack, c.qty, n2(c.pcs ? l.bag_rate : l.rate), n2(l.disc_percent), n2(paid.discount),
+                  <Tr alt={a % 2 === 0} on={on} cells={[a, title(false), c.qty, wt(c.qty), n2(l.rate), n2(l.disc_percent), n2(paid.discount),
                     n2(l.gst_percent), n2(paid.gst), n2(paid.total), act(() => deleteItem(i))]} />
-                  {!!c.free && <Tr alt={(a + 1) % 2 === 0} on={editing === i} cells={[a + 1, title(true), bagsOf(c.free), pack, c.free, n2(c.pcs ? (c.freeValue * c.pcs) / c.free : c.freeValue / c.free), n2(0), n2(0),
+                  {!!c.free && <Tr alt={(a + 1) % 2 === 0} on={on} cells={[a + 1, title(true), c.free, wt(c.free), n2(c.freeValue), n2(0), n2(0),
                     n2(l.gst_percent), n2(freeGst), n2(c.freeValue + freeGst), act(() => deleteFree(i))]} />}
                 </View>
               );
@@ -287,7 +336,7 @@ export default function SalesOrderFormModal({ visible, id, customerId, onDismiss
         <ErrorBox text={errors.items} />
 
         <View style={s.totals}>
-          {[['Bags', q3(calc.reduce((x, c) => x + (c.pcs ? c.all / c.pcs : 0), 0))], ['Pieces', allPkts.toLocaleString('en-IN')], ['Weight', kgText(allKg)], ['Taxable', n2(t.sub)], ['GST', n2(t.gst)],
+          {[['Packets', allPkts.toLocaleString('en-IN')], ['Weight', kgText(allKg)], ['Taxable', n2(t.sub)], ['GST', n2(t.gst)],
             ['Sub Total', n2(t.total)], ['R. Off', n2(Math.round(t.total) - t.total)]].map(([k, val]) => (
             <View key={k} style={s.tot}><Text style={s.factL}>{k}</Text><Text style={s.factV}>{val}</Text></View>
           ))}
@@ -309,13 +358,19 @@ const s = StyleSheet.create({
   dates: { fontFamily: FONT.body },
   // entry
   entry: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, padding: 14, paddingRight: 4, backgroundColor: COLORS.surface2, marginBottom: 14 },
-  box: { height: 50, marginTop: 6, borderWidth: 1, borderColor: COLORS.border, borderRadius: 10, paddingHorizontal: 12, backgroundColor: COLORS.surface, fontSize: 15, fontWeight: '600', color: COLORS.text },
-  cap: { position: 'absolute', top: -2, left: 9, maxWidth: '88%', paddingHorizontal: 4, fontSize: 12, color: COLORS.grey, backgroundColor: COLORS.surface, borderRadius: 4 },
+  box: { height: 40, borderWidth: 1, borderColor: COLORS.border, borderRadius: 9, paddingHorizontal: 6, backgroundColor: COLORS.surface, textAlign: 'center', fontSize: 15, fontWeight: '700', color: COLORS.text },
+  cap: { fontSize: 13, fontWeight: '800', color: COLORS.textSoft, marginBottom: 7, marginLeft: 2 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', margin: -4 },
+  chip: { flexDirection: 'row', alignItems: 'center', minHeight: 54, minWidth: 116, margin: 4, paddingHorizontal: 14, borderWidth: 1.5, borderColor: COLORS.border, borderRadius: 12, backgroundColor: COLORS.surface },
+  chipOn: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  chipT: { fontSize: 16, fontWeight: '800', color: COLORS.text },
+  chipS: { fontSize: 11.5, fontWeight: '600', color: COLORS.grey },
+  boxOff: { backgroundColor: COLORS.surface2, color: COLORS.grey },
+  rule: { fontSize: 11, fontWeight: '600', color: COLORS.grey, marginTop: 2, textAlign: 'center' },
   hint: { fontSize: 11.5, fontWeight: '600', color: COLORS.grey, marginTop: 3, marginLeft: 4 },
   entryFoot: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', borderTopWidth: 1, borderTopColor: COLORS.line, paddingTop: 8, marginRight: 10 },
   factL: { fontSize: 11.5, fontWeight: '600', color: COLORS.grey },
   factV: { fontSize: 14, fontWeight: '800', color: COLORS.text, marginTop: 1, fontVariant: ['tabular-nums'] },
-  short: { fontSize: 12.5, fontWeight: '700', color: COLORS.warn, marginTop: 6 },
   btn: { borderRadius: 10, marginLeft: 6 },
   // table
   table: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, flexGrow: 0 },

@@ -20,7 +20,7 @@ import { COLORS } from '../../theme';
 const when = (d) => { if (!d) return '-'; try { return new Date(d).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }); } catch (e) { return String(d); } };
 const NAME = { MOISTURE: 'Moisture', SIEVE: 'Sieve', COLOUR: 'ASTA Colour', HEAT: 'Heat', CURCUMIN: 'Curcumin', PIPERINE: 'Piperine', BULK_DENSITY: 'Bulk Density (old)' };
 // the main figure of each purchase test, for the Quality Engineer's check
-function mainValue(c) {
+export function mainValue(c) {
   const r = c.results || {};
   if (c.test_code === 'MOISTURE' && r.moisture_pct != null) return `${r.moisture_pct} %`;
   if (c.test_code === 'SIEVE') return [r.sieve && r.sieve.average != null ? `average ${r.sieve.average}` : null, r.bd != null ? `BD ${r.bd}` : null].filter(Boolean).join(' · ') || null;
@@ -31,7 +31,8 @@ function mainValue(c) {
   return null;
 }
 
-export default function ApprovalPanel({ testId, version, onChanged, title = 'Approval' }) {
+export default function ApprovalPanel({ testId, version, onChanged, title = 'Approval', simple })   // simple = the last step of a raw material test (the readings are listed above it)
+ {
   const { toast } = useUi();
   const [t, setT] = useState(null);
   const [loadErr, setLoadErr] = useState('');
@@ -61,19 +62,40 @@ export default function ApprovalPanel({ testId, version, onChanged, title = 'App
   };
   const raw = t.stage === 'RAW_MATERIAL';
 
+  const submitBtn = t.can.submit ? (
+    <Button mode="contained" icon="send-check-outline" buttonColor={COLORS.green} loading={busy} disabled={busy || !!t.missing} onPress={submit} style={simple ? { borderRadius: 11 } : s.btn}
+      {...(simple ? { contentStyle: { height: 46 }, labelStyle: { fontSize: 15, fontWeight: '800' } } : null)}>Submit for Approval</Button>
+  ) : null;
+  const histBtn = (
+    <Button compact mode="text" icon={showHist ? 'chevron-up' : 'history'} onPress={() => setShowHist((x) => !x)} style={{ alignSelf: simple ? 'center' : 'flex-start' }}>
+      {simple ? (showHist ? 'Hide history' : `History (${(t.history || []).length})`) : showHist ? 'Hide approval history' : `Approval history (${(t.history || []).length})`}
+    </Button>
+  );
+
   return (
     <View style={s.box}>
-      <View style={s.head}>
-        <Text style={s.h}>{title}</Text>
-        <Badge tone={STATUS_TONE[t.status]} text={t.status_text} />
-      </View>
-      <Text style={s.line}>{`Entered by ${t.entered_by || '-'}${t.submitted_by ? `  ·  Submitted by ${t.submitted_by}, ${when(t.submitted_at)}` : ''}`}</Text>
+      {simple ? (
+        // raw material test: status, history and the Submit button in one line
+        <View style={s.bar}>
+          <Text style={s.h}>{title}</Text>
+          <View><Badge tone={STATUS_TONE[t.status]} text={t.status_text} /></View>
+          <View style={{ flex: 1 }} />
+          {histBtn}
+          {submitBtn}
+        </View>
+      ) : (
+        <View style={s.head}>
+          <Text style={s.h}>{title}</Text>
+          <Badge tone={STATUS_TONE[t.status]} text={t.status_text} />
+        </View>
+      )}
+      {!(simple && t.status === 'PENDING') && <Text style={s.line}>{`Entered by ${t.entered_by || '-'}${t.submitted_by ? `  ·  Submitted by ${t.submitted_by}, ${when(t.submitted_at)}` : ''}`}</Text>}
       {!!t.approved_by && <Text style={s.line}>{`${t.status === 'REJECTED' ? 'Rejected' : 'Approved'} by ${t.approved_by}, ${when(t.approved_at)}${raw && t.approved_qty ? `  ·  approved qty ${t.approved_qty}` : ''}`}</Text>}
       {!!t.remarks && <Text style={[s.line, t.status === 'REJECTED' && { color: COLORS.danger, fontWeight: '700' }]}>{`Remarks: ${t.remarks}`}</Text>}
-      {t.status === 'PENDING' && t.result !== 'PASS' && <Text style={s.note}>Save the readings and mark PASS, then submit for approval. PASS alone is not approval.</Text>}
+      {!simple && t.status === 'PENDING' && t.result !== 'PASS' && <Text style={s.note}>Save the readings and mark PASS, then submit for approval. PASS alone is not approval.</Text>}
       {t.status === 'REJECTED' && <Text style={s.note}>Rejected tests are corrected with Retest (the rejected attempt stays in the history).</Text>}
 
-      {raw && Array.isArray(t.components) && t.components.length > 0 && (t.can.approve || t.can.reject || t.status !== 'PENDING') && (
+      {!simple && raw && Array.isArray(t.components) && t.components.length > 0 && (t.can.approve || t.can.reject || t.status !== 'PENDING') && (
         <View style={s.comp}>
           <Text style={s.k}>Readings to verify</Text>
           {t.components.map((c) => (
@@ -82,9 +104,7 @@ export default function ApprovalPanel({ testId, version, onChanged, title = 'App
         </View>
       )}
 
-      {t.can.submit && (
-        <Button mode="contained" icon="send-check-outline" buttonColor={COLORS.green} loading={busy} disabled={busy || !!t.missing} onPress={submit} style={s.btn}>Submit for Approval</Button>
-      )}
+      {!simple && submitBtn}
       {!!t.missing && t.status === 'PENDING' && t.result === 'PASS' && <InfoBox text={`Before submitting: ${t.missing}`} />}
       {t.is_mine && t.status === 'WAITING_APPROVAL' && <Text style={s.note}>You entered or submitted this test, so another authorised person must approve or reject it.</Text>}
 
@@ -111,9 +131,7 @@ export default function ApprovalPanel({ testId, version, onChanged, title = 'App
         </View>
       )}
       <ErrorBox text={error} />
-      <Button compact mode="text" icon={showHist ? 'chevron-up' : 'history'} onPress={() => setShowHist((x) => !x)} style={{ alignSelf: 'flex-start' }}>
-        {showHist ? 'Hide approval history' : `Approval history (${(t.history || []).length})`}
-      </Button>
+      {!simple && histBtn}
       {showHist && <ApprovalHistory items={t.history} />}
     </View>
   );
@@ -122,6 +140,7 @@ export default function ApprovalPanel({ testId, version, onChanged, title = 'App
 const s = StyleSheet.create({
   box: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, padding: 12, marginTop: 12, backgroundColor: COLORS.surface2 },
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 },
+  bar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
   h: { fontSize: 14, fontWeight: '800', color: COLORS.text },
   k: { fontSize: 12, fontWeight: '800', color: COLORS.textSoft, marginBottom: 2 },
   line: { fontSize: 12.5, fontWeight: '500', color: COLORS.textSoft, marginTop: 2 },

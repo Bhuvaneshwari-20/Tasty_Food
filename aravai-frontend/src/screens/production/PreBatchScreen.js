@@ -12,7 +12,8 @@ import PageToolbar from '../../components/PageToolbar';
 import PdfButton from '../../components/PdfButton';
 import Badge from '../../components/Badge';
 import PreBatchPlanModal from '../../components/PreBatchPlanModal';
-import PreBatchDetailModal from '../../components/PreBatchDetailModal';
+import PreBatchDetailModal from '../../components/PreBatchDetailModal';   // only for old plans (one combined test per lot)
+import PreSensoryPlanPage from '../../components/PreSensoryPlanPage';
 import { PLAN_TEXT, PLAN_TONE } from '../../components/LabStateBadge';
 import ProcessExcelButtons from '../../components/lab/ProcessExcelButtons';
 import DataTable, { CellMain } from '../../components/ui/DataTable';
@@ -26,7 +27,8 @@ export default function PreBatchScreen({ navigation }) {
   const { toast } = useUi();
   const [search, setSearch] = useState('');
   const dSearch = useDebounce(search, 400);
-  const [openId, setOpenId] = useState(null);
+  const [openPlan, setOpenPlan] = useState(null);   // { id, notice } of the saved plan that is open on this page
+  const [oldId, setOldId] = useState(null);
   const [newOpen, setNewOpen] = useState(false);
   const list = usePagedList('/prebatch', { search: dSearch || undefined });
 
@@ -41,6 +43,8 @@ export default function PreBatchScreen({ navigation }) {
 
   return (
     <View style={s.wrap}>
+      {/* New Pre Sensory Plan and a saved plan open as a full page; the list stays loaded behind it */}
+      <View style={[{ flex: 1 }, (newOpen || !!openPlan) && { display: 'none' }]}>
  <PageToolbar icon="flask-outline" title="Pre Sensory Process" desc="Cooking / sensory check of raw material samples. Must be approved before Batching starts"
 
         search={search} onSearch={setSearch} placeholder="Search plan / product" />
@@ -51,13 +55,15 @@ export default function PreBatchScreen({ navigation }) {
       <DataTable columns={columns} data={list.items} noun="pre sensory plan" total={list.total} keyExtractor={(p) => String(p.id)}
         loading={list.loading} error={list.error} onRetry={list.reload}
         refreshing={list.refreshing} onRefresh={list.refresh} onEndReached={list.loadMore} loadingMore={list.loadingMore} hasMore={list.hasMore}
-        onRowPress={(p) => setOpenId(p.id)}
+        onRowPress={(p) => (p.lab_mode === 'SPLIT' ? setOpenPlan({ id: p.id }) : setOldId(p.id))}
         emptyIcon="flask-outline" emptyTitle="No pre sensory plans" emptyMessage="Create a plan, get every raw material approved by the lab, then start Batching."
         card={(p) => ({ icon: 'flask-outline', color: '#C2410C', title: p.plan_no, subtitle: p.product_name,
           right: p.status === 'OPEN' ? (PLAN_TEXT[p.lab_state] || p.lab_state) : p.status, rightSub: p.batch_no || '', meta: [{ icon: 'account-outline', text: p.created_by_name }] })} />
-      <PreBatchPlanModal visible={newOpen} onDismiss={() => setNewOpen(false)}
-        onSaved={(p) => { setNewOpen(false); list.refresh(); toast(`Plan ${p.plan_no} created - pre sensory process requested`); setOpenId(p.id); }} />
-      <PreBatchDetailModal id={openId} onDismiss={() => setOpenId(null)} onChanged={list.refresh} navigation={navigation} />
+      </View>
+      <PreBatchPlanModal page visible={newOpen} onDismiss={() => setNewOpen(false)}
+        onSaved={(p, notice) => { setNewOpen(false); list.refresh(); toast(`Plan ${p.plan_no} saved`); setOpenPlan({ id: p.id, notice }); }} />
+      {!!openPlan && <PreSensoryPlanPage id={openPlan.id} notice={openPlan.notice} onDismiss={() => setOpenPlan(null)} onChanged={list.refresh} />}
+      <PreBatchDetailModal id={oldId} onDismiss={() => setOldId(null)} onChanged={list.refresh} navigation={navigation} />
     </View>
   );
 }

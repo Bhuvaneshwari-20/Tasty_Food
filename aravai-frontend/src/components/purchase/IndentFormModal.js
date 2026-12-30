@@ -5,6 +5,7 @@ import ModalShell from '../ModalShell';
 import FormField from '../FormField';
 import FormRow from '../FormRow';
 import SelectField from '../SelectField';
+import { useAuth } from '../../AuthContext';
 import DateField from '../DateField';
 import { ErrorBox, ModalFooter, Label, InfoBox, todayStr } from '../FormBits';
 import { LineCard, AddLineButton, Segmented } from './FormParts';
@@ -15,7 +16,10 @@ const blank = () => ({ key: Math.random().toString(36).slice(2), id: null, mater
 
 // New / edit indent. Raw Material = items from Material Master (stock unit is used). Company Machine / Other = free item name.
 // Edit is possible while the indent waits for approval, or after it was rejected (it is then sent for approval again).
-export default function IndentFormModal({ visible, id, onDismiss, onSaved }) {
+// production = { id, request_no, product_name, order_no, required_by, rows: materials to start with, short: every short material without an indent } -> the same form, filled from a Product Preparation request
+//   (shown as a page of the Indent screen, not as a popup; raw material only; the indent is linked to the request, so the request shows its purchase status)
+export default function IndentFormModal({ visible, id, production, onDismiss, onSaved }) {
+  const { user } = useAuth();
   const { data: lk, error: lkErr } = usePurchaseLookups(visible);
   const [f, setF] = useState({});
   const [lines, setLines] = useState([blank()]);
@@ -34,6 +38,12 @@ export default function IndentFormModal({ visible, id, onDismiss, onSaved }) {
     if (!id) {
       setF({ indent_type: 'RAW_MATERIAL', indent_date: todayStr(), department: '', requester_name: '', purpose: '', remarks: '' });
       setLines([blank()]);
+      if (production) {
+        const by = production.required_by || '';
+        setF({ indent_type: 'RAW_MATERIAL', indent_date: todayStr(), department: 'Production', requester_name: user?.full_name || '', remarks: '',
+          purpose: `For ${production.request_no} · ${production.product_name}${production.order_no ? ` (order ${production.order_no})` : ''}`.slice(0, 255) });
+        setLines(production.rows.map((x) => ({ ...blank(), material_id: x.material_id, unit: x.unit, required_qty: String(x.short), required_delivery_date: by >= todayStr() ? by : '' })));
+      }
       api.get('/purchase/next-no/indent').then((r) => setNextNo(r.data.data.next_no)).catch(() => {});
       return;
     }
@@ -49,12 +59,15 @@ export default function IndentFormModal({ visible, id, onDismiss, onSaved }) {
       } catch (x) { setErr(errMsg(x)); }
       setLoading(false);
     })();
-  }, [visible, id]);
+  }, [visible, id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const type = f.indent_type;
   const raw = type === 'RAW_MATERIAL';
-  const matById = useMemo(() => new Map((lk?.materials || []).map((m) => [m.id, m])), [lk]);
-  const materialOpts = useMemo(() => (lk?.materials || []).map((m) => ({ value: m.id, label: `${m.material_name}${m.unit ? ` (${m.unit})` : ''}  ·  stock ${qtyText(m.current_stock, m.unit)}` })), [lk]);
+  // a production user without purchase rights has no lookups: the short materials of the request are enough
+  const materials = useMemo(() => lk?.materials || (production?.short || []).map((x) => ({ id: x.material_id, material_name: x.material_name, unit: x.unit, current_stock: x.in_stock })), [lk, production]);
+  const shortOf = (mid) => (production?.short || []).find((x) => x.material_id === mid);
+  const matById = useMemo(() => new Map(materials.map((m) => [m.id, m])), [materials]);
+  const materialOpts = useMemo(() => materials.map((m) => ({ value: m.id, label: `${m.material_name}${m.unit ? ` (${m.unit})` : ''}  ·  stock ${qtyText(m.current_stock, m.unit)}` })), [materials]);
   const unitOpts = useMemo(() => (lk?.units || []).map((u) => ({ value: u, label: u })), [lk]);
   const machineOpts = useMemo(() => [{ value: null, label: '- New machine / not in list -' }, ...(lk?.machines || []).map((m) => ({ value: m.id, label: `${m.machine_name} (${m.machine_code})` }))], [lk]);
 
@@ -73,9 +86,11 @@ export default function IndentFormModal({ visible, id, onDismiss, onSaved }) {
       if (raw && l.material_id && !matById.get(l.material_id)?.unit && !l.unit) e[`u${i}`] = 'Select the unit';
       if (!raw && !l.material_description.trim()) e[`n${i}`] = 'Item name is required';
       if (!(Number(l.required_qty) > 0)) e[`q${i}`] = 'Enter the quantity';
+      else if (shortOf(l.material_id) && Number(l.required_qty) < shortOf(l.material_id).short - 0.0005) e[`q${i}`] = `At least ${qtyText(shortOf(l.material_id).short, shortOf(l.material_id).unit)} is short`;
     });
     const ids = lines.map((l) => l.material_id).filter(Boolean);
     if (raw && new Set(ids).size !== ids.length) e.lines = 'The same material is added twice';
+    else if (production && !ids.some(shortOf)) e.lines = `Keep at least one material that is short for ${production.request_no}`;
     setErrors(e);
     if (Object.keys(e).length) return;
     setSaving(true); setErr('');
@@ -91,24 +106,25 @@ export default function IndentFormModal({ visible, id, onDismiss, onSaved }) {
       })),
     };
     try {
-      const r = id ? await api.put(`/purchase/indents/${id}`, body) : await api.post('/purchase/indents', body);
+      const r = production ? await api.post(`/sales/production/${production.id}/indent`, { ...body, material_ids: ids.filter(shortOf) })
+        : id ? await api.put(`/purchase/indents/${id}`, body) : await api.post('/purchase/indents', body);
       setSaving(false);
       onSaved && onSaved(r.data.data);
     } catch (x) { setErr(errMsg(x)); setSaving(false); }
   };
 
   return (
-    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="clipboard-text-outline" maxWidth={760}
-      title={id ? 'Edit Indent' : 'New Indent'} subtitle={id ? 'Saving sends it for approval again' : 'Raise a purchase requirement'}
-      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} disabled={loading || !lk} label={id ? 'Save & Send for Approval' : 'Save Indent'} />}>
+    <ModalShell page={!!production} visible={visible} onDismiss={onDismiss} busy={saving} icon="clipboard-text-outline" maxWidth={760}
+      title={id ? 'Edit Indent' : 'New Indent'} subtitle={production ? `Raw materials for ${production.request_no} · ${production.product_name}` : id ? 'Saving sends it for approval again' : 'Raise a purchase requirement'}
+      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} disabled={loading || (!lk && !production)} label={id ? 'Save & Send for Approval' : 'Save Indent'} />}>
       <View>
-        <ErrorBox text={lkErr} />
+        <ErrorBox text={production ? '' : lkErr} />
         {!!reEdit && (
           <InfoBox text={`Re-edit of an approved indent: saving sends it back for approval${reEdit.quotations ? ` and cancels its ${reEdit.quotations} open quotation${reEdit.quotations > 1 ? 's' : ''}` : ''}. Items that have quotations cannot be removed.`} />
         )}
         {!id && !!nextNo && <InfoBox tone="ok" text={`Next indent number: ${nextNo} (approx. - the final number is given when you save)`} />}
-        <Label>INDENT TYPE</Label>
-        <Segmented options={INDENT_TYPES} value={type} onChange={changeType} />
+        {!production && <Label>INDENT TYPE</Label>}
+        {!production && <Segmented options={INDENT_TYPES} value={type} onChange={changeType} />}
         <FormRow>
           <DateField label="Indent date *" value={f.indent_date} onChangeText={set('indent_date')} error={errors.indent_date} />
           <FormField label="Department *" value={f.department || ''} onChangeText={set('department')} error={errors.department} maxLength={80} />
@@ -123,9 +139,10 @@ export default function IndentFormModal({ visible, id, onDismiss, onSaved }) {
         {lines.map((l, i) => {
           const m = raw && l.material_id ? matById.get(l.material_id) : null;
           const unit = m?.unit || l.unit;
+          const need = raw ? shortOf(l.material_id) : null;
           return (
             <LineCard key={l.key} index={i} title={raw ? (m ? m.material_name : 'Select material') : (l.material_description || (type === 'MACHINE' ? 'Machine / part' : 'Item'))}
-              subtitle={m ? `Stock now ${qtyText(m.current_stock, m.unit)}${m.category_name ? ` · ${m.category_name}` : ''}` : null}
+              subtitle={m ? `Stock now ${qtyText(m.current_stock, m.unit)}${need ? ` · short ${qtyText(need.short, need.unit)} for ${production.request_no}` : ''}${m.category_name ? ` · ${m.category_name}` : ''}` : null}
               onRemove={lines.length > 1 ? () => setLines((ls) => ls.filter((_, j) => j !== i)) : null}>
               {raw ? (
                 <FormRow>

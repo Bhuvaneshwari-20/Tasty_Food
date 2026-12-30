@@ -18,7 +18,7 @@ import ModalShell from '../../components/ModalShell';
 import FormField from '../../components/FormField';
 import FormRow from '../../components/FormRow';
 import DateField from '../../components/DateField';
-import { ErrorBox, ModalFooter, InfoBox } from '../../components/FormBits';
+import { ErrorBox, ModalFooter } from '../../components/FormBits';
 import StartBatchModal from '../../components/StartBatchModal';
 import { qtyText, num, statusOf } from '../../purchase';
 import { salesStatusOf, kgText } from '../../sales';
@@ -46,14 +46,12 @@ export default function ProductionRequestDetailScreen({ route, navigation }) {
   const [q, setQ] = useState(null);
   const [error, setError] = useState('');
   const [modal, setModal] = useState(null);
-  const [picked, setPicked] = useState({}); // material_id -> true (materials chosen for the next indent)
   const [checking, setChecking] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const d = (await api.get(`/sales/production/${id}`)).data.data;
       setQ(d); setError('');
-      setPicked((p) => Object.fromEntries(Object.entries(p).filter(([mid]) => d.pending_materials.includes(Number(mid)))));
     } catch (e) { setError(errMsg(e)); }
   }, [id]);
   useFocusEffect(useCallback(() => { load(); }, [load]));
@@ -71,15 +69,16 @@ export default function ProductionRequestDetailScreen({ route, navigation }) {
   const left = q.to_produce_kg;
   const canBatch = active && left > 0.0005;
   const pendingRows = chk.ingredients.filter((i) => i.procurement_status === 'SHORTAGE_PENDING');
-  const selected = pendingRows.filter((i) => picked[i.material_id]);
   const canIndent = can('production_request', 'create') && active && pendingRows.length > 0;
 
   const STEP = {
     NO_RECIPE: { icon: 'book-alert-outline', color: COLORS.danger, title: 'Recipe quantity is missing',
-      text: chk.recipe ? `Enter "kg for 1 kg of product" in Recipe Management for: ${chk.missing_qty.join(', ')}.` : 'This product has no recipe. Add its ingredients in Recipe Management.',
-      btn: can('recipe', 'edit') && { icon: 'book-open-variant', label: 'Open Recipe Management', onPress: () => navigation.navigate('RecipeList') } },
+      text: chk.recipe ? `Enter "kg for 1 kg of product" in the recipe for: ${chk.missing_qty.join(', ')}.` : 'This product has no recipe. Add its ingredients.',
+      // opens the recipe of this product only, and comes back here when it is closed
+      btn: can('recipe', chk.recipe ? 'edit' : 'create') && { icon: 'book-open-variant', label: `Open ${q.product_name} recipe`,
+        onPress: () => navigation.navigate('RecipeList', { productId: q.product_id, productName: q.product_name, requestId: q.id }) } },
     SHORT: { icon: 'cart-arrow-down', color: COLORS.danger, title: `${chk.short.length} ingredient${chk.short.length > 1 ? 's' : ''} short for ${kgText(left)}`,
-      text: `${pendingRows.length} without an indent. Tick the materials below and raise an indent for them (Indent -> PO -> GRN). A smaller batch can still be made with what is in stock.` },
+      text: `${pendingRows.length} without an indent. Raise an indent for them in Purchase (Indent -> PO -> GRN). A smaller batch can still be made with what is in stock.` },
     WAITING_MATERIAL: { icon: 'truck-fast-outline', color: COLORS.warn, title: 'Waiting for purchase',
       text: 'Every short material has an open indent. When the goods are received (GRN) the stock goes up - press Recheck stock.' },
     READY: { icon: 'check-circle-outline', color: COLORS.ok, title: `All ingredients for ${kgText(left)} are in stock`, text: 'Start a batch. It can be smaller than what is left; make the rest in another batch.',
@@ -102,7 +101,6 @@ export default function ProductionRequestDetailScreen({ route, navigation }) {
     </>
   );
 
-  const toggle = (mid) => setPicked((p) => ({ ...p, [mid]: !p[mid] }));
   const cols = [
     { key: 'material_name', label: 'Ingredient', flex: 1.5, width: 150, render: (i) => <View><Text style={s.item}>{i.material_name}</Text><Text style={s.sub}>{i.has_qty ? `${i.per_kg} kg per kg` : 'qty per kg not set'}</Text></View> },
     { key: 'required', label: 'Needed', flex: 0.9, width: 95, align: 'right', bold: true, render: (i) => (i.has_qty ? qtyText(i.required, i.unit) : '-') },
@@ -117,19 +115,14 @@ export default function ProductionRequestDetailScreen({ route, navigation }) {
         </View>
       );
     } },
-    canIndent && { key: 'pick', label: 'Indent', flex: 0.5, width: 60, align: 'right', render: (i) => (i.procurement_status === 'SHORTAGE_PENDING'
-      ? <Pressable onPress={() => toggle(i.material_id)} accessibilityRole="checkbox" accessibilityLabel={`Select ${i.material_name}`} accessibilityState={{ checked: !!picked[i.material_id] }} hitSlop={8}>
-          <MCI name={picked[i.material_id] ? 'checkbox-marked' : 'checkbox-blank-outline'} size={22} color={picked[i.material_id] ? COLORS.primary : COLORS.grey} />
-        </Pressable>
-      : <Text style={s.sub}>-</Text>) },
   ].filter(Boolean);
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
         <DetailHeader color={COLORS.primary} tile={<MCI name="pot-steam-outline" size={30} color={COLORS.primary} />}
-          title={q.request_no} subtitle={`${q.product_name} · ${kgText(q.planned_kg)}${q.order_no ? ` · Order ${q.order_no} (${q.customer_name})` : ' · for stock'}`}
-          pills={<>{pill(st)}{q.active_batches > 0 && q.stage !== 'IN_PRODUCTION' && pill({ label: `${q.active_batches} batch running`, tone: 'primary' })}</>} actions={actions} />
+          title={q.request_no} subtitle={`${q.product_name} · ${kgText(q.planned_kg)}${q.order_no ? ` · Order ${q.order_no} (${q.customer_name})` : ' · direct, for stock'}`}
+          pills={<>{pill(q.order_id ? { label: 'Sales order', tone: 'info' } : { label: 'Direct', tone: 'warn' })}{pill(st)}{q.active_batches > 0 && q.stage !== 'IN_PRODUCTION' && pill({ label: `${q.active_batches} batch running`, tone: 'primary' })}</>} actions={actions} />
 
         {!!STEP && (
           <Block title="NEXT STEP">
@@ -175,12 +168,9 @@ export default function ProductionRequestDetailScreen({ route, navigation }) {
             right={<ActionBtn outline icon="refresh" label={checking ? 'Checking...' : 'Recheck stock'} onPress={recheck} />}>
             {!chk.ingredients.length ? <Text style={s.sub}>No recipe for this product.</Text> : <LinesTable columns={cols} rows={chk.ingredients} />}
             {canIndent && (
-              <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', marginTop: 12 }}>
-                <ActionBtn icon="clipboard-plus-outline" color={selected.length ? COLORS.primary : COLORS.grey} label={`Raise indent for selected (${selected.length})`}
-                  onPress={() => (selected.length ? setModal({ kind: 'indent' }) : toast('Tick the short materials to indent'))} />
-                <Pressable onPress={() => setPicked(Object.fromEntries(pendingRows.map((i) => [i.material_id, true])))} style={{ marginLeft: 12 }}>
-                  <Text style={s.linkText}>Select all short ({pendingRows.length})</Text>
-                </Pressable>
+              <View style={{ flexDirection: 'row', marginTop: 12 }}>
+                <ActionBtn icon="clipboard-plus-outline" color={COLORS.primary} label="Raise indent" 
+                  onPress={() => navigation.navigate('IndentList', { productionId: q.id, materialIds: pendingRows.map((i) => i.material_id).join(',') })} />
               </View>
             )}
           </Block>
@@ -208,7 +198,7 @@ export default function ProductionRequestDetailScreen({ route, navigation }) {
         )}
 
         <InfoCard title="DETAILS" rows={[
-          { label: 'Sales order', value: q.order_no ? `${q.order_no} · ${q.customer_name}` : 'For stock' },
+          { label: 'Made for', value: q.order_no ? `Sales order ${q.order_no} · ${q.customer_name}` : 'Direct (for stock)' },
           { label: 'Batches', value: q.batch_count ? `${q.batch_count} (${q.active_batches} running, ${q.completed_batches} completed)` : null },
           { label: 'Remarks', value: q.remarks },
           { label: 'Created by', value: `${q.created_by_name} · ${String(q.created_at).slice(0, 16)}` },
@@ -222,8 +212,6 @@ export default function ProductionRequestDetailScreen({ route, navigation }) {
         )}
       </ScrollView>
 
-      <RaiseIndentModal visible={modal?.kind === 'indent'} req={q} rows={selected} onDismiss={close}
-        onSaved={(r) => { setPicked({}); done(`Indent ${r.raised_indent.indent_no} raised${r.still_pending.length ? ` · ${r.still_pending.length} short material(s) still without an indent` : ''}`); }} />
       <EditKgModal visible={modal?.kind === 'edit'} req={q} onDismiss={close} onSaved={() => done('Saved')} />
       <StartBatchModal visible={modal?.kind === 'batch'} onDismiss={close}
         preset={modal?.kind === 'batch' ? { productId: q.product_id, requestId: q.id, requestNo: q.request_no, plannedKg: left,
@@ -233,55 +221,6 @@ export default function ProductionRequestDetailScreen({ route, navigation }) {
         confirmText={modal?.confirmText} color={modal?.color} icon={modal?.icon} onDismiss={close}
         onConfirm={async (t) => { await modal.run(t); done(modal.msg); }} />
     </View>
-  );
-}
-
-// Indent for the selected short ingredients only. The quantity can be raised (e.g. full bags, or extra for future use).
-function RaiseIndentModal({ visible, req, rows: picked, onDismiss, onSaved }) {
-  const [rows, setRows] = useState([]);
-  const [remarks, setRemarks] = useState('');
-  const [date, setDate] = useState('');
-  const [errors, setErrors] = useState({});
-  const [saving, setSaving] = useState(false);
-  const [err, setErr] = useState('');
-  useEffect(() => {
-    if (!visible || !req) return;
-    setRows(picked.map((x) => ({ ...x, qty: String(x.short) }))); setRemarks(''); setDate(req.required_by || ''); setErrors({}); setErr(''); setSaving(false);
-  }, [visible]); // eslint-disable-line react-hooks/exhaustive-deps
-  const save = async () => {
-    const e = {};
-    rows.forEach((r, i) => { if (!(num(r.qty) >= r.short - 0.0005)) e[i] = `At least ${r.short} ${r.unit}`; });
-    setErrors(e);
-    if (Object.keys(e).length) return;
-    setSaving(true); setErr('');
-    try {
-      const r = await api.post(`/sales/production/${req.id}/indent`, { remarks, required_date: date || undefined,
-        material_ids: rows.map((x) => x.material_id), lines: rows.map((x) => ({ material_id: x.material_id, required_qty: x.qty })) });
-      setSaving(false); onSaved && onSaved(r.data.data);
-    } catch (x) { setErr(errMsg(x)); setSaving(false); }
-  };
-  return (
-    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="clipboard-plus-outline" maxWidth={560}
-      title="Raise Purchase Indent" subtitle={req ? `${rows.length} material(s) for ${req.request_no}` : ''}
-      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} label="Raise Indent" />}>
-      <View>
-        {rows.map((r, i) => (
-          <FormRow key={r.material_id}>
-            <View style={{ flex: 1.3, justifyContent: 'center', paddingBottom: 12 }}>
-              <Text style={s.item}>{r.material_name}</Text>
-              <Text style={s.sub}>{`short ${qtyText(r.short, r.unit)} · in stock ${qtyText(r.in_stock, r.unit)}`}</Text>
-            </View>
-            <FormField label={`Buy (${r.unit}) *`} numeric value={r.qty} onChangeText={(t) => setRows((rs) => rs.map((x, j) => (j === i ? { ...x, qty: t } : x)))} error={errors[i]} />
-          </FormRow>
-        ))}
-        <FormRow>
-          <DateField label="Required by" value={date} onChangeText={setDate} />
-          <FormField label="Remarks" value={remarks} onChangeText={setRemarks} maxLength={255} />
-        </FormRow>
-        <InfoBox tone="ok" text="The indent is created as Pending approval in Purchase > Indent (department Production). Materials you did not tick stay pending." />
-        <ErrorBox text={err} />
-      </View>
-    </ModalShell>
   );
 }
 

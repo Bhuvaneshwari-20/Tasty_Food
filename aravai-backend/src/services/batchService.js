@@ -365,7 +365,7 @@ const [recFlags] = await pool.query('SELECT material_id, needs_filtering, proces
     const id = r.insertId;
           if (BATCH_LAB_REQUIRED) await conn.query('UPDATE batch_master SET lab_gate = 1 WHERE id = ?', [id]);
     await conn.query('UPDATE batch_master SET lab_snapshot = ? WHERE id = ?', [JSON.stringify(labSnap), id]);
-    // linked before the materials are issued: the request checks the kg and that every ingredient is in stock (409 otherwise) and the whole save is rolled back
+    // linked before the materials are issued: when anything fails after this, the whole save is rolled back
     const requestNo = requestId ? await productionRequests.linkBatch(conn, requestId, { id, product_id: productId, planned_kg: total }, userId) : null;
     const alerts = [];
     for (const i of items) {
@@ -375,7 +375,7 @@ const [recFlags] = await pool.query('SELECT material_id, needs_filtering, proces
       const st = await stock.postTxn(conn, {
         material_id: i.material_id, direction: 'OUT', txn_type: 'ISSUE', qty: r3(i.quantity_kg * unitFactor(byId.get(i.material_id).unit)), txn_date: v.date(),
         issue_type: 'PRODUCTION', purpose: `Batch ${batchNo} - batching`, reference_type: 'BATCH', reference_no: batchNo,
-        batch_id: id, entered_by: userId, skip_lot_sync: !!planLots,
+        batch_id: id, entered_by: userId, skip_lot_sync: !!planLots, allow_negative: true,
       });
       if (st.low_stock_alert) alerts.push(st.low_stock_alert);
       const [bd] = await conn.query(
@@ -389,6 +389,7 @@ const [recFlags] = await pool.query('SELECT material_id, needs_filtering, proces
           material_id: i.material_id,
           stock_txn_id: st.txn_id
         });
+        await lots.reconcile(conn, i.material_id);   // used more than the plan's lots: the other lots follow the stock
       }
       if (i.lines) {
         await conn.query('INSERT INTO batching_detail_bags (batching_detail_id, bags, weight_per_bag, qty_kg, sort_order) VALUES ?',

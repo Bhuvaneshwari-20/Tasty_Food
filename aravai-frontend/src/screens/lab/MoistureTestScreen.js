@@ -8,12 +8,15 @@ import SamplePanel from './SamplePanel';
 import ProcessExcelButtons from '../../components/lab/ProcessExcelButtons';
 
 export default function MoistureTestScreen() {
+  const [page, setPage] = useState(false);   // a test is open as a full page: the title bar is hidden
   const [turn, setTurn] = useState(0);   // +1 after an Excel import: the sample list loads again
   return (
     <View style={s.wrap}>
+      <View style={page && { display: 'none' }}>
       <PageToolbar icon="water-percent" title="Moisture Test" desc="Post-batch moisture of the raw material. Approve it before Filtering / Roasting. Purchase moisture is under Purchase > Raw Material Lab Test"
         actions={<ProcessExcelButtons process="MOISTURE" onDone={() => setTurn((n) => n + 1)} />} />
-      <SamplePanel key={turn} fixedStage="POST_BATCH" />
+      </View>
+      <SamplePanel key={turn} fixedStage="POST_BATCH" onPage={setPage} />
     </View>
   );
 }

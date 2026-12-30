@@ -1,14 +1,12 @@
 // Customer master + balance (opening balance + invoices - receipts - REFUND / CREDIT credit notes).
 //   customer_type (CUSTOMER / AGENCY / WHOLESALE / DISTRIBUTOR / RETAIL), credit_limit (0 = no limit), pan_number (from the GSTIN)
-//   creditCheck(): accepting an order / making an invoice may not push the balance above the credit limit
-//                  (a user with the sales order 'approve' right may override).
+//   the credit limit is optional and only for information: it never stops an order or an invoice (creditCheck() gives a note)
 const { pool, withTransaction } = require('../config/db');
 const { nextNumber } = require('../utils/numbering');
 const { audit } = require('../utils/audit');
 const AppError = require('../utils/AppError');
 const v = require('../utils/validate');
 const S = require('../utils/salesCommon');
-const { allowed } = require('../utils/access');
 
 // balance of each customer: opening + posted invoices - posted receipts - posted REFUND / CREDIT credit notes
 const BALANCE_SELECT = `
@@ -165,22 +163,15 @@ async function outstandingOf(db, customerId) {
 /**
  * Credit limit check (inside the caller's transaction, after the customer row is locked by the caller or here).
  *   adding   = amount the new order / invoice adds to the balance
- *   override = the user asked to go above the limit; allowed only with the sales order 'approve' right
- * Returns null when within the limit (or no limit), or a warning text when overridden. Throws 409 code CREDIT_LIMIT otherwise.
+ * The limit is only for information: returns null when within the limit (or no limit), otherwise a text. It never stops the order / invoice.
  */
-async function creditCheck(conn, customerId, adding, { user, override, what }) {
+async function creditCheck(conn, customerId, adding, { what }) {
   const [[c]] = await conn.query('SELECT id, credit_limit FROM customers WHERE id = ? FOR UPDATE', [customerId]);
   if (!c || !(Number(c.credit_limit) > 0)) return null;
   const o = await outstandingOf(conn, customerId);
   const after = S.r2(o.outstanding + Number(adding || 0));
   if (after <= o.credit_limit + 0.004) return null;
-  const canOverride = !!user && await allowed(user, 'sales_order', 'approve');
-  const text = `${o.customer_name}: credit limit ${o.credit_limit.toFixed(2)}, outstanding ${o.outstanding.toFixed(2)}. ${what} of ${S.r2(adding).toFixed(2)} takes it to ${after.toFixed(2)}`;
-  if (override && canOverride) return `${text} (credit limit overridden)`;
-  const e = new AppError(`${text}, above the credit limit.${canOverride ? ' Use Override to go ahead.' : ' Ask a user who can accept orders to override.'}`, 409);
-  e.errorCode = 'CREDIT_LIMIT';
-  e.details = { credit_limit: o.credit_limit, outstanding: o.outstanding, adding: S.r2(adding), after, can_override: canOverride };
-  throw e;
+  return `${o.customer_name}: credit limit ${o.credit_limit.toFixed(2)}, outstanding ${o.outstanding.toFixed(2)}. ${what} of ${S.r2(adding).toFixed(2)} takes it to ${after.toFixed(2)}`;
 }
 
 module.exports = { list, getById, create, update, outstandingOf, creditCheck };

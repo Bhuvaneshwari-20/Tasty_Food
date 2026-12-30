@@ -231,7 +231,8 @@ async function checkMaterials(conn, ids) {
   if (mats.length !== ids.length) throw new AppError('One or more materials do not exist');
   for (const m of mats) {
     if (!m.is_active) throw new AppError(`${m.material_name} is inactive`);
-    if (m.unit !== 'KG' && m.unit !== 'GRAM') throw new AppError(`${m.material_name} is in ${m.unit}. Only GRAM or KG materials can be used in a recipe`);
+    // no unit yet = nothing received so far (the unit is chosen at the first receipt): allowed
+    if (m.unit && m.unit !== 'KG' && m.unit !== 'GRAM') throw new AppError(`${m.material_name} is in ${m.unit}. Only GRAM or KG materials can be used in a recipe`);
   }
 }
 
@@ -248,6 +249,8 @@ async function create(body, userId, ip) {
   if (new Set(ids).size !== ids.length) throw new AppError('A material is added twice in this recipe');
   // process path per material (exactly the ticked steps; a material added without any choice defaults to Roasting + Grinding + Blending + Packing)
   const itemOf = new Map(body.ingredients.map((x, n) => [ids[n], normItem(x, null)]));
+  // kg of the material for 1 kg of product, as typed (Product Preparation checks the stock with it)
+  const qtyOf = new Map(body.ingredients.map((x, n) => [ids[n], x && typeof x === 'object' ? v.num(x.quantity_kg, 'Quantity', SCHEMA_QTY) : 0]));
 
   return withTransaction(async (conn) => {
     const [prod] = await conn.query('SELECT id, is_active FROM product_master WHERE id = ? FOR UPDATE', [productId]);
@@ -264,18 +267,18 @@ async function create(body, userId, ip) {
       if (!fresh.length) throw new AppError('These materials are already in this product\'s recipe', 409);
       await checkMaterials(conn, fresh);
       const next = [...before.ingredients.map((i) => ({ material_id: i.material_id, quantity_kg: i.quantity_kg, percentage: i.percentage, process_type: i.process_type, roast_type: i.roast_type || null, needs_blending: blendFlag(i) ? 1 : 0, flow: flowOf(i) })),
-        ...fresh.map((id) => ({ material_id: id, quantity_kg: 0, percentage: 0, ...itemOf.get(id) }))];
+        ...fresh.map((id) => ({ material_id: id, quantity_kg: qtyOf.get(id), percentage: 0, ...itemOf.get(id) }))];
       return saveNewVersion(conn, before, next, userId, ip, remarks);
     }
 
     await checkMaterials(conn, ids);
     const no = await nextNumber(conn, 'RECIPE');
-    // base quantity / filtering stages / ingredient quantity are not used any more -> stored as 0
+    // base quantity / filtering stages are not used any more -> stored as 0
     const [r] = await conn.query(
       `INSERT INTO recipe_master (recipe_no, product_id, version_no, base_quantity_kg, default_filter_stages, remarks, created_by)
        VALUES (?,?,1,0,0,?,?)`, [no, productId, remarks, userId]);
     await conn.query('INSERT INTO recipe_details (recipe_id, material_id, quantity_kg, percentage, needs_filtering, process_type, roast_type, needs_blending, needs_roasting, needs_grinding, needs_packing) VALUES ?',
-      [ids.map((id) => { const it = itemOf.get(id); return [r.insertId, id, 0, 0, it.process_type !== 'ROAST_ONLY' ? 1 : 0, it.process_type, it.roast_type || null, it.needs_blending, it.flow.R ? 1 : 0, it.flow.G ? 1 : 0, it.flow.P ? 1 : 0]; })]);
+      [ids.map((id) => { const it = itemOf.get(id); return [r.insertId, id, qtyOf.get(id), 0, it.process_type !== 'ROAST_ONLY' ? 1 : 0, it.process_type, it.roast_type || null, it.needs_blending, it.flow.R ? 1 : 0, it.flow.G ? 1 : 0, it.flow.P ? 1 : 0]; })]);
     // first version: every production lab test starts OFF (choose them in Recipe Management > Lab tests); rows are written so the
     // start-up seed (old settings) never touches a recipe made after the change
     await require('./recipeLabService').copy(conn, -1, r.insertId, userId);

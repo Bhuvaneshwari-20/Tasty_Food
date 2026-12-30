@@ -209,16 +209,15 @@ async function create(body, user, ip) {
       priced.push(pr);
     }
     const t = S.invoiceTotals(priced, o.tax_type);
-    // credit limit: counted before this invoice is added to the balance
+    // credit limit: only kept in the audit log, it never stops the invoice (counted before this invoice is added to the balance)
     const creditWarning = await customers.creditCheck(conn, o.customer_id, t.total_amount,
       { user: typeof user === 'object' ? user : null, override, what: 'This invoice' });
-    if (creditWarning) warnings.push(creditWarning);
     await conn.query(
       `UPDATE sales_invoices SET sub_total=?, cgst_amount=?, sgst_amount=?, igst_amount=?, gst_total=?, round_off=?, total_amount=?, cost_value=? WHERE id=?`,
       [t.sub_total, t.cgst, t.sgst, t.igst, t.gst_total, t.round_off, t.total_amount, S.r2(costTotal), invoiceId]);
     const orderStatus = await orders.refreshDelivery(conn, orderId);
     await audit({ userId, action: 'CREATE', table: 'sales_invoices', recordId: invoiceId,
-      newValues: { invoice_no: no, order_id: orderId, total: t.total_amount, lines: want.map((x) => ({ order_detail_id: x.l.id, qty: x.qty, free: x.free })), warnings }, ip }, conn);
+      newValues: { invoice_no: no, order_id: orderId, total: t.total_amount, lines: want.map((x) => ({ order_detail_id: x.l.id, qty: x.qty, free: x.free })), warnings, credit_note: creditWarning }, ip }, conn);
     return { ...(await getById(invoiceId, conn)), order_status: orderStatus, warnings };
   });
 }

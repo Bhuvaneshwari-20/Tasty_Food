@@ -18,17 +18,18 @@ async function lookups() {
   const [customers] = await pool.query(
     `SELECT id, customer_code, customer_name, customer_type, mobile, city, state, gstin, tax_type, credit_days, credit_limit, address FROM customers WHERE is_active = 1 ORDER BY customer_name`);
   const [packs] = await pool.query(
-    `SELECT r.id AS packing_rate_id, r.sku_code, r.packing_size_label, r.weight_grams, r.mrp, r.pcs_per_bundle, r.bag_rate, p.id AS product_id, p.product_name, p.product_code, p.gst_percent, ${S.HSN_SQL} AS hsn_code,
-            f.buy_qty AS free_buy_qty, f.free_qty AS free_give_qty
-       FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id LEFT JOIN free_pcs_rules f ON f.packing_rate_id = r.id
+    `SELECT r.id AS packing_rate_id, r.sku_code, r.packing_size_label, r.weight_grams, r.mrp, r.pcs_per_bundle, r.bag_rate, p.id AS product_id, p.product_name, p.product_code, p.gst_percent, ${S.HSN_SQL} AS hsn_code
+       FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id
       WHERE r.is_active = 1 AND p.is_active = 1 ORDER BY p.product_name, r.weight_grams`);
   const stock = await fg.availableByRate(pool, packs.map((x) => x.packing_rate_id));
   const [products] = await pool.query(
     `SELECT p.id, p.product_code, p.product_name,
             (SELECT COUNT(*) FROM recipe_master r WHERE r.product_id = p.id AND r.is_active = 1) AS has_recipe
        FROM product_master p WHERE p.is_active = 1 ORDER BY p.product_name`);
+  const [freeRules] = await pool.query('SELECT customer_id, packing_rate_id, buy_qty, free_qty FROM customer_free_rules');
   return {
     customers,
+    free_rules: freeRules, // customer-wise free packets: the order form fills them after the customer is selected
     packs: packs.map((x) => ({ ...x, weight_grams: Number(x.weight_grams), mrp: Number(x.mrp), pcs_per_bundle: Number(x.pcs_per_bundle) || null, bag_rate: Number(x.bag_rate) || 0, gst_percent: Number(x.gst_percent), in_stock: stock.get(x.packing_rate_id) || 0 })),
     products: products.map((p) => ({ ...p, has_recipe: Number(p.has_recipe) > 0 })),
     payment_modes: S.PAYMENT_MODES, tax_types: S.TAX_TYPES, customer_types: S.CUSTOMER_TYPES, free_value_per_bag: S.FREE_VALUE_PER_BAG,

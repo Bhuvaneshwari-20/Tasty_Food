@@ -136,6 +136,10 @@ function SheetRow({ item, row, errors, wide, onChange, onLine, onAddLine, onRemo
       </View>
       {extra.length > 0 && <Text style={t.matTotal}>{`Total ${item.material_name}: ${fmt(Number(row.qty) || 0)} kg`}</Text>}
       {!!(errors.bags || errors.wt || errors.qty || errors.photo) && <Text style={t.err}>{errors.qty || errors.bags || errors.wt || errors.photo}</Text>}
+      {/* more than the stock is accepted, it is only pointed out */}
+      {Number(row.qty) > stockKg(item) + 0.0005 && !errors.qty && (
+        <Text style={t.over}>{`${fmt(r3(Number(row.qty) - Math.max(stockKg(item), 0)))} kg more than the stock. You can save; stock will show ${fmt(r3(stockKg(item) - Number(row.qty)))} kg until the receipt is entered.`}</Text>
+      )}
       {/* kept mounted once opened, so a verified photo is not lost when the panel is closed */}
       {panel !== undefined && (
         <View style={panel === 'open' ? { marginTop: 8 } : { display: 'none' }}>
@@ -154,6 +158,7 @@ const t = StyleSheet.create({
   factL: { fontSize: 11.5, fontWeight: '700', color: COLORS.grey, marginLeft: 5, marginRight: 6 },
   factV: { flex: 1, fontSize: 12.5, fontWeight: '800', color: COLORS.text },
 
+  over: { fontSize: 12.5, fontWeight: '700', color: COLORS.warn, marginTop: 6 },
   head: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.greyBg, borderRadius: 8, paddingVertical: 8, paddingHorizontal: 10, marginBottom: 4 },
   th: { fontSize: 11.5, fontWeight: '900', letterSpacing: 0.6, color: COLORS.grey },
   row: { borderBottomWidth: 1, borderBottomColor: COLORS.border, paddingVertical: 12, paddingHorizontal: 6 },
@@ -208,7 +213,7 @@ function PreSensoryResult({ plan }) {
               <View key={a.id} style={t.factWrap}>
                 <Fact icon="package-variant" label="Lot" value={a.lot_no} />
                 <Fact icon="scale-balance" label="Sample" value={smp ? `${fmt(smp.sample_qty)} ${smp.sample_unit === 'GRAM' ? 'g' : 'kg'}` : 'Not taken'} />
-                <Fact icon="water-percent" label="Moisture" value={l.moisture_pct != null ? `${l.moisture_pct} %` : 'Not checked'} />
+                <Fact icon="water-percent" label="Moisture" value={(l.moisture || l).moisture_pct != null ? `${(l.moisture || l).moisture_pct} %` : 'Not checked'} />
                 <Fact icon="pot-steam-outline" label="Cooking" value={l.observations || 'Not recorded'} />
                 <Fact icon={ok ? 'check-decagram' : l.rejected ? 'close-octagon-outline' : 'clock-outline'} label="Approval"
                   value={l.approved_at ? `${l.rejected ? 'Rejected' : 'Approved'} by ${l.approved_by || '-'}` : `${String(l.result || 'PENDING').replace(/_/g, ' ')} · not approved`}
@@ -435,11 +440,6 @@ setRemoved({}); setPairs([]);
             if (needsPlan && !planId) e.plan = 'Select the pre sensory plan (approved Pre Sensory Process)';
       if (plan) {
         if (!plan.ready) e.plan = `${PLAN_TEXT[plan.lab_state] || 'Pre Sensory Process not approved'}. Batching cannot start`;
-            plan.items.forEach((i) => {
-          if (removed[i.material_id]) return;
-          const q = Number((rows[i.material_id] || {}).qty) || 0;
-          if (q > Number(i.max_batch_kg) + 0.0005) e[`m${i.material_id}qty`] = `Only ${fmt(i.max_batch_kg)} kg is available in the checked stock lot(s)`;
-        });
       }
       // every material of the batch must be completely filled: bags, kg/bag and weighed qty
       active.forEach((i) => {
@@ -449,7 +449,6 @@ setRemoved({}); setPairs([]);
         if (!(Number(x.bags) >= 1)) e[`${k}bags`] = 'Enter number of bags';
         if (!(Number(x.wt) > 0)) e[`${k}wt`] = 'Enter weight per bag';
         if (!x.qty || !(Number(x.qty) > 0)) e[`${k}qty`] = 'Enter weighed qty';
-        else if (Number(x.qty) > stockKg(i) + 0.0005) e[`${k}qty`] = `Only ${fmt(stockKg(i))} kg in stock`;
         if (multi && (x.extra || []).some((l) => !(Number(l.bags) >= 1) || !(Number(l.wt) > 0))) { e[`${k}qty`] = 'Fill bags and kg/bag in every bag size line'; e[`${k}lines`] = true; }
       });
       if (!e.total && !(total > 0)) e.total = 'Enter the quantity for every material';

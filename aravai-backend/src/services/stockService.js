@@ -54,7 +54,9 @@ async function postTxn(conn, t) {
   const qty = Number(t.qty);
   if (!Number.isFinite(qty) || qty <= 0) throw new AppError('Quantity must be greater than 0');
   const isIn = t.direction === 'IN';
-  const closing = r3(isIn ? opening + qty : opening - qty);
+   const closing = r3(isIn ? opening + qty : opening - qty);
+  // allow_negative: only Batching sends it. More can be weighed than the stock shows; the stock then goes below 0 until the receipt / GRN is entered.
+
   if (closing < 0) {
     throw new AppError(`Insufficient stock for ${m.material_name}. Available: ${opening} ${m.unit}, required: ${qty} ${m.unit}`);
   }
@@ -239,7 +241,7 @@ async function updateReceipt(idRaw, body, userId, ip) {
         'SELECT id, opening_stock, closing_stock FROM material_stock_transactions WHERE material_id = ? AND id > ? ORDER BY id FOR UPDATE', [old.material_id, id]);
       const newCurrent = round(Number(m.current_stock) + delta);
       const bad = later.some((r) => round(Number(r.opening_stock) + delta) < 0 || round(Number(r.closing_stock) + delta) < 0);
-      if (newCurrent < 0 || bad) {
+          if (delta < 0 && (newCurrent < 0 || bad)) {   // adding to a receipt is always fine, also while the stock is below 0
         throw new AppError(`Cannot reduce this receipt: later issues of ${m.material_name} already used this stock. Use Stock Correction instead.`);
       }
       if (later.length) {

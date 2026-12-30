@@ -424,6 +424,17 @@ module.exports = async function ensureSales(pool, log = console) {
       updated_by      INT UNSIGNED NULL,
       updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
     ) ${TAIL}`);
+  // free packets are given customer-wise: one rule per customer + pack size (free_pcs_rules above is no longer read). No row = no free packets for that customer
+  await create('customer_free_rules', `
+    CREATE TABLE customer_free_rules (
+      customer_id     INT UNSIGNED NOT NULL,
+      packing_rate_id INT UNSIGNED NOT NULL,
+      buy_qty         INT UNSIGNED NOT NULL,
+      free_qty        INT UNSIGNED NOT NULL,
+      updated_by      INT UNSIGNED NULL,
+      updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      PRIMARY KEY (customer_id, packing_rate_id)
+    ) ${TAIL}`);
   await addCol('sales_dispatches', 'eway_no', 'VARCHAR(12) NULL');
   await addCol('sales_dispatches', 'eway_date', 'DATE NULL');
   await addCol('sales_dispatches', 'eway_valid_until', 'DATE NULL');

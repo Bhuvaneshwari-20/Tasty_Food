@@ -154,7 +154,10 @@ async function restoreForBatch(conn, { batch_id, material_id, qty }) {
     await conn.query('UPDATE batch_lot_usage SET returned_qty = returned_qty + ? WHERE id = ?', [back, u.id]);
     left = r3(left - back);
   }
-  if (left > EPS) await addToOpening(conn, material_id, left); // batch made before lot tracking
+   // more came back than was taken from lots: a batch made before lot tracking, or one that used more than the stock.
+  // The lots are made to add up to the stock again (the stock itself is already corrected), so nothing appears twice.
+  if (left > EPS) await reconcile(conn, material_id);
+
 }
 
 // lab sample: takes the quantity out of ONE specific lot (never FIFO), refuses to go below zero

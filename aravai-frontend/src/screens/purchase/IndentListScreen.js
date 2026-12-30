@@ -1,10 +1,13 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { useAuth } from '../../AuthContext';
 import { useUi } from '../../ui';
 import usePagedList from '../../hooks/usePagedList';
 import useDebounce from '../../hooks/useDebounce';
+import api, { errMsg } from '../../api';
+import LoadingView from '../../components/LoadingView';
+import EmptyView from '../../components/EmptyView';
 import PageToolbar from '../../components/PageToolbar';
 import Badge from '../../components/Badge';
 import DataTable, { CellMain, CellSub } from '../../components/ui/DataTable';
@@ -25,7 +28,7 @@ const GROUPS = [
 const TYPE_COLOR = { RAW_MATERIAL: '#A8670A', MACHINE: '#4A5568', OTHER: '#6D4FA3' };
 const plural = (n, w) => `${n} ${w}${n > 1 ? 's' : ''}`;
 
-export default function IndentListScreen({ navigation }) {
+export default function IndentListScreen({ navigation, route }) {
   const { can } = useAuth();
   const { toast } = useUi();
   const [search, setSearch] = useState('');
@@ -39,6 +42,24 @@ export default function IndentListScreen({ navigation }) {
     if (first.current) { first.current = false; return; }
     list.silentReload();
   }, [list.silentReload]));
+
+  // opened from Product Preparation (params productionId, materialIds "1,8"): the new indent form takes the whole page, filled with the short materials of that request
+  const [from, setFrom] = useState(null);         // { id, ids }
+  const [request, setRequest] = useState(null);
+  const [reqErr, setReqErr] = useState('');
+  const { productionId, materialIds } = route?.params || {};
+  useEffect(() => {
+    if (!productionId) return;
+    navigation.setParams({ productionId: undefined, materialIds: undefined });   // once: a refresh shows the normal list
+    setFrom({ id: Number(productionId), ids: String(materialIds || '').split(',').map(Number).filter(Boolean) });
+  }, [productionId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const loadRequest = useCallback(async () => {
+    if (!from) return;
+    setReqErr('');
+    try { setRequest((await api.get(`/sales/production/${from.id}`)).data.data); } catch (e) { setReqErr(errMsg(e)); }
+  }, [from]);
+  useEffect(() => { setRequest(null); loadRequest(); }, [loadRequest]);
+  useFocusEffect(useCallback(() => () => setFrom(null), []));   // another menu was opened: the list is back next time
 
   const typeOf = (it) => INDENT_TYPES.find((x) => x.value === it.indent_type);
   const extra = (it) => [
@@ -58,6 +79,19 @@ export default function IndentListScreen({ navigation }) {
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>{statusBadge(it)}{extra(it)}</View>
     ) },
   ];
+
+  if (from) {
+    const back = () => navigation.navigate('ProductionRequestDetail', { id: from.id });
+    if (reqErr) return <EmptyView error={reqErr} onRetry={loadRequest} />;
+    if (!request) return <LoadingView />;
+    const short = request.check.ingredients.filter((i) => i.procurement_status === 'SHORTAGE_PENDING');
+    if (!short.length) return <EmptyView icon="clipboard-check-outline" title="No indent needed" message={`No material of ${request.request_no} is short without an indent`} />;
+    const asked = short.filter((i) => from.ids.includes(i.material_id));
+    return (
+      <IndentFormModal key={request.id} visible production={{ ...request, rows: asked.length ? asked : short, short }} onDismiss={back}
+        onSaved={(r) => { toast(`Indent ${r.raised_indent.indent_no} saved, waiting for approval`); list.reload(); navigation.navigate('IndentDetail', { id: r.raised_indent.id }); }} />
+    );
+  }
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>

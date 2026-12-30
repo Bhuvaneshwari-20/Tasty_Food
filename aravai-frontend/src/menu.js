@@ -136,12 +136,14 @@ modules: ['indent', 'quotation', 'purchase_order', 'grn', 'quality_check', 'raw_
       'sales_dashboard',
       'customer',
       'sales_order',
-      'order_tracking',
       'production_request',
       'sales_invoice',
       'sales_dispatch',
-      'sales_return',
+      // 'sales_return',
+      'order_tracking',
+      'order_dispatch',
       'customer_receipt'
+
     ]
   },
   {

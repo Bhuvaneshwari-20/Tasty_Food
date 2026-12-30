@@ -102,7 +102,7 @@ export default function ProductionRequestFormModal({ visible, order, onDismiss, 
 
   return (
     <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="pot-steam-outline" maxWidth={640}
-      title="Start Product Preparation" subtitle={order ? `For order ${order.order_no} · ${order.customer_name}` : 'Make a product for stock'}
+      title={order ? 'Product Preparation for Sales Order' : 'Direct Product Preparation'} subtitle={order ? `For order ${order.order_no} · ${order.customer_name}` : 'Make a product for stock, without a sales order'}
       footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} label="Create Production Request" disabled={!!order && !rows.length} />}>
       <View>
         {order ? (

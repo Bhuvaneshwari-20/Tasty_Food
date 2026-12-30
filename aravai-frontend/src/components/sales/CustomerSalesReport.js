@@ -9,7 +9,9 @@ import DateField from '../DateField';
 import SelectField from '../SelectField';
 import FilterChips from '../FilterChips';
 import EmptyView from '../EmptyView';
+import OrdersFreeView from './OrdersFreeView';
 import { downloadXlsx } from '../../xlsx';
+import { salesStatusOf } from '../../sales';
 import { COLORS, FONT, money } from '../../theme';
 
 // Customer-wise sales (posted invoices). Every tab on the screen is one tab at the bottom of the Excel file: both come from buildTabs().
@@ -89,19 +91,57 @@ export function buildTabs(d, withFree) {
   });
   if (given.length) freeRows.push({ b: 1, c: ['Overall total', '', '', ...freeCells(given)] });
 
+  // 8) free pieces per customer, most free first
+  const freeCustRows = groupBy(given, (r) => r.customer_id).map((l) => ({ c: [name(l[0].customer_id), ...freeCells(l)] })).sort((a, b) => b.c[2] - a.c[2]);
+  if (given.length) freeCustRows.push({ b: 1, c: ['Total', ...freeCells(given)] });
+
+  // 9) SKU report: every pack size sold in the period, highest sales first (sales = taxable, without GST)
+  const taxable = (l) => r2(sum(l, (r) => r.taxable));
+  const share = (x, all) => (all > 0 ? Math.round((x / all) * 1000) / 10 : 0);
+  const allSales = taxable(d.rows);
+  const skuRows = groupBy(d.rows, (r) => r.packing_rate_id).sort((a, b) => taxable(b) - taxable(a))
+    .map((l, i) => ({ c: [i + 1, l[0].sku_code, l[0].product_name, sizeName(l[0].weight_grams), paid(l), free(l), r3(paidKg(l) + freeKg(l)), new Set(l.map((r) => r.customer_id)).size, taxable(l), share(taxable(l), allSales)] }));
+  if (skuRows.length) skuRows.push({ b: 1, c: ['', 'Total', '', '', paid(d.rows), free(d.rows), r3(paidKg(d.rows) + freeKg(d.rows)), byCust.length, allSales, 100] });
+
+  // 10) top customers: highest purchase first
+  const billed = (l) => r2(sum(l, (i) => i.sub_total));
+  const allBilled = billed(d.invoices);
+  const topRows = groupBy(d.invoices, (i) => i.customer_id).sort((a, b) => billed(b) - billed(a)).map((inv, i) => {
+    const l = d.rows.filter((r) => r.customer_id === inv[0].customer_id);
+    return { c: [i + 1, name(inv[0].customer_id), (C.get(inv[0].customer_id) || {}).city || '', inv.length, paid(l), free(l), r3(paidKg(l) + freeKg(l)), billed(inv), r2(sum(inv, (x) => x.total_amount)), share(billed(inv), allBilled)] };
+  });
+  if (topRows.length) topRows.push({ b: 1, c: ['', 'Total', '', d.invoices.length, paid(d.rows), free(d.rows), r3(paidKg(d.rows) + freeKg(d.rows)), allBilled, r2(sum(d.invoices, (x) => x.total_amount)), 100] });
+
+  // 11) orders taken (invoiced or not): ordered + free packets of every order, with a total per customer
+  const ordered = d.orders || [];
+  // a closed order gives nothing more, so nothing of it is still to give
+  const toGive = (l) => sum(l, (r) => (r.status === 'CLOSED' ? 0 : Math.max(r.free_pcs - r.free_given, 0)));
+  const orderCells = (l) => [paid(l), free(l), paid(l) + free(l), sum(l, (r) => r.free_given), toGive(l)];
+  const orderCount = (l) => { const x = new Set(l.map((r) => r.order_id)).size; return `${x} order${x === 1 ? '' : 's'}`; };
+  const orderRows = [];
+  groupBy(ordered, (r) => r.customer_id).sort((a, b) => name(a[0].customer_id).localeCompare(name(b[0].customer_id))).forEach((l) => {
+    l.forEach((r) => orderRows.push({ c: [name(r.customer_id), r.order_no, dmy(r.order_date), r.product_name, sizeName(r.weight_grams), ...orderCells([r]), salesStatusOf('order', r.status).label] }));
+    orderRows.push({ b: 1, c: [`${name(l[0].customer_id)} total`, orderCount(l), '', '', '', ...orderCells(l), ''] });
+  });
+  if (ordered.length) orderRows.push({ b: 1, c: ['Overall total', orderCount(ordered), '', '', '', ...orderCells(ordered), ''] });
+
   return [
+    { key: 'orders', label: 'Orders + free', rows: orderRows, cols: [T('Customer'), T('Order'), T('Date'), T('Product'), T('Pack'), P('Ordered pcs'), P('Free pcs'), P('Total pcs'), P('Free given'), P('Free to give'), T('Status')] },
     { key: 'cust', label: 'Customer total', rows: customers, cols: [T('Customer'), T('Place'), T('GSTIN'), P('Invoices'), P('Sold pcs'), P('Free pcs'), K('Sold kg'), K('Free kg'), K('Total kg'), M('Taxable'), M('Bill amount'), K('Returned kg')] },
+    { key: 'top', label: 'Top customers', rows: topRows, cols: [T('Rank'), T('Customer'), T('Place'), P('Invoices'), P('Sold pcs'), P('Free pcs'), K('Total kg'), M('Taxable'), M('Bill amount'), P('Share %')] },
+    { key: 'sku', label: 'SKU report', rows: skuRows, cols: [T('Rank'), T('SKU'), T('Product'), T('Pack'), P('Sold pcs'), P('Free pcs'), K('Total kg'), P('Customers'), M('Taxable'), P('Share %')] },
     { key: 'kg', label: 'Product kg', rows: kgRows, cols: [T('Customer'), T('Product'), ...sizes.map((g) => K(sizeName(g))), K('Total kg')] },
     { key: 'pcs', label: 'Product pcs', rows: pcsRows, cols: [T('Customer'), T('Product'), T('Pack'), P('Sold pcs'), P('Free pcs'), P('Total pcs'), K('Kg')] },
     { key: 'size', label: 'Overall gram', rows: sizeRows, cols: [T('Pack'), P('Sold pcs'), P('Free pcs'), P('Total pcs'), K('Kg')] },
     { key: 'b2b', label: 'B2B', rows: invRows(true), cols: [T('Invoice'), T('Date'), T('Customer'), T('GSTIN'), ...taxCols] },
     { key: 'b2c', label: 'B2C', rows: invRows(false), cols: [T('Invoice'), T('Date'), T('Customer'), ...taxCols] },
     { key: 'free', label: 'Free pcs', rows: freeRows, cols: [T('Product'), T('Pack'), T('Customer'), P('Sold pcs'), P('Free pcs'), K('Free kg'), M('Free value')] },
+    { key: 'freecust', label: 'Free by customer', rows: freeCustRows, cols: [T('Customer'), P('Sold pcs'), P('Free pcs'), K('Free kg'), M('Free value')] },
   ];
 }
 
 const show = (v, k) => (typeof v !== 'number' ? v : k === 'money' ? money(v) : v === 0 ? '-' : v.toLocaleString('en-IN', { maximumFractionDigits: 3 }));
-const widthOf = (c) => (c.k ? (c.k === 'money' ? 126 : 96) : { Customer: 210, Product: 180, GSTIN: 164, Invoice: 140 }[c.t] || 104);
+const widthOf = (c) => (c.k ? (c.k === 'money' ? 126 : 96) : { Customer: 210, Product: 180, GSTIN: 164, Invoice: 140, SKU: 150, Rank: 64, Order: 150, Status: 140 }[c.t] || 104);
 
 function Table({ tab }) {
   const cell = (c, i, v, head, bold) => (
@@ -129,7 +169,7 @@ export default function CustomerSalesReport() {
   const [from, setFrom] = useState(ymd(new Date(now.getFullYear(), now.getMonth(), 1)));
   const [to, setTo] = useState(ymd(now));
   const [customerId, setCustomerId] = useState('');
-  const [tab, setTab] = useState('cust');
+  const [tab, setTab] = useState('orders');
   const [withFree, setWithFree] = useState(false);
   const [d, setD] = useState(null);
   const [error, setError] = useState('');
@@ -171,13 +211,13 @@ export default function CustomerSalesReport() {
           </Pressable>
         )}
       </View>
-      <FilterChips value={tab} onChange={setTab} options={(tabs.length ? tabs : [{ key: 'cust', label: 'Customer total' }]).map((t) => ({ value: t.key, label: t.label }))} />
+      <FilterChips value={tab} onChange={setTab} options={(tabs.length ? tabs : [{ key: 'orders', label: 'Orders + free' }]).map((t) => ({ value: t.key, label: t.label }))} />
       {tab === 'kg' && (
         <FilterChips value={withFree} onChange={setWithFree} options={[{ value: false, label: 'Sold only' }, { value: true, label: 'Sold + free' }]} />
       )}
       {loading && <ActivityIndicator color={COLORS.primary} style={{ margin: 12 }} />}
-      {error ? <EmptyView error={error} onRetry={() => setTick((x) => x + 1)} /> : now2 ? <Table tab={now2} /> : null}
-      {!!d && <Text style={s.note}>{tab === 'b2b' ? 'Customers with a GSTIN.' : tab === 'b2c' ? 'Customers without a GSTIN.' : tab === 'cust' ? 'From posted invoices. Returned kg is shown separately and is not taken off the sales.' : 'From posted invoices. Stall sales are in Stall Reports.'}</Text>}
+      {error ? <EmptyView error={error} onRetry={() => setTick((x) => x + 1)} /> : now2 && tab === 'orders' ? <OrdersFreeView orders={d.orders || []} customers={d.customers} /> : now2 ? <Table tab={now2} /> : null}
+      {!!d && <Text style={s.note}>{tab === 'orders' ? 'By order date, also orders not invoiced yet. Rejected and cancelled orders are left out. Free given = already invoiced.' : tab === 'b2b' ? 'Customers with a GSTIN.' : tab === 'b2c' ? 'Customers without a GSTIN.' : tab === 'cust' ? 'From posted invoices. Returned kg is shown separately and is not taken off the sales.' : 'From posted invoices. Stall sales are in Stall Reports.'}</Text>}
     </ScrollView>
   );
 }

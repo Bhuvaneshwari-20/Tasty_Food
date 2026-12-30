@@ -1,22 +1,26 @@
-// New Pre Sensory Plan (before Batching). Three tabs that are filled at the same time - switching tabs never loses what was typed:
+// New Pre Sensory Plan (before Batching). Three steps on the left, the open step on the right - switching steps never loses what was typed:
 //   Sample (g)      : raw materials of the recipe + sample grams (taken out of stock when the plan is saved, oldest lot first)
 //   Cooking process : cooking / sensory observations of each material
 //   Moisture check  : empty dish, dish + sample before oven, dish + sample after oven -> moisture % worked out live
 // Saving creates the plan, a NEW lab test for every lot (never reused from purchase or an earlier plan), deducts the samples and stores
-// the observations / weights. The result stays PENDING: PASS is chosen later in "Open test" and then needs approval.
+// the observations / weights. Pass / Fail can be chosen here too: it is saved into the tests right after the plan is made, and when every
+// test is Pass they are sent for approval. What is left open is filled later on the saved plan (PreSensoryPlanPage, same look).
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { View, TextInput, Pressable, StyleSheet } from 'react-native';
-import { Text, ActivityIndicator } from 'react-native-paper';
+import { Text, ActivityIndicator, Button } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import api, { errMsg } from '../api';
 import { moistureCalc } from './lab/labStatus';
 import ModalShell from './ModalShell';
 import SelectField from './SelectField';
-import FormField from './FormField';
-import SegTabs from './ui/SegTabs';
+import LabField from './lab/LabField';
+import { StepRow, Hold, labStyles as L } from './lab/PurchaseTests';
+import { PassFail, MatLine, CookBox, MoistBoxes } from './lab/PreSensoryParts';
+import { useAuth } from '../AuthContext';
+import useLayout from '../hooks/useLayout';
 import ExcelBar from './lab/ExcelBar';
 import { downloadNewPlan, readNewPlan } from './lab/newPlanExcel';
-import { ErrorBox, InfoBox, Label, ModalFooter } from './FormBits';
+import { ErrorBox, InfoBox } from './FormBits';
 import useOptions from '../hooks/useOptions';
 import { COLORS, fmt } from '../theme';
 
@@ -31,21 +35,11 @@ const fetchRecipe = async (productId) => {
 export const moistPct = (m = {}) => { const c = moistureCalc(m); return c.result ? c.result.moisture_pct : null; };
 const moistError = (m = {}) => moistureCalc(m).error || '';
 
-function Weigh({ label, hint, value, onChange }) {
-  return (
-    <View style={s.wRow}>
-      <View style={{ flex: 1 }}>
-        <Text style={s.wLabel}>{label}</Text>
-        {!!hint && <Text style={s.wHint}>{hint}</Text>}
-      </View>
-      <TextInput value={value || ''} onChangeText={onChange} keyboardType="decimal-pad" placeholder="0.000" placeholderTextColor="#B8A99C" textAlign="right" selectTextOnFocus style={s.wInput} />
-      <Text style={s.wUnit}>g</Text>
-    </View>
-  );
-}
-
 // productId (optional) fixes the product
-export default function PreBatchPlanModal({ visible, onDismiss, onSaved, productId: fixedProduct }) {
+export default function PreBatchPlanModal({ visible, onDismiss, onSaved, productId: fixedProduct, page }) {   // page = fills the screen it is on, no popup
+  const { can } = useAuth();
+  const { isPhone, contentWidth } = useLayout();
+  const split = !!page && contentWidth >= 900;   // steps on the left; smaller screens: steps on top
   const products = useOptions('/products', { active: 'true' }, (p) => ({ value: p.id, label: p.product_name }), visible);
   const [productId, setProductId] = useState(null);
   const [recipe, setRecipe] = useState(null);
@@ -53,6 +47,7 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
   const [rows, setRows] = useState({});     // material_id -> { on, g }
   const [cook, setCook] = useState({});     // material_id -> observations
   const [moist, setMoist] = useState({});   // material_id -> { tare_g, raw_g, dried_g } grams
+  const [res, setRes] = useState({});       // material_id -> { cooking, moisture } : PASS / FAIL, nothing = not finished
   const [tab, setTab] = useState('sample');
   const [notes, setNotes] = useState('');
   const [filled, setFilled] = useState('');   // message after an Excel upload
@@ -63,11 +58,11 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
   const savingRef = useRef(false);
 
   useEffect(() => {
-    if (visible) { setProductId(fixedProduct || null); setRecipe(null); setRows({}); setCook({}); setMoist({}); setNotes(''); setErrors({}); setErr(''); setSaving(false); savingRef.current = false; setTab('sample'); }
+    if (visible) { setProductId(fixedProduct || null); setRecipe(null); setRows({}); setCook({}); setMoist({}); setRes({}); setNotes(''); setErrors({}); setErr(''); setSaving(false); savingRef.current = false; setTab('sample'); }
   }, [visible]); // eslint-disable-line
 
   useEffect(() => {
-    setRecipe(null); setRows({}); setCook({}); setMoist({}); setErrors({}); setLoading(false); setFilled('');
+    setRecipe(null); setRows({}); setCook({}); setMoist({}); setRes({}); setErrors({}); setLoading(false); setFilled('');
     if (!visible || !productId) return undefined;
     let live = true;
     (async () => {
@@ -90,9 +85,15 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
     return () => { live = false; };
   }, [productId, visible]); // eslint-disable-line
 
-  const setRow = (id, patch) => setRows((p) => ({ ...p, [id]: { ...p[id], ...patch } }));
-  const setM = (id, k) => (v) => setMoist((p) => ({ ...p, [id]: { ...p[id], [k]: numeric(v) } }));
+  // typing in a box clears its own error
+  const clear = (...keys) => setErrors((p) => (keys.some((k) => p[k]) ? { ...p, ...Object.fromEntries(keys.map((k) => [k, undefined])) } : p));
+  const setRow = (id, patch) => { setRows((p) => ({ ...p, [id]: { ...p[id], ...patch } })); clear(`m${id}`, 'total'); };
+  const setM = (id, k) => (v) => { setMoist((p) => ({ ...p, [id]: { ...p[id], [k]: numeric(v) } })); clear(`w${id}`); };
   const chosen = useMemo(() => (recipe ? recipe.ingredients.filter((i) => rows[i.material_id] && rows[i.material_id].on) : []), [recipe, rows]);
+  const withMoist = need.pre_sensory_moisture;   // the recipe can switch the moisture test off
+  const mayResult = { cooking: can('lab_pre_cooking', 'create'), moisture: can('lab_pre_moisture', 'create') };
+  const resOf = (id, k) => (res[id] && res[id][k]) || 'PENDING';
+  const setR = (id, k) => (v) => { setRes((p) => ({ ...p, [id]: { ...p[id], [k]: v } })); clear(k === 'cooking' ? `c${id}` : `w${id}`); };
   const cookDone = chosen.length > 0 && chosen.every((i) => (cook[i.material_id] || '').trim());
   const moistDone = chosen.length > 0 && chosen.every((i) => moistPct(moist[i.material_id]) != null);
   const sampleDone = chosen.length > 0 && chosen.every((i) => Number(rows[i.material_id].g) > 0);
@@ -113,11 +114,15 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
         setCook((p) => ({ ...p, ...Object.fromEntries(ids.filter((id) => got[id].cook).map((id) => [id, got[id].cook])) }));
         setMoist((p) => ({ ...p, ...Object.fromEntries(ids.map((id) => { const { g, cook: c, ...m } = got[id]; return [id, { ...p[id], ...m }]; })) }));   // eslint-disable-line no-unused-vars
         setErrors({});
-        setFilled(ids.length ? `${ids.length} material${ids.length > 1 ? 's' : ''} filled from ${file.name}. Check the tabs, then press Save plan & take sample.` : 'The file has no values yet. Fill it and upload again.');
+        setFilled(ids.length ? `${ids.length} material${ids.length > 1 ? 's' : ''} filled from ${file.name}. Check the steps, then press Save plan & take sample.` : 'The file has no values yet. Fill it and upload again.');
       } catch (e) { setErr(e.message); }
     };
     input.click();
   };
+
+  // every test of the plan is Pass: Save also sends them for approval
+  const allPass = chosen.length > 0 && mayResult.cooking && (!withMoist || mayResult.moisture)
+    && chosen.every((i) => resOf(i.material_id, 'cooking') === 'PASS' && (!withMoist || resOf(i.material_id, 'moisture') === 'PASS'));
 
   const save = async () => {
     if (savingRef.current) return;
@@ -129,10 +134,12 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
       if (!(g > 0)) e[`m${i.material_id}`] = 'Enter the sample grams';
       else if (g > stockG(i) + 0.0005) e[`m${i.material_id}`] = `Only ${fmt(stockG(i))} g in stock`;
       const m = moistError(moist[i.material_id]); if (m) e[`w${i.material_id}`] = m;
+      if (resOf(i.material_id, 'cooking') === 'PASS' && !(cook[i.material_id] || '').trim()) e[`c${i.material_id}`] = 'Write the cooking observations first';
+      if (withMoist && !m && resOf(i.material_id, 'moisture') !== 'PENDING' && moistPct(moist[i.material_id]) == null) e[`w${i.material_id}`] = 'Enter the three weights first';
     });
     setErrors(e);
     const keys = Object.keys(e);
-    if (keys.length) { setTab(keys.some((k) => k.startsWith('m') || k === 'total') ? 'sample' : 'moist'); return; }
+    if (keys.length) { setTab(keys.some((k) => k.startsWith('m') || k === 'total') ? 'sample' : keys.some((k) => k.startsWith('c')) ? 'cook' : 'moist'); return; }
     if (!recipe) return;
     savingRef.current = true; setSaving(true); setErr('');
     try {
@@ -145,148 +152,174 @@ export default function PreBatchPlanModal({ visible, onDismiss, onSaved, product
             tare_g: m.tare_g || undefined, raw_g: m.raw_g || undefined, dried_g: m.dried_g || undefined };
         }),
       });
+      // the plan is made and the sample is out of stock. From here a problem never repeats the plan: it is shown on the saved plan.
+      const plan = r.data.data;
+      let notice = '';
+      try {
+        for (const it of plan.items || []) for (const a of it.allocations) for (const k of ['cooking', 'moisture']) {
+          const lab = a.lab[k]; const id = it.material_id;
+          const m = moist[id] || {};
+          const part = k === 'moisture' && [m.tare_g, m.raw_g, m.dried_g].some(Boolean) && moistPct(m) == null;   // first two weights only: kept too
+          if (!lab || !lab.test_id || !mayResult[k] || (resOf(id, k) === 'PENDING' && !part)) continue;
+          await api.put(`/lab-tests/${lab.test_id}/results`, { ...(k === 'moisture' ? m : { observations: (cook[id] || '').trim() }), result: resOf(id, k), submit: allPass })   // eslint-disable-line no-await-in-loop
+            .catch((x) => { throw new Error(`${it.material_name}, ${k === 'cooking' ? 'Cooking' : 'Moisture'}: ${errMsg(x)}`); });
+        }
+      } catch (x) { notice = `The plan is saved, but not every result. ${x.message}`; }
       setSaving(false); savingRef.current = false;
-      onSaved && onSaved(r.data.data);
+      onSaved && onSaved(plan, notice);
     } catch (x) { setErr(errMsg(x)); setSaving(false); savingRef.current = false; }
   };
 
-  const tabs = [
-    { key: 'sample', label: 'Sample (g)', icon: 'scale-balance', badge: chosen.length || '', dot: chosen.length ? (sampleDone ? 'ok' : 'warn') : undefined },
-    { key: 'cook', label: 'Cooking process', icon: 'pot-steam-outline', dot: chosen.length ? (cookDone ? 'ok' : 'grey') : undefined },
-    { key: 'moist', label: 'Moisture check', icon: 'water-percent', dot: chosen.length ? (moistDone ? 'ok' : 'grey') : undefined },
+  const passText = (k) => { const l = chosen.map((i) => resOf(i.material_id, k)); return l.includes('FAIL') ? 'Fail' : l.length && l.every((x) => x === 'PASS') ? 'Pass' : null; };
+  const stepState = (k, done) => { const x = passText(k); return x === 'Fail' ? 'FAIL' : x === 'Pass' || (!mayResult[k] && done) ? 'PASS' : 'PENDING'; };
+  const count = (f) => chosen.filter(f).length;
+  const STEPS = [
+    { key: 'sample', name: 'Sample', done: sampleDone, text: chosen.length ? `${count((i) => Number(rows[i.material_id].g) > 0)} of ${chosen.length} entered` : 'Select the materials' },
+    { key: 'cook', name: 'Cooking process', done: stepState('cooking', cookDone) !== 'PENDING', state: stepState('cooking', cookDone), text: passText('cooking') || (cookDone ? 'Choose Pass or Fail' : `${count((i) => (cook[i.material_id] || '').trim())} of ${chosen.length} · can do later`) },
+    ...(withMoist ? [{ key: 'moist', name: 'Moisture check', done: stepState('moisture', moistDone) !== 'PENDING', state: stepState('moisture', moistDone), text: passText('moisture') || (moistDone ? 'Choose Pass or Fail' : `${count((i) => moistPct(moist[i.material_id]) != null)} of ${chosen.length} · can do later`) }] : []),
   ];
-  const nameRow = (i, right) => (
-    <View style={s.head}>
-      <View style={s.av}><Text style={s.avT}>{String(i.material_name).trim().charAt(0).toUpperCase()}</Text></View>
-      <View style={{ flex: 1, marginLeft: 10 }}>
-        <Text style={s.name} numberOfLines={1}>{i.material_name}</Text>
-        <Text style={s.sub}>{`${i.material_code} · Sample ${rows[i.material_id] && rows[i.material_id].g ? `${rows[i.material_id].g} g` : '-'}`}</Text>
+  const idx = STEPS.findIndex((x) => x.key === tab);
+  const next = STEPS[idx + 1];
+  const errKeys = Object.keys(errors).filter((k) => errors[k]);
+  const bad = (k) => errKeys.some((e) => (k === 'sample' ? e.startsWith('m') || e === 'total' : k === 'cook' ? e.startsWith('c') : e.startsWith('w')));
+  const who = (i) => [i.material_code, Number(rows[i.material_id].g) > 0 ? `Sample ${rows[i.material_id].g} g` : null].filter(Boolean).join(' · ');
+  const side = (
+    <View style={split ? L.side : { marginBottom: 14 }}>
+      <SelectField label="Product *" value={productId} options={products} onChange={setProductId} error={errors.product} disabled={!!fixedProduct} />
+      {!!recipe && (
+        <>
+          <View style={s.recipe}>
+            <MCI name="book-open-variant" size={16} color={COLORS.textSoft} />
+            <View style={{ flex: 1, minWidth: 0, marginLeft: 8 }}>
+              <Text style={s.recipeT}>{`${recipe.recipe_no}${recipe.version_no ? ` v${recipe.version_no}` : ''}`}</Text>
+              <Text style={s.sub}>{[need.pre_sensory ? 'Pre-Sensory required' : 'Pre-Sensory optional', need.pre_sensory_moisture && 'moisture needed for PASS'].filter(Boolean).join(', ')}</Text>
+            </View>
+          </View>
+          <View style={split ? null : L.stWrap} accessibilityRole="tablist">
+            {STEPS.map((x, i) => <StepRow key={x.key} no={i + 1} name={x.name} text={x.text} small={!split} on={tab === x.key} state={bad(x.key) ? 'FAIL' : x.state || (x.done ? 'PASS' : 'PENDING')} onPress={() => setTab(x.key)} />)}
+          </View>
+          <ExcelBar onTemplate={template} onUpload={upload} style={split ? { borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 12, marginTop: 6 } : null} />
+        </>
+      )}
+    </View>
+  );
+
+  const sampleStep = () => (
+    <>
+      <View style={L.card}>
+        {recipe.ingredients.map((i, k) => {
+          const r = rows[i.material_id] || {};
+          const key = `m${i.material_id}`;
+          const locked = need.pre_sensory;
+          return (
+            <View key={i.material_id} style={[s.sampleRow, k === recipe.ingredients.length - 1 && { borderBottomWidth: 0 }]}>
+              <Pressable disabled={locked} onPress={() => setRow(i.material_id, { on: !r.on })} accessibilityRole="checkbox" accessibilityState={{ checked: !!r.on, disabled: locked }} accessibilityLabel={`Test ${i.material_name}`}
+                style={[{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center' }, !r.on && { opacity: 0.6 }]}>
+                {!locked && <MCI name={r.on ? 'checkbox-marked' : 'checkbox-blank-outline'} size={26} color={r.on ? COLORS.primary : COLORS.grey} style={{ marginRight: 10 }} />}
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={s.name} numberOfLines={2}>{i.material_name}</Text>
+                  <Text style={s.sub}>{`${i.material_code} · Stock ${fmt(stockG(i))} g`}</Text>
+                  {!!errors[key] && <Text style={s.err}>{errors[key]}</Text>}
+                </View>
+              </Pressable>
+              {!!r.on && (
+                <View style={[s.gBox, !!errors[key] && { borderColor: COLORS.danger, backgroundColor: COLORS.dangerBg }]}>
+                  <TextInput value={r.g || ''} onChangeText={(x) => setRow(i.material_id, { g: numeric(x) })}
+                    placeholder="0" placeholderTextColor={COLORS.greyLight} keyboardType="decimal-pad" textAlign="right" selectTextOnFocus style={s.gInput} accessibilityLabel={`Sample grams of ${i.material_name}`} />
+                  <Text style={s.gUnit}>g</Text>
+                </View>
+              )}
+            </View>
+          );
+        })}
       </View>
-      {right}
+      {need.pre_sensory && <Text style={[s.hint, { marginBottom: 14 }]}>The recipe needs this test for every material, so all of them are included.</Text>}
+      <LabField label="Notes (optional)" value={notes} onChangeText={setNotes} maxLength={255} />
+    </>
+  );
+  const cookStep = () => (
+    <View style={L.card}>
+      {chosen.map((i, k) => (
+        <MatLine key={i.material_id} name={i.material_name} sub={who(i)} isPhone={isPhone} last={k === chosen.length - 1} state={resOf(i.material_id, 'cooking')} error={errors[`c${i.material_id}`]}>
+          <CookBox name={i.material_name} value={cook[i.material_id]} isPhone={isPhone} onChange={(v) => { setCook((p) => ({ ...p, [i.material_id]: v })); clear(`c${i.material_id}`); }} />
+          {mayResult.cooking && <PassFail name={`${i.material_name} Cooking`} value={resOf(i.material_id, 'cooking')} onChange={setR(i.material_id, 'cooking')} />}
+        </MatLine>
+      ))}
+    </View>
+  );
+  const moistStep = () => (
+    <View style={L.card}>
+      {chosen.map((i, k) => {
+        const m = moist[i.material_id] || {};
+        return (
+          <MatLine key={i.material_id} name={i.material_name} sub={who(i)} isPhone={isPhone} last={k === chosen.length - 1} state={resOf(i.material_id, 'moisture')} error={moistError(m) || errors[`w${i.material_id}`]}>
+            <MoistBoxes name={i.material_name} value={m} set={(key) => setM(i.material_id, key)} pct={moistPct(m)} isPhone={isPhone} />
+            {mayResult.moisture && <PassFail name={`${i.material_name} Moisture`} value={resOf(i.material_id, 'moisture')} onChange={setR(i.material_id, 'moisture')} />}
+          </MatLine>
+        );
+      })}
+    </View>
+  );
+
+  const TITLE = { sample: ['How many grams are taken for the test?', 'Taken out of stock (oldest lot first) when you save.'],
+    cook: ['Cook the sample and write what you see', 'Then choose Pass or Fail. You can also do this later.'],
+    moist: ['Weigh, dry, weigh again', 'Then choose Pass or Fail. You can also do this later.'] };
+  const main = (
+    <View style={split ? { flex: 1, minWidth: 0, marginLeft: 18 } : null}>
+      {loading && <View style={{ alignItems: 'center', margin: 40 }}><ActivityIndicator color={COLORS.primary} /><Text style={s.sub}>Loading recipe…</Text></View>}
+      {!recipe && !loading && (
+        <View style={s.start}>
+          <MCI name="flask-outline" size={34} color={COLORS.greyLight} />
+          <Text style={s.startT}>{err ? 'This product cannot be tested yet' : 'Choose the product first'}</Text>
+          <Text style={s.sub}>{err || 'The raw materials of its recipe are shown here.'}</Text>
+        </View>
+      )}
+      {!!recipe && (
+        <>
+          {!!filled && <InfoBox tone="ok" text={filled} />}
+          <Text style={[L.title, { marginBottom: 2 }]}>{`${idx + 1}. ${TITLE[tab][0]}`}</Text>
+          <Text style={[s.sub, { fontSize: 13, marginBottom: 12 }]}>{TITLE[tab][1]}</Text>
+          {tab !== 'sample' && !chosen.length ? <InfoBox text="Select the raw materials in Sample first." /> : tab === 'sample' ? sampleStep() : tab === 'cook' ? cookStep() : moistStep()}
+        </>
+      )}
+    </View>
+  );
+  const msg = errors.total || err || (errKeys.some((k) => k.startsWith('m')) ? 'Check the sample grams' : errKeys.some((k) => k.startsWith('c')) ? 'Write the cooking observations' : errKeys.some((k) => k.startsWith('w')) ? 'Check the moisture weights' : '');
+  const canSave = !!recipe && !!chosen.length;
+  const footer = (
+    <View style={{ flex: 1 }}>
+      {!!msg && <View style={{ marginTop: -12, marginBottom: 12 }}><ErrorBox text={msg} /></View>}
+      <View style={[L.foot, isPhone && { flexWrap: 'wrap', gap: 8 }]}>
+        {!isPhone && !!recipe && <Text style={L.footT}>{`${STEPS.filter((x) => x.done).length} of ${STEPS.length} steps finished`}</Text>}
+        <View style={{ flex: 1 }} />
+        {idx === 0 || !recipe
+          ? <Button mode="outlined" disabled={saving} onPress={onDismiss} style={L.back} contentStyle={{ height: 44 }}>Cancel</Button>
+          : <Button mode="outlined" icon="arrow-left" disabled={saving} onPress={() => setTab(STEPS[idx - 1].key)} style={L.back} contentStyle={{ height: 44 }}>Back</Button>}
+        {!!next && !!recipe && <Button mode="outlined" icon="arrow-right" disabled={saving || !chosen.length} onPress={() => setTab(next.key)} style={L.back} contentStyle={{ height: 44, flexDirection: 'row-reverse' }}>{isPhone ? 'Next' : `Next: ${next.name}`}</Button>}
+        <Button mode="contained" icon="content-save-check-outline" buttonColor={COLORS.primary} loading={saving} disabled={saving || !canSave} onPress={save} style={[L.save, isPhone && { flexGrow: 1 }]} contentStyle={{ height: 44 }} labelStyle={L.saveT}>{allPass ? 'Save and send for approval' : 'Save plan & take sample'}</Button>
+      </View>
     </View>
   );
 
   return (
-    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="flask-outline" maxWidth={780} title="New Pre Sensory Plan"
-      subtitle="Sample, cooking and moisture of the raw materials before Batching"
-      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} disabled={!recipe || !chosen.length} label="Save plan & take sample" icon="content-save-check-outline" />}>
-      <View>
-        <Label>Product</Label>
-        <SelectField label="Product *" value={productId} options={products} onChange={setProductId} error={errors.product} disabled={!!fixedProduct} />
-        {loading && <View style={{ alignItems: 'center', margin: 16 }}><ActivityIndicator color={COLORS.primary} /><Text style={s.sub}>Loading recipe…</Text></View>}
-        {!!recipe && (
-          <View>
-            <View style={s.recipe}>
-              <MCI name="book-open-variant" size={16} color={COLORS.textSoft} />
-              <Text style={s.recipeT}>{`${recipe.recipe_no}${recipe.version_no ? ` v${recipe.version_no}` : ''}`}</Text>
-              <View style={[s.pill, need.pre_sensory ? s.pillOn : null]}><Text style={[s.pillT, need.pre_sensory && { color: COLORS.primary }]}>{need.pre_sensory ? 'Pre-Sensory required' : 'Pre-Sensory optional'}</Text></View>
-              {need.pre_sensory_moisture && <View style={s.pill}><Text style={s.pillT}>Moisture needed for PASS</Text></View>}
-            </View>
-
-            <ExcelBar onTemplate={template} onUpload={upload} style={{ marginBottom: 12 }} />
-            {!!filled && <InfoBox tone="ok" text={filled} />}
-            <SegTabs tabs={tabs} value={tab} onChange={setTab} />
-
-            {tab === 'sample' && (<>
-              <InfoBox text="Enter the sample grams. The sample is taken out of stock (oldest lot first) when you save. Cooking and moisture can be filled now or later in Open test." />
-              {recipe.ingredients.map((i) => {
-                const r = rows[i.material_id] || {};
-                const key = `m${i.material_id}`;
-                const locked = need.pre_sensory;
-                return (
-                  <View key={i.material_id} style={[s.card, !r.on && { opacity: 0.6 }, !!errors[key] && { borderColor: COLORS.danger }]}>
-                    <View style={s.head}>
-                      <Pressable disabled={locked} onPress={() => setRow(i.material_id, { on: !r.on })} hitSlop={8} accessibilityRole="checkbox" accessibilityState={{ checked: !!r.on, disabled: locked }}>
-                        <MCI name={r.on ? 'checkbox-marked' : 'checkbox-blank-outline'} size={26} color={r.on ? COLORS.primary : COLORS.grey} />
-                      </Pressable>
-                      <View style={{ flex: 1, marginLeft: 10 }}>
-                        <Text style={s.name} numberOfLines={1}>{i.material_name}</Text>
-                        <Text style={s.sub}>{`${i.material_code} · Stock ${fmt(stockG(i))} g`}</Text>
-                      </View>
-                      {!!r.on && (
-                        <View style={s.gBox}>
-                          <TextInput value={r.g || ''} onChangeText={(x) => setRow(i.material_id, { g: numeric(x) })} placeholder="0" placeholderTextColor="#B8A99C"
-                            keyboardType="decimal-pad" textAlign="right" style={[s.gInput, !!errors[key] && { borderColor: COLORS.danger, backgroundColor: COLORS.dangerBg }]}
-                            accessibilityLabel={`Sample grams of ${i.material_name}`} />
-                          <Text style={s.gUnit}>g</Text>
-                        </View>
-                      )}
-                    </View>
-                    {!!errors[key] && <Text style={s.err}>{errors[key]}</Text>}
-                  </View>
-                );
-              })}
-              {need.pre_sensory && <Text style={s.hint}>This recipe needs the Pre-Sensory Test for every material, so all of them are selected.</Text>}
-            </>)}
-
-            {tab === 'cook' && (<>
-              {!chosen.length && <InfoBox text="Select the raw materials in Sample (g) first." />}
-              {chosen.map((i) => (
-                <View key={i.material_id} style={s.card}>
-                  {nameRow(i, (cook[i.material_id] || '').trim() ? <MCI name="check-circle" size={20} color={COLORS.ok} /> : null)}
-                  <View style={{ marginTop: 10 }}>
-                    <FormField label="Cooking / sensory observations" multiline value={cook[i.material_id] || ''} maxLength={500}
-                      onChangeText={(v) => setCook((p) => ({ ...p, [i.material_id]: v }))} hint="Taste, aroma, colour, texture after cooking" />
-                  </View>
-                </View>
-              ))}
-            </>)}
-
-            {tab === 'moist' && (<>
-              {!chosen.length && <InfoBox text="Select the raw materials in Sample (g) first." />}
-              {chosen.map((i) => {
-                const m = moist[i.material_id] || {};
-                const pct = moistPct(m);
-                const we = errors[`w${i.material_id}`] || moistError(m);
-                return (
-                  <View key={i.material_id} style={[s.card, !!we && { borderColor: COLORS.danger }]}>
-                    {nameRow(i, <View style={[s.pctBox, pct != null && { backgroundColor: COLORS.okBg }]}><Text style={[s.pct, pct == null && { color: COLORS.grey }]}>{pct != null ? `${pct} %` : '- %'}</Text></View>)}
-                    <View style={s.sheet}>
-                      <Weigh label="Tare Weight" hint="Empty dish + raw material" value={m.tare_g} onChange={setM(i.material_id, 'tare_g')} />
-                      <Weigh label="Raw Material Weight" hint="The sample alone" value={m.raw_g} onChange={setM(i.material_id, 'raw_g')} />
-                      <Weigh label="After Drying Tare Weight" hint="Empty dish + dried material" value={m.dried_g} onChange={setM(i.material_id, 'dried_g')} />
-                    </View>
-                    {!!we && <Text style={s.err}>{we}</Text>}
-                  </View>
-                );
-              })}
-              {!!chosen.length && <Text style={s.hint}>Moisture % = (Tare − After drying tare) ÷ Raw material weight × 100. Saved to the separate Pre-Sensory Moisture test (submit it for approval in the plan).</Text>}
-            </>)}
-
-            <View style={{ marginTop: 12 }}>
-              <FormField label="Notes (optional)" value={notes} onChangeText={setNotes} maxLength={255} />
-            </View>
-          </View>
-        )}
-        <ErrorBox text={errors.total || err} />
-      </View>
+    <ModalShell page={page} visible={visible} onDismiss={onDismiss} busy={saving} icon="flask-outline" maxWidth={960} title="New Pre Sensory Plan"
+      subtitle="Sample, cooking and moisture of the raw materials before Batching" footer={<Hold node={footer} />}>
+      <Hold node={<View style={split && { flexDirection: 'row', alignItems: 'flex-start' }}>{side}{main}</View>} />
     </ModalShell>
   );
 }
 
 const s = StyleSheet.create({
-  sub: { fontSize: 12, fontWeight: '600', color: COLORS.grey, marginTop: 1 },
-  err: { fontSize: 12, fontWeight: '700', color: COLORS.danger, marginTop: 6 },
-  hint: { fontSize: 12, fontWeight: '600', color: COLORS.grey, marginTop: 8 },
-  recipe: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', backgroundColor: COLORS.surface2, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, paddingHorizontal: 12, paddingVertical: 9, marginBottom: 12 },
-  recipeT: { fontSize: 13, fontWeight: '800', color: COLORS.textSoft, marginLeft: 6, marginRight: 8 },
-  pill: { borderRadius: 20, paddingHorizontal: 10, paddingVertical: 3, backgroundColor: COLORS.greyBg, marginRight: 6, marginVertical: 2 },
-  pillOn: { backgroundColor: COLORS.primarySoft },
-  pillT: { fontSize: 11.5, fontWeight: '800', color: COLORS.textSoft },
-  card: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, padding: 12, marginBottom: 10, backgroundColor: '#fff' },
-  head: { flexDirection: 'row', alignItems: 'center' },
-  av: { width: 34, height: 34, borderRadius: 10, backgroundColor: COLORS.primarySoft, alignItems: 'center', justifyContent: 'center' },
-  avT: { fontSize: 15, fontWeight: '900', color: COLORS.primary },
-  name: { fontSize: 15, fontWeight: '800', color: COLORS.text },
-  gBox: { flexDirection: 'row', alignItems: 'center', marginLeft: 10 },
-  gInput: { width: 110, height: 44, borderWidth: 1, borderColor: '#E3D3C8', borderRadius: 10, backgroundColor: '#fff', fontSize: 16, fontWeight: '800', color: COLORS.text, paddingHorizontal: 10, outlineStyle: 'none' },
-  gUnit: { width: 22, marginLeft: 6, fontSize: 14, fontWeight: '800', color: COLORS.grey },
-  sheet: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, paddingHorizontal: 12, marginTop: 10, backgroundColor: COLORS.surface2 },
-  wRow: { flexDirection: 'row', alignItems: 'center', minHeight: 52, borderBottomWidth: 1, borderBottomColor: COLORS.line },
-  wLabel: { fontSize: 14, fontWeight: '700', color: COLORS.text },
-  wHint: { fontSize: 11.5, fontWeight: '500', color: COLORS.grey, marginTop: 1 },
-  wInput: { width: 120, height: 40, borderWidth: 1, borderColor: COLORS.border, borderRadius: 8, backgroundColor: '#fff', paddingHorizontal: 10, fontSize: 15, fontWeight: '800', color: COLORS.text, outlineStyle: 'none' },
-  wUnit: { width: 22, marginLeft: 6, fontSize: 13, fontWeight: '700', color: COLORS.grey },
-  pctBox: { borderRadius: 10, paddingHorizontal: 12, paddingVertical: 6, backgroundColor: COLORS.greyBg, marginLeft: 8 },
-  pct: { fontSize: 18, fontWeight: '900', color: COLORS.ok },
+  sub: { fontSize: 12.5, fontWeight: '600', color: COLORS.grey, marginTop: 1 },
+  err: { fontSize: 12.5, fontWeight: '700', color: COLORS.danger, marginTop: 4 },
+  hint: { fontSize: 12.5, fontWeight: '600', color: COLORS.grey },
+  recipe: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, paddingHorizontal: 12, paddingVertical: 9, marginBottom: 12 },
+  recipeT: { fontSize: 13, fontWeight: '800', color: COLORS.textSoft },
+  start: { alignItems: 'center', borderWidth: 1.5, borderStyle: 'dashed', borderColor: COLORS.border, borderRadius: 14, paddingVertical: 48, paddingHorizontal: 16 },
+  startT: { fontSize: 15.5, fontWeight: '800', color: COLORS.textSoft, marginTop: 8, marginBottom: 2 },
+  sampleRow: { flexDirection: 'row', alignItems: 'center', minHeight: 72, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: COLORS.line },
+  name: { fontSize: 15.5, fontWeight: '800', color: COLORS.text },
+  gBox: { width: 150, height: 52, flexDirection: 'row', alignItems: 'center', borderWidth: 1.5, borderColor: COLORS.border, borderRadius: 11, backgroundColor: '#fff', paddingHorizontal: 14, marginLeft: 12 },
+  gInput: { flex: 1, minWidth: 0, height: 48, fontSize: 19, fontWeight: '800', color: COLORS.text, outlineStyle: 'none' },
+  gUnit: { marginLeft: 6, fontSize: 14, fontWeight: '700', color: COLORS.grey },
 });

@@ -52,7 +52,7 @@ async function materialCheck(db, productId, plannedKg) {
     const perKg = Number(r.quantity_kg);
     const required = S.r3(perKg * Number(plannedKg) * f);
     const stock = Number(r.current_stock);
-    return { material_id: r.material_id, material_code: r.material_code, material_name: r.material_name, unit: r.unit,
+    return { material_id: r.material_id, material_code: r.material_code, material_name: r.material_name, unit: r.unit || 'KG', // no unit yet (nothing received so far) = kg, like the recipe
       per_kg: perKg, required, in_stock: stock, short: S.r3(Math.max(required - stock, 0)), has_qty: perKg > 0 };
   });
   const missing = ingredients.filter((i) => !i.has_qty);
@@ -200,9 +200,14 @@ async function evaluateAll(q = {}) {
 
 async function list(q) {
   const { page, limit, offset } = v.paging(q);
-  const all = await evaluateAll(q);
+  const found = await evaluateAll(q);
+  // source: ORDER = made for a sales order, DIRECT = made for stock without an order
+  const source = v.clean(q.source) ? S.enumOf(q.source, ['ORDER', 'DIRECT'], 'Source') : null;
+  const all = source ? found.filter((x) => !!x.order_id === (source === 'ORDER')) : found;
   const summary = Object.fromEntries(STAGES.map((s) => [s, 0]));
   all.forEach((x) => { summary[x.stage] += 1; });
+  const isOpen = (x) => !['COMPLETED', 'CANCELLED'].includes(x.stage);
+  summary.SOURCE = { ORDER: found.filter((x) => x.order_id && isOpen(x)).length, DIRECT: found.filter((x) => !x.order_id && isOpen(x)).length };   // open requests of each kind
   summary.ACTIVE = all.filter((x) => !['COMPLETED', 'CANCELLED'].includes(x.stage)).length;
   summary.RUNNING = all.filter((x) => x.active_batches > 0).length; // has a batch in production (even when more is still to batch)
   let items = all;
@@ -336,7 +341,7 @@ async function raiseIndent(idRaw, body, user, ip) {
       indent_type: 'RAW_MATERIAL', department: 'Production', requester_name: user.full_name || null,
       purpose: `For ${r.request_no}${o ? ` (order ${o.order_no})` : ''}`.slice(0, 255),
       remarks: v.optStr(b.remarks, 'Remarks', 255),
-      lines: picked.map(({ m, qty }) => ({ material_id: m.material_id, required_qty: qty, required_delivery_date: due, purpose: `Production ${r.request_no}` })),
+      lines: picked.map(({ m, qty }) => ({ material_id: m.material_id, unit: m.unit, required_qty: qty, required_delivery_date: due, purpose: `Production ${r.request_no}` })),
     }, user.id, ip);
     const [lines] = await conn.query('SELECT id, material_id, required_qty, material_units FROM indent_details WHERE indent_id = ?', [indent.id]);
     for (const l of lines) {

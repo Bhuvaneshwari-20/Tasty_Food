@@ -517,12 +517,16 @@ const HEAD = `
   SELECT t.*, DATE_FORMAT(t.started_at, '%Y-%m-%d %H:%i:%s') AS started_s, DATE_FORMAT(t.ended_at, '%Y-%m-%d %H:%i:%s') AS ended_s,
          m.material_code,  m.sku AS material_sku,m.material_name, p.product_name, b.batch_no, b.fp_qc_status, b.current_stage AS batch_stage,
          po.po_number, DATE_FORMAT(po.po_date, '%Y-%m-%d') AS po_date, po.vendor_id, vn.vendor_name, pd.ordered_qty AS po_ordered_qty,
+           po.indent_id, im.indent_no, DATE_FORMAT(im.indent_date, '%Y-%m-%d') AS indent_date, im.department AS indent_department, im.purpose AS indent_purpose,
+
          pd.material_description, pd.unit AS po_unit, tu.full_name AS tested_by_name, au.full_name AS approved_by_name
     FROM lab_tests t
     LEFT JOIN materials m ON m.id = t.material_id
     LEFT JOIN product_master p ON p.id = t.product_id
     LEFT JOIN batch_master b ON b.id = t.batch_id
     LEFT JOIN purchase_order_master po ON po.id = t.po_id
+      LEFT JOIN indent_master im ON im.id = po.indent_id
+
     LEFT JOIN purchase_order_details pd ON pd.id = t.po_detail_id
     LEFT JOIN vendors vn ON vn.id = po.vendor_id
     LEFT JOIN users tu ON tu.id = t.tested_by
@@ -636,7 +640,9 @@ async function get(idRaw, db = pool) {
 
 
 async function list(q) {
-  const { page, limit, offset } = v.paging(q);
+  const byIndent = q.by_indent === '1' || q.by_indent === 1;   // the tests of one indent come together (newest indent first), 100 at a time
+  const { page, limit, offset } = v.paging(byIndent ? { ...q, limit: 100 } : q);
+
   const where = [];
   const args = [];
   if (q.stage) {
@@ -653,14 +659,17 @@ async function list(q) {
   if (!q.history) where.push('t.is_current = 1'); // history=1 lists every attempt
   const s = v.clean(q.search);
   if (s) {
-    where.push('(t.test_no LIKE ? OR b.batch_no LIKE ? OR p.product_name LIKE ? OR m.material_name LIKE ? OR po.po_number LIKE ?)');
-    args.push(...Array(5).fill(`%${s}%`));
+    where.push('(t.test_no LIKE ? OR b.batch_no LIKE ? OR p.product_name LIKE ? OR m.material_name LIKE ? OR po.po_number LIKE ? OR im.indent_no LIKE ?)');
+    args.push(...Array(6).fill(`%${s}%`));
+
   }
   const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const from = `FROM lab_tests t LEFT JOIN materials m ON m.id = t.material_id LEFT JOIN product_master p ON p.id = t.product_id
-    LEFT JOIN batch_master b ON b.id = t.batch_id LEFT JOIN purchase_order_master po ON po.id = t.po_id`;
+   LEFT JOIN batch_master b ON b.id = t.batch_id LEFT JOIN purchase_order_master po ON po.id = t.po_id
+    LEFT JOIN indent_master im ON im.id = po.indent_id`;
   const [[{ total }]] = await pool.query(`SELECT COUNT(*) AS total ${from} ${w}`, args);
-  const [rows] = await pool.query(`${HEAD} ${w} ORDER BY t.id DESC LIMIT ? OFFSET ?`, [...args, limit, offset]);
+  const [rows] = await pool.query(`${HEAD} ${w} ORDER BY ${byIndent ? 'po.indent_id DESC, t.id' : 't.id DESC'} LIMIT ? OFFSET ?`, [...args, limit, offset]);
+
   const [counts] = await pool.query('SELECT stage, result, COUNT(*) AS n FROM lab_tests WHERE is_current = 1 GROUP BY stage, result');
   const summary = {};
   counts.forEach((c) => { summary[`${c.stage}_${c.result}`] = Number(c.n); });
@@ -1186,6 +1195,27 @@ if (t.grn_detail_id) await conn.query('UPDATE lab_tests SET grn_detail_id = ? WH
     return get(nid, conn);
   });
 }
+/* =============================== QC approval (finished product) =============================== */
+
+// The finished-product test of a batch has nothing of its own to measure when the after-blending sample tests (Cooking, Moisture, Sieve ...)
+// are all PASS and approved: its result follows them, so only the approval (kg) is asked. When the product has its own lab parameters,
+// or the batch has no sample tests, the result is still entered by hand. Refuses (409) while a sample test is not approved.
+async function passFromSampleTests(conn, t) {
+  const samples = require('./labSampleService');
+  const [[p]] = await conn.query('SELECT COUNT(*) AS n FROM lab_test_results WHERE test_id = ?', [t.id]);
+  if (Number(p.n) > 0) return;
+  if (!(await samples.requiredBlendTests(conn, t.product_id, t.batch_id)).length) return;
+  await samples.assertBlendTestsDone(conn, t.batch_id);
+  const [[x]] = await conn.query(
+    `SELECT COALESCE(SUM((SELECT SUM(c.sample_g) FROM lab_sample_consumption c WHERE c.lab_test_id = s.id)), 0) AS used_g, MIN(COALESCE(s.started_at, s.created_at)) AS st,
+            MAX(COALESCE(s.approved_at, s.created_at)) AS en, SUBSTRING_INDEX(GROUP_CONCAT(s.tested_by ORDER BY s.id DESC), ',', 1) AS tester
+       FROM lab_tests s JOIN lab_samples ls ON ls.id = s.sample_id WHERE ls.stage = 'POST_BLEND' AND ls.batch_id = ? AND s.is_current = 1`, [t.batch_id]);
+  await conn.query(
+    `UPDATE lab_tests SET result = 'PASS', sample_weight_g = COALESCE(sample_weight_g, NULLIF(?, 0)), started_at = COALESCE(started_at, ?), ended_at = COALESCE(ended_at, GREATEST(?, COALESCE(started_at, ?))), tested_by = COALESCE(tested_by, ?),
+            observations = COALESCE(NULLIF(observations, ''), 'From the approved after-blending sample tests') WHERE id = ?`, [x.used_g, x.st, x.en, x.st, x.tester || null, t.id]);
+  await conn.query("UPDATE batch_master SET fp_qc_status = 'PENDING' WHERE id = ? AND fp_qc_status IN ('NOT_STARTED','PENDING')", [t.batch_id]);
+  t.result = 'PASS';
+}
 
 /* =============================== QC approval (finished product) =============================== */
 async function qcLock(conn, idRaw) {
@@ -1194,6 +1224,7 @@ async function qcLock(conn, idRaw) {
   if (!t) throw new AppError('Lab test not found', 404);
   if (t.stage !== 'FINISHED_PRODUCT') throw new AppError('Raw material QC approval is done on the GRN, not here');
   if (!t.is_current) throw new AppError('This attempt was replaced by a retest');
+  if (t.result === 'PENDING' && !t.approved_at) await passFromSampleTests(conn, t);
   if (t.result !== 'PASS') throw new AppError(`QC can decide only after the lab result is PASS (now ${t.result.replace(/_/g, ' ')})`);
   if (t.approved_at) throw new AppError('QC has already decided on this test', 409);
   const [[b]] = await conn.query('SELECT id, batch_no, fp_qc_status FROM batch_master WHERE id = ? FOR UPDATE', [t.batch_id]);

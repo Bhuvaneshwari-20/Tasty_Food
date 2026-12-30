@@ -97,7 +97,7 @@ export default function CustomerFormModal({ visible, id, onDismiss, onSaved }) {
         <Segmented options={TAX_OPTS} value={f.tax_type} onChange={set('tax_type')} />
         <FormRow>
           <FormField label="Credit days" digits value={f.credit_days} onChangeText={set('credit_days')} maxLength={3} hint="Invoice due date = invoice date + credit days" />
-          <FormField label="Credit limit (₹)" numeric value={f.credit_limit} onChangeText={set('credit_limit')} error={errors.credit_limit} maxLength={12} hint="0 = no limit" />
+          <FormField label="Credit limit (₹)" numeric value={f.credit_limit} onChangeText={set('credit_limit')} error={errors.credit_limit} maxLength={12} hint="Optional. Only for your information, orders are not stopped" />
         </FormRow>
         <FormField label="Opening balance (₹)" numeric value={f.opening_balance} onChangeText={set('opening_balance')} hint="Amount the customer already owes" />
         <FormField label="Remarks" value={f.remarks} onChangeText={set('remarks')} maxLength={255} />

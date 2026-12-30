@@ -5,6 +5,7 @@ import { View, StyleSheet, TextInput } from 'react-native';
 import { Text } from 'react-native-paper';
 import FormField from '../FormField';
 import FormRow from '../FormRow';
+import LabField from './LabField';
 import { COLORS } from '../../theme';
 
 const RULES = [
@@ -66,17 +67,20 @@ function preview(type, x) {
   }
   return { formula, value: Number.isFinite(value) ? value : null };
 }
+// the answer of one test as text (null until every reading is in), for the step list
+export const specialAnswer = (type, x) => { const p = preview(type, x || {}); return p.value == null ? null : `${p.value}${UNIT[type]}`; };
 const UNIT = { CURCUMIN: ' %', PIPERINE: ' %', HEAT: '', COLOUR: '' };
 
-export default function SpecialTests({ types, value, onChange, editable }) {
+export default function SpecialTests({ types, value, onChange, editable, plain }) {
   const set = (type, key) => (v) => onChange({ ...value, [type]: { ...value[type], [key]: v } });
   const setStd = (i) => (v) => set('PIPERINE', 'standard')(value.PIPERINE.standard.map((r, k) => (k === i ? { ...r, absorbance: v } : r)));
+  // plain = already inside a card (Raw Material Lab Test): no second border, big boxes, the answer in a green strip
   return types.map((type) => {
     const x = value[type] || {};
     const p = preview(type, x);
     return (
-      <View key={type} style={s.card}>
-        <Text style={s.title}>{TITLE[type]}</Text>
+      <View key={type} style={plain ? null : s.card}>
+        {!plain && <Text style={s.title}>{TITLE[type]}</Text>}
         {type === 'PIPERINE' && (
           // 1) standard readings: one table, one absorbance per sample volume, E1% worked out per row and averaged (same formula as before)
           <View style={s.tbl}>
@@ -103,7 +107,9 @@ export default function SpecialTests({ types, value, onChange, editable }) {
         )}
         {(type === 'PIPERINE' ? [FIELDS[type]] : [0, 2].map((i) => FIELDS[type].slice(i, i + 2)).filter((pair) => pair.length)).map((pair) => (
           <FormRow key={pair[0][0]}>
-            {pair.map(([k, label]) => <FormField key={k} label={label} numeric value={String(x[k] ?? '')} onChangeText={set(type, k)} editable={editable} />)}
+            {pair.map(([k, label]) => (plain
+              ? <LabField key={k} label={label.replace(' (g)', '')} unit={/\(g\)/.test(label) ? 'g' : undefined} numeric value={String(x[k] ?? '')} onChangeText={set(type, k)} editable={editable} />
+              : <FormField key={k} label={label} numeric value={String(x[k] ?? '')} onChangeText={set(type, k)} editable={editable} />))}
           </FormRow>
         ))}
                 {type === 'HEAT' && (() => {
@@ -117,8 +123,16 @@ export default function SpecialTests({ types, value, onChange, editable }) {
             </View>
           );
         })()}
-        <Text style={s.hint}>{p.formula}</Text>
-        <Text style={[s.value, p.value == null && { color: COLORS.grey }]}>{p.value == null ? '-' : `= ${p.value}${UNIT[type]}`}</Text>
+        {plain ? (
+          <View style={[s.ans, p.value != null && { backgroundColor: COLORS.okBg, borderColor: '#BFE6D2' }]}>
+            <View style={{ flex: 1, marginRight: 12 }}>
+              <Text style={s.ansL}>{TITLE[type]}</Text>
+              <Text style={[s.hint, { marginBottom: 0, marginTop: 2 }]}>{p.formula}</Text>
+            </View>
+            <Text style={[s.value, p.value == null && { color: COLORS.grey }]}>{p.value == null ? '-' : `${p.value}${UNIT[type]}`}</Text>
+          </View>
+        ) : <Text style={s.hint}>{p.formula}</Text>}
+        {!plain && <Text style={[s.value, p.value == null && { color: COLORS.grey }]}>{p.value == null ? '-' : `= ${p.value}${UNIT[type]}`}</Text>}
       </View>
     );
   });
@@ -126,6 +140,8 @@ export default function SpecialTests({ types, value, onChange, editable }) {
 
 const s = StyleSheet.create({
   card: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 14, backgroundColor: '#fff', padding: 14, marginBottom: 10 },
+  ans: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surface2, borderRadius: 12, borderWidth: 1, borderColor: COLORS.border, paddingHorizontal: 16, paddingVertical: 12, marginBottom: 6 },
+  ansL: { fontSize: 14, fontWeight: '800', color: COLORS.textSoft },
   title: { fontSize: 14.5, fontWeight: '800', color: COLORS.text, marginBottom: 8 },
   hint: { fontSize: 12.5, fontWeight: '500', color: COLORS.grey, marginBottom: 6 },
   stdRow: { flexDirection: 'row', alignItems: 'center' },

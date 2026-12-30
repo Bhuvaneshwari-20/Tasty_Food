@@ -20,14 +20,36 @@ const renderSafeContent = (node) => React.Children.map(node, (child) => {
 });
 
 // Shared popup. Desktop = centred dialog, phone = bottom sheet with grab handle.
+// page = no popup: the same form fills the screen it is on (with a back arrow), e.g. when it is opened from another menu.
 // `color` tints the header icon tile (same props as before, so existing forms keep working).
 export default function ModalShell({ visible, onDismiss, title, subtitle, icon = 'package-variant', color = COLORS.primary,
-  maxWidth = 600, centerInContent, busy, footer, noPad, children }) {
-  const { isPhone, isWide } = useLayout();
+  maxWidth = 600, centerInContent, busy, footer, noPad, page, children }) {
+  const { isPhone, isWide, pad } = useLayout();
   const insets = useSafeAreaInsets();
-  useModalOpenTracker(visible);
+  useModalOpenTracker(visible && !page);
   if (!visible) return null;
   const tint = color === COLORS.primaryDark ? COLORS.primary : color;
+
+  if (page) {
+    return (
+      <KeyboardAvoidingView style={{ flex: 1, backgroundColor: COLORS.bg, padding: isPhone ? 0 : pad }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <View style={[s.pageCard, isPhone && { borderWidth: 0, borderRadius: 0 }]}>
+          <View style={[s.head, { borderBottomWidth: 1, borderBottomColor: COLORS.line, marginBottom: 10 }]}>
+            <Pressable onPress={onDismiss} disabled={busy} accessibilityRole="button" accessibilityLabel="Back" hitSlop={8}
+              style={({ hovered }) => [s.close, { marginLeft: -8, marginRight: 8 }, hovered && { backgroundColor: COLORS.greyBg }]}>
+              <MCI name="arrow-left" size={22} color={COLORS.text} />
+            </Pressable>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={s.headTitle} numberOfLines={1}>{title}</Text>
+              {!!subtitle && <Text style={s.headSub} numberOfLines={2}>{subtitle}</Text>}
+            </View>
+          </View>
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={noPad ? null : s.body} keyboardShouldPersistTaps="handled">{renderSafeContent(children)}</ScrollView>
+          {!!footer && <View style={s.foot}>{renderSafeContent(footer)}</View>}
+        </View>
+      </KeyboardAvoidingView>
+    );
+  }
 
   return (
     <Portal>
@@ -72,6 +94,7 @@ const s = StyleSheet.create({
   overlayPhone: { justifyContent: 'flex-end', padding: 0 },
   backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(23,17,14,0.5)' },
   card: { width: '100%', maxHeight: '90%', backgroundColor: '#fff', borderRadius: 18, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(0,0,0,0.04)' },
+  pageCard: { flex: 1, backgroundColor: '#fff', borderRadius: 16, borderWidth: 1, borderColor: COLORS.border, overflow: 'hidden' },
   cardPhone: { maxWidth: '100%', maxHeight: '94%', borderBottomLeftRadius: 0, borderBottomRightRadius: 0, borderTopLeftRadius: 26, borderTopRightRadius: 26 },
   grab: { alignItems: 'center', paddingTop: 10 },
   grabBar: { width: 40, height: 5, borderRadius: 3, backgroundColor: COLORS.border },

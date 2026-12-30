@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { View, ScrollView, Pressable, TextInput, StyleSheet } from 'react-native';
 import { Text, ActivityIndicator } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
-import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import { useAuth } from '../../AuthContext';
 import { useUi } from '../../ui';
 import api, { errMsg } from '../../api';
@@ -24,7 +24,7 @@ import { COLORS } from '../../theme';
 /* =====================================================================================================
  * Recipe Management (product-wise)
  *   The product is CREATED here (just the name). Its size + MRP are added later in Product & MRP.
- *   Every material of a product has a PROCESSES dropdown (checkboxes: Filtering, Roasting, Grinding, Blending, Packing).
+ *   Every material of a product has process buttons ( Filtering, Roasting, Grinding, Blending, Packing).
  *   The material goes through the ticked processes ONLY. Nothing is ticked automatically and any combination is allowed (at least one must be ticked).
  *   Every change is saved as a new recipe version. KG PER 1 KG = kg of the material for 1 kg of finished product.
  * APIs: GET /products?include=recipe, GET /recipes?product_id=, GET /recipes/:id, POST /products, POST /recipes, PUT /recipes/:id,
@@ -33,13 +33,13 @@ import { COLORS } from '../../theme';
 const TINTS = ['#B8261A', '#A8670A', '#0F7B63', '#6D4FA3', '#2459C9', '#0E7490'];
 const tint = (id) => TINTS[Number(id) % TINTS.length];
 const norm = (t) => String(t || '').trim().replace(/\s+/g, ' ');
-const usable = (m) => m.unit === 'KG' || m.unit === 'GRAM'; // materials a recipe can use
+const usable = (m) => !m.unit || m.unit === 'KG' || m.unit === 'GRAM'; // materials a recipe can use (no unit yet = nothing received so far)
 const same = (a, b) => norm(a).toLowerCase() === norm(b).toLowerCase();
 const SHOW = 8; // ingredient chips shown on a product card
 const PAL = { filter: COLORS.info, filterSoft: COLORS.infoBg, roast: COLORS.accentDeep, roastSoft: COLORS.accentSoft, partner: '#0E7490', blend: '#6D4FA3',
   line: COLORS.border, ink: COLORS.text, mute: COLORS.grey, bg: COLORS.surface2 };
 
-// processes a material can go through. Every box is independent: the material goes through the ticked processes only, nothing is added or ticked automatically
+// processes a material can go through. Every button is independent: the material goes through the ticked processes only, nothing is added or ticked automatically
 const STEPS = [
   { key: 'F', label: 'Filtering', icon: 'filter-variant', c: PAL.filter },
   { key: 'R', label: 'Roasting', icon: 'fire', c: PAL.roast },
@@ -54,15 +54,13 @@ const deriveFR = (st) => {
 };
 // saved recipe line -> selected processes (the backend sends `flow`; old lines get it derived there)
 const stepsFrom = (flow) => ({ F: !!flow.F, R: !!flow.R, G: !!flow.G, B: !!flow.B, P: !!flow.P });
-const stepsText = (st) => [st.F && 'Filtering', st.R && 'Roasting', st.G && 'Grinding', st.B && 'Blending', st.P && 'Packing'].filter(Boolean).join(', ') || 'Select processes';
-const pathOf = (st) => [st.F && 'Filtering', st.R && 'Roasting', st.G && 'Grinding', st.B && 'Blending', st.P && 'Packing'].filter(Boolean).join(' → ');
-const PROC_W = 380; // width of the Processes column
 
 export default function IngredientListScreen() {
   const { can } = useAuth();
   const { toast } = useUi();
-  const { width: winW, height: winH } = useLayout();
+  const { width: winW, height: winH, contentWidth } = useLayout();
   const navigation = useNavigation();
+  const route = useRoute();
   const canCreate = can('recipe', 'create');
   const canEdit = can('recipe', 'edit');
   const canDelete = can('product', 'delete') && can('recipe', 'delete'); // deleting removes the product AND its recipe
@@ -99,7 +97,8 @@ export default function IngredientListScreen() {
   const [txt, setTxt] = useState('');
   const [materials, setMaterials] = useState([]);  // all active materials [{ id, name, unit, stock }]
   const [matsLoaded, setMatsLoaded] = useState(false);
-  const [openRow, setOpenRow] = useState(null);    // material whose Processes dropdown is open
+  const [fresh, setFresh] = useState(null);        // material added last: its kg box gets the cursor
+  const [showLab, setShowLab] = useState(false);   // lab tests are folded until they are opened
   const [errs, setErrs] = useState({});
   const [busy, setBusy] = useState(false);
   const [labTests, setLabTests] = useState(emptyRecipeTests());   // production lab tests of this recipe
@@ -113,11 +112,23 @@ export default function IngredientListScreen() {
 
   const open = (p) => {
     setPresetProduct(p ? p.id : null); setPname(p ? p.product_name : '');
-    setRec(null); setItems([]); setTxt(''); setErrs({}); setBusy(false); setOpenRow(null);
+    setRec(null); setItems([]); setTxt(''); setErrs({}); setBusy(false); setFresh(null); setShowLab(false);
     setLabTests(emptyRecipeTests()); setLabOrig(null);
     setModal(true);
   };
-  const close = () => { if (!busy) setModal(false); };
+  // opened from Product Preparation: only the recipe of that product, and back to that request when it is closed or saved
+  const [page, setPage] = useState(false);   // true = the recipe fills this page (no popup), the product list is hidden
+  const backTo = useRef(null);
+  const leave = () => { setModal(false); setPage(false); if (backTo.current) { const rid = backTo.current; backTo.current = null; navigation.navigate('ProductionRequestDetail', { id: rid }); } };
+  useFocusEffect(useCallback(() => () => { if (backTo.current) { backTo.current = null; setModal(false); setPage(false); } }, []));   // another menu was opened: the list is back next time
+  const close = () => { if (!busy) leave(); };
+  const { productId: askedId, productName: askedName, requestId: askedBy } = route.params || {};
+  useEffect(() => {
+    if (!askedId || !askedName) return;
+    navigation.setParams({ productId: undefined, productName: undefined, requestId: undefined });   // once: a refresh shows the normal list
+    open({ id: Number(askedId), product_name: String(askedName) });
+    backTo.current = askedBy ? Number(askedBy) : null; setPage(true);
+  }, [askedId, askedName, askedBy]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // all active materials, for suggestions and duplicate checks
   useEffect(() => {
@@ -126,8 +137,13 @@ export default function IngredientListScreen() {
     setMatsLoaded(false);
     (async () => {
       try {
-        const d = (await api.get('/materials', { params: { active: 'true', limit: 100 } })).data.data;
-        if (live) setMaterials((d.items || d).filter((m) => String(m.material_type || '').toUpperCase() !== 'COVER').map((m) => ({ id: m.id, name: m.material_name, unit: m.unit, stock: Number(m.current_stock) || 0 })));
+        // every page: the server gives at most 100 at a time
+        let all = [];
+        for (let page = 1, last = 1; page <= last; page += 1) {
+          const d = (await api.get('/materials', { params: { active: 'true', limit: 100, page } })).data.data;
+          all = all.concat(d.items || d); last = d.total_pages || 1;
+        }
+        if (live) setMaterials(all.filter((m) => String(m.material_type || '').toUpperCase() !== 'COVER').map((m) => ({ id: m.id, name: m.material_name, unit: m.unit, stock: Number(m.current_stock) || 0 })));
       } catch (e) { /* suggestions are optional */ }
       if (live) setMatsLoaded(true);
     })();
@@ -173,30 +189,33 @@ export default function IngredientListScreen() {
   const pick = (m) => {
     if (!usable(m)) { setErrs((e) => ({ ...e, list: `${m.name} is in ${m.unit}. Only GRAM or KG materials can be used in a recipe.` })); return; }
     if (items.some((i) => i.material_id === m.id)) return;
-    // new material starts with nothing ticked: choose its processes in the dropdown
+    // new material starts with nothing ticked: choose its processes with the buttons
     setItems((l) => [...l, { material_id: m.id, name: m.name, filter: false, roast: null, blend: false, steps: { F: false, R: false, G: false, B: false, P: false }, roast0: null, rtouched: true, qty: '' }]);
-    setOpenRow(m.id);
+    setFresh(m.id);
     setErrs((e) => ({ ...e, list: '' }));
   };
   // tick / untick one process of a material. Each box is independent (no automatic ticking)
-  const toggleStep = (k, key) => setItems((l) => l.map((x, j) => {
+  const clearErr = () => setErrs((e) => (e.list ? { ...e, list: '' } : e));
+  const toggleStep = (k, key) => { clearErr(); setItems((l) => l.map((x, j) => {
     if (j !== k) return x;
     const steps = { ...x.steps, [key]: !x.steps[key] };
     return { ...x, steps, ...(deriveFR(steps) || { filter: false, roast: null, blend: false }), rtouched: true };
-  }));
+  })); };
+  // the processes of one material for every material of the recipe
+  const sameForAll = (k) => { clearErr(); setItems((l) => l.map((x) => { const steps = { ...l[k].steps }; return { ...x, steps, ...deriveFR(steps), rtouched: true }; })); };
   // kg of the material for 1 kg of finished product (used by Sales > Product Preparation to check ingredient stock)
   const setQty = (k, t) => setItems((l) => l.map((x, j) => (j === k ? { ...x, qty: t.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1') } : x)));
   const drop = (i) => { setItems((l) => l.filter((_, k) => k !== i)); setErrs((e) => ({ ...e, list: '' })); };
 
-  // every active material of Material Master that has stock and is not yet in this product
+  // every active raw material of Material Master that is not yet in this product, also without stock (those with stock first)
   const available = useMemo(() => {
     const k = norm(txt).toLowerCase();
     return materials
-      .filter((m) => m.stock > 0 && !items.some((i) => i.material_id === m.id) && (!k || m.name.toLowerCase().includes(k)))
-      .sort((a, b) => (usable(a) ? 0 : 1) - (usable(b) ? 0 : 1));
+      .filter((m) => !items.some((i) => i.material_id === m.id) && (!k || m.name.toLowerCase().includes(k)))
+      .sort((a, b) => (usable(a) ? 0 : 1) - (usable(b) ? 0 : 1) || (a.stock > 0 ? 0 : 1) - (b.stock > 0 ? 0 : 1));
   }, [materials, items, txt]);
-  const total = materials.filter((m) => m.stock > 0).length; // materials that have stock
-  const goStock = () => { setModal(false); navigation.navigate('StockList'); };
+  const total = materials.length;
+  const goMaterials = () => { backTo.current = null; setModal(false); setPage(false); navigation.navigate('MaterialList'); };
 
   const save = async () => {
     const e = {};
@@ -235,7 +254,7 @@ else if (bad) e.list = `Select at least one process for ${bad.name}`;
       const labChanged = !labOrig || Object.keys(labTests).some((k) => !!labTests[k] !== !!labOrig[k]);
       if (savedId && labChanged) await api.put(`/recipes/${savedId}/lab-tests`, { tests: labTests });
       toast(!ingChanged && !labChanged ? 'No changes to save' : !ingChanged ? 'Lab tests saved (new batches use them)' : (productId ? 'Ingredients saved' : 'Recipe saved'));
-      setModal(false); list.silentReload(); setRev((x) => x + 1);
+      list.silentReload(); setRev((x) => x + 1); leave();
     } catch (x) {
       setErrs({ top: x.response ? errMsg(x) : x.message });
     }
@@ -245,8 +264,12 @@ else if (bad) e.list = `Select at least one process for ${bad.name}`;
   /* ---------- layout ---------- */
   const xl = winW >= 1200;
   const popW = xl ? 1400 : winW >= 900 ? 860 : 560;
-  const listH = Math.max(330, Math.round(winH * (xl ? 0.5 : 0.42)));
-  const table = winW >= 900;   // wide screens: ingredient table; small screens: stacked rows
+  const split = (page ? contentWidth : winW) >= 1000;   // materials on the left, ingredients on the right; smaller screens: one below the other
+  const kgTotal = Math.round(items.reduce((a, x) => a + (Number(x.qty) || 0), 0) * 1000) / 1000;
+  const noKg = items.filter((x) => !(Number(x.qty) > 0)).length;
+  const stockOf = (id) => materials.find((m) => m.id === id);
+  const mayEdit = rec ? canEdit : canCreate;
+  const labCount = Object.values(labTests).filter(Boolean).length;
 
   const ingChips = (p) => {
     const r = p.current_recipe;
@@ -300,10 +323,10 @@ else if (bad) e.list = `Select at least one process for ${bad.name}`;
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
-      <PageToolbar icon="book-open-variant" title="Recipe Management" desc="Ingredients of each product, the processes each one goes through, and kg needed per 1 kg"
+      {!page && <PageToolbar icon="book-open-variant" title="Recipe Management" desc="Ingredients of each product, the processes each one goes through, and kg needed per 1 kg"
         search={q} onSearch={setQ} placeholder="Search products"
-        addLabel="Add Recipe" onAdd={(canCreate || canEdit) ? () => open(null) : null} />
-      <DataTable columns={columns} data={list.items} noun="product" total={list.total}
+        addLabel="Add Recipe" onAdd={(canCreate || canEdit) ? () => open(null) : null} />}
+      {!page && <DataTable columns={columns} data={list.items} noun="product" total={list.total}
         loading={list.loading} error={list.error} onRetry={list.reload} refreshing={list.refreshing} onRefresh={list.refresh}
         onEndReached={list.loadMore} loadingMore={list.loadingMore} hasMore={list.hasMore} dimRow={() => false}
         emptyIcon="book-open-variant" emptyTitle={q ? 'No match' : 'No recipes yet'} emptyMessage={q ? 'Try another name.' : 'Press "Add Recipe" to add the first product and its ingredients.'}
@@ -313,16 +336,18 @@ else if (bad) e.list = `Select at least one process for ${bad.name}`;
           right: <Badge tone={p.current_recipe ? 'ok' : 'warn'} text={p.current_recipe ? 'Added' : 'Pending'} />,
           meta: [ingChips(p)],
           badges: [<View key="a" style={{ flexDirection: 'row' }}>{actions(p)}</View>],
-        })} />
+        })} />}
 
       {/* ---------- Add / Edit ingredients popup ---------- */}
-      <ModalShell visible={modal} onDismiss={close} busy={busy} icon="shaker-outline" maxWidth={popW}
-        title={rec ? 'Edit Ingredients' : 'New Recipe'}
-        subtitle={productName ? `Ingredients of ${productName}` : 'Product name and its ingredients'}
+      <ModalShell page={page} visible={modal} onDismiss={close} busy={busy} icon="shaker-outline" maxWidth={popW}
+        title={presetProduct && productName ? `${productName} recipe` : rec ? 'Edit Recipe' : 'New Recipe'}
+        subtitle="Tap the raw materials, type the kg, choose the processes"
         footer={(
           <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-            <Text style={s.count}>{(productId || productName) ? `${items.length} ingredient${items.length === 1 ? '' : 's'}` : ''}</Text>
-            <View style={{ flex: 1 }} />
+            <View style={{ flex: 1, minWidth: 0, marginRight: 10 }}>
+              {!!productName && <Text style={s.count}>{`${items.length} material${items.length === 1 ? '' : 's'} · ${kgTotal} kg`}</Text>}
+              {!!productName && noKg > 0 && <Text style={s.countWarn} numberOfLines={1}>{`${noKg} without kg`}</Text>}
+            </View>
             <Pressable onPress={close} disabled={busy} style={s.cancel}><Text style={s.cancelText}>Cancel</Text></Pressable>
             {!!productName && (rec ? canEdit : canCreate) && (
               <Pressable onPress={save} disabled={busy || loadingRec} style={({ hovered }) => [s.save, hovered && { backgroundColor: COLORS.primaryDark }, (busy || loadingRec) && { opacity: 0.6 }]}>
@@ -337,18 +362,19 @@ else if (bad) e.list = `Select at least one process for ${bad.name}`;
             <View style={s.noStock}>
               <MCI name="alert-circle-outline" size={22} color={COLORS.warn} />
               <View style={{ flex: 1, marginLeft: 10 }}>
-                <Text style={s.noStockTitle}>Add material stock first</Text>
-                <Text style={s.noStockSub}>Only materials that have stock can be added to a recipe. Add stock in Material Stock and Tracking, then come back here.</Text>
-                <Pressable onPress={goStock} accessibilityRole="button" style={({ hovered }) => [s.noStockBtn, hovered && { backgroundColor: COLORS.primaryDark }]}>
+                <Text style={s.noStockTitle}>Add raw materials first</Text>
+                <Text style={s.noStockSub}>No raw material is in Material Master yet. Add them there, then come back here.</Text>
+                <Pressable onPress={goMaterials} accessibilityRole="button" style={({ hovered }) => [s.noStockBtn, hovered && { backgroundColor: COLORS.primaryDark }]}>
                   <MCI name="package-variant-closed" size={16} color="#fff" />
-                  <Text style={s.noStockBtnText}>Go to Material Stock</Text>
+                  <Text style={s.noStockBtnText}>Go to Material Master</Text>
                 </Pressable>
               </View>
             </View>
           )}
-          <FormField label="Product name *" value={pname} onChangeText={(t) => { setPname(t); setErrs((e) => ({ ...e, product: '', top: '' })); }}
-            error={errs.product} disabled={!!presetProduct} maxLength={120} autoFocus={!presetProduct}
-            hint={!presetProduct && norm(pname) ? (productId ? 'Product exists. Its ingredients are shown below.' : 'New product - it will be created when you save.') : undefined} />
+          {!presetProduct && <FormField label="Product name *" value={pname} onChangeText={(t) => { setPname(t); setErrs((e) => ({ ...e, product: '', top: '' })); }}
+            error={errs.product} maxLength={120} autoFocus
+            hint={norm(pname) ? (productId ? 'Product exists. Its ingredients are shown below.' : 'New product - it will be created when you save.') : undefined} />}
+          {!!presetProduct && !!errs.product && <Text style={s.error}>{errs.product}</Text>}
 
           {!!productName && (
             <View style={{ marginTop: 6 }}>
@@ -356,115 +382,89 @@ else if (bad) e.list = `Select at least one process for ${bad.name}`;
 
               {!loadingRec && (
                 <>
-                  <Text style={s.label}>INGREDIENTS OF THIS PRODUCT</Text>
-                  {items.length === 0 ? (
-                    <Text style={s.empty}>No ingredients yet. Tap the materials below to add them.</Text>
-                  ) : (
-                    <View style={{ marginTop: 10 }}>
-                      <View style={s.legend}>
-                        {[['Filtering', items.filter((x) => x.steps.F).length, PAL.filter], ['Roasting', items.filter((x) => x.steps.R).length, PAL.roast],
-                          ['Grinding', items.filter((x) => x.steps.G).length, PAL.partner], ['Blending', items.filter((x) => x.steps.B).length, PAL.blend], ['Packing', items.filter((x) => x.steps.P).length, PAL.mute]].map(([l, n, col]) => (
-                          <View key={l} style={s.lg}><View style={[s.lgDot, { backgroundColor: col }]} /><Text style={s.lgText}>{`${n} ${l}`}</Text></View>
-                        ))}
-                      </View>
-                      {table && (
-                        <View style={s.thead}>
-                          <Text style={[s.th, { width: 30 }]}>#</Text>
-                          <Text style={[s.th, { flex: 1 }]}>MATERIAL</Text>
-                          <Text style={[s.th, { width: 120 }]}>KG PER 1 KG</Text>
-                          <Text style={[s.th, { width: PROC_W }]}>PROCESSES</Text>
-                          <View style={{ width: 34 }} />
-                        </View>
-                      )}
-                      <ScrollView style={items.length > 8 ? { maxHeight: listH } : undefined} nestedScrollEnabled showsVerticalScrollIndicator={items.length > 8}>
-                        {items.map((it, k) => {
-                          const st = it.steps;
-                          const okSteps = !!deriveFR(st);
-const none = !st.F && !st.R && !st.G && !st.B && !st.P;
-                          const isOpen = openRow === it.material_id;
-                          const accent = st.R ? PAL.roast : st.F ? PAL.filter : PAL.mute;
-                          const accentSoft = st.R ? PAL.roastSoft : st.F ? PAL.filterSoft : PAL.bg;
-                          const nameCell = (
-                            <View style={s.tName}>
-                              <View style={[s.nav, { backgroundColor: accentSoft }]}><Text style={[s.navText, { color: accent }]}>{String(it.name).trim().charAt(0).toUpperCase()}</Text></View>
-                              <Text style={s.nname} numberOfLines={1}>{it.name}</Text>
-                            </View>
-                          );
-                          const qtyCell = (
-                            <View style={[s.qtyBox, table ? { width: 110, marginRight: 10 } : { width: 120, marginLeft: 8 }]}>
-                              <TextInput value={it.qty || ''} onChangeText={(t) => setQty(k, t)} keyboardType="decimal-pad" placeholder="0.000"
-                                placeholderTextColor={COLORS.greyLight} style={s.qtyInput} accessibilityLabel={`kg of ${it.name} for 1 kg of product`} />
-                              <Text style={s.qtyUnit}>kg</Text>
-                            </View>
-                          );
-                          const procCell = (
-                            <View style={table ? { width: PROC_W } : { flex: 1 }}>
-                              <Pressable onPress={() => setOpenRow(isOpen ? null : it.material_id)} accessibilityRole="button" accessibilityLabel={`Processes of ${it.name}`}
-                                style={[s.tFilt, { justifyContent: 'space-between' }, isOpen && { borderColor: PAL.filter }]}>
-                                <Text style={{ flex: 1, fontSize: 13, fontWeight: '800', color: okSteps ? COLORS.text : COLORS.danger }} numberOfLines={1}>
-                                  {none ? 'Select processes' : stepsText(st)}
-                                </Text>
-                                <MCI name={isOpen ? 'chevron-up' : 'chevron-down'} size={20} color={PAL.mute} />
-                              </Pressable>
-                              {isOpen && (
-                                <View style={s.drop}>
-                                  {STEPS.map((o) => (
-                                    <Pressable key={o.key} onPress={() => toggleStep(k, o.key)} accessibilityRole="checkbox" accessibilityState={{ checked: !!st[o.key] }} style={s.dropRow}>
-                                      <MCI name={st[o.key] ? 'checkbox-marked' : 'checkbox-blank-outline'} size={22} color={st[o.key] ? o.c : PAL.mute} />
-                                      <MCI name={o.icon} size={15} color={o.c} style={{ marginLeft: 8 }} />
-                                      <Text style={s.dropText}>{o.label}</Text>
-                                    </Pressable>
-                                  ))}
-                                </View>
-                              )}
-                              <Text style={{ fontSize: 11.5, fontWeight: '700', marginTop: 4, color: okSteps ? PAL.mute : COLORS.danger }}>
-{none ? 'Tick the processes this material goes through' : pathOf(st)}                              </Text>
-                            </View>
-                          );
-                          const remove = <Pressable onPress={() => drop(k)} hitSlop={8} accessibilityLabel={`Remove ${it.name}`} style={s.nx}><MCI name="trash-can-outline" size={16} color={COLORS.danger} /></Pressable>;
-                          return table ? (
-                            <View key={it.material_id} style={[s.tr, k % 2 === 1 && { backgroundColor: COLORS.surface2 }, !okSteps && s.trWarn]}>
-                              <Text style={[s.tIdx, { width: 30 }]}>{k + 1}</Text>
-                              {nameCell}{qtyCell}{procCell}
-                              <View style={{ width: 34, alignItems: 'flex-end' }}>{remove}</View>
-                            </View>
-                          ) : (
-                            <View key={it.material_id} style={[s.trCard, !okSteps && s.trWarn]}>
-                              <View style={{ flexDirection: 'row', alignItems: 'center' }}>{nameCell}{qtyCell}{remove}</View>
-                              <View style={{ marginTop: 8 }}>{procCell}</View>
-                            </View>
-                          );
-                        })}
-                      </ScrollView>
-                      <Text style={s.hint}>{`KG PER 1 KG = how much of the material is needed to make 1 kg of the finished product (include loss in processing). Total now: ${(Math.round(items.reduce((a, x) => a + (Number(x.qty) || 0), 0) * 1000) / 1000)} kg per kg. Sales uses it to check ingredient stock before production.`}</Text>
-                      <Text style={s.hint}>Open PROCESSES and tick the steps the material goes through. The material goes through the ticked processes only, in the order Filtering, Roasting, Grinding, Blending, Packing. Nothing is ticked automatically. Tick at least one. Every change is saved as a new recipe version.</Text>
-                    </View>
-                  )}
-                  {!!errs.list && <Text style={s.error}>{errs.list}</Text>}
-                  <RecipeLabTests value={labTests} onChange={setLabTests} loading={labLoading} disabled={!(rec ? canEdit : canCreate)} />
-
-                  <View style={s.addBox}>
-                    <Text style={s.label}>{`SELECT FROM MATERIALS (${total})`}</Text>
-                    {total > 12 && (
+                  <View style={split ? { flexDirection: 'row', alignItems: 'flex-start' } : null}>
+                    {/* ---------- 1. raw materials ---------- */}
+                    <View style={[s.panel, split && { width: 330, marginRight: 14 }]}>
+                      <Text style={s.step}>1. Tap the raw materials</Text>
                       <View style={s.find}>
-                        <MCI name="magnify" size={18} color={COLORS.grey} />
-                        <TextInput value={txt} onChangeText={setTxt} placeholder="Search materials..." placeholderTextColor={COLORS.greyLight} style={s.findInput} />
-                        {!!txt && <Pressable onPress={() => setTxt('')} hitSlop={10}><MCI name="close-circle" size={16} color={COLORS.grey} /></Pressable>}
+                        <MCI name="magnify" size={20} color={COLORS.grey} />
+                        <TextInput value={txt} onChangeText={setTxt} placeholder="Search material" placeholderTextColor={COLORS.grey} accessibilityLabel="Search material" style={s.findInput} />
+                        {!!txt && <Pressable onPress={() => setTxt('')} hitSlop={10} accessibilityRole="button" accessibilityLabel="Clear the search"><MCI name="close-circle" size={18} color={COLORS.grey} /></Pressable>}
                       </View>
-                    )}
-                    {available.length > 0 ? (
-                      <View style={s.chips}>
+                      <ScrollView style={{ maxHeight: split ? Math.max(320, Math.round(winH * 0.5)) : 230, marginTop: 8 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
                         {available.map((m) => (
-                          <Pressable key={m.id} onPress={() => pick(m)} style={({ hovered }) => [s.chip, usable(m) ? s.chipPick : s.chipOff, hovered && usable(m) && { backgroundColor: '#DCE6FB' }]}>
-                            <MCI name={usable(m) ? 'plus' : 'block-helper'} size={usable(m) ? 13 : 11} color={usable(m) ? PAL.filter : COLORS.grey} />
-                            <Text style={[s.chipText, { color: usable(m) ? PAL.filter : COLORS.grey, marginLeft: 4 }]} numberOfLines={1}>{usable(m) ? m.name : `${m.name} · ${m.unit}`}</Text>
+                          <Pressable key={m.id} onPress={() => pick(m)} accessibilityRole="button" accessibilityLabel={`Add ${m.name}`} style={({ hovered, pressed }) => [s.mat, (hovered || pressed) && usable(m) && s.matOn, !usable(m) && { opacity: 0.55 }]}>
+                            <MCI name={usable(m) ? 'plus-circle' : 'block-helper'} size={usable(m) ? 22 : 18} color={usable(m) ? COLORS.primary : COLORS.grey} />
+                            <Text style={s.matT} numberOfLines={1}>{m.name}</Text>
+                            <Text style={[s.matS, !(m.stock > 0) && { color: COLORS.warn }]}>{!usable(m) ? `In ${m.unit}` : m.stock > 0 ? `${m.stock.toLocaleString('en-IN', { maximumFractionDigits: 3 })} ${m.unit}` : 'No stock'}</Text>
                           </Pressable>
                         ))}
-                      </View>
-                    ) : (
-                      <Text style={s.hint}>{!total ? 'No material has stock yet. Add material stock first.' : txt.trim() ? 'No matching material.' : 'All materials are added.'}</Text>
-                    )}
+                        {!available.length && <Text style={s.empty}>{!matsLoaded ? 'Loading...' : !total ? 'No raw materials yet.' : txt.trim() ? 'No matching material.' : 'All materials are added.'}</Text>}
+                      </ScrollView>
+                    </View>
+
+                    {/* ---------- 2. ingredients ---------- */}
+                    <View style={[{ minWidth: 0 }, split ? { flex: 1 } : { marginTop: 14 }]}>
+                      <Text style={s.step}>2. Kg and processes</Text>
+                      <Text style={s.sub}>Kg = how much of the material is needed to make 1 kg of the finished product, with the loss in processing.</Text>
+                      {!items.length && (
+                        <View style={s.start}>
+                          <MCI name="shaker-outline" size={36} color={COLORS.greyLight} />
+                          <Text style={s.startT}>No materials added yet</Text>
+                          <Text style={s.sub}>{`Tap a raw material ${split ? 'on the left' : 'above'} to add it here`}</Text>
+                        </View>
+                      )}
+                      {items.map((it, k) => {
+                        const st = it.steps; const okSteps = !!deriveFR(st); const okKg = Number(it.qty) > 0; const m = stockOf(it.material_id);
+                        const differs = items.some((x) => STEPS.some((o) => !!x.steps[o.key] !== !!st[o.key]));
+                        return (
+                          <View key={it.material_id} style={[s.ing, okSteps && okKg && { borderColor: COLORS.green }]}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                              <View style={s.no}><Text style={s.noT}>{k + 1}</Text></View>
+                              <View style={{ flex: 1, minWidth: 0, marginRight: 8 }}>
+                                <Text style={s.ingT} numberOfLines={2}>{it.name}</Text>
+                                {!!m && <Text style={[s.matS, { marginLeft: 0 }, !(m.stock > 0) && { color: COLORS.warn }]}>{m.stock > 0 ? `Stock ${m.stock.toLocaleString('en-IN', { maximumFractionDigits: 3 })} ${m.unit}` : 'No stock'}</Text>}
+                              </View>
+                              <View style={[s.qtyBox, !okKg && { borderColor: COLORS.warn, backgroundColor: COLORS.warnBg }]}>
+                                <TextInput value={it.qty || ''} onChangeText={(t) => setQty(k, t)} editable={mayEdit} keyboardType="decimal-pad" selectTextOnFocus autoFocus={split && fresh === it.material_id} placeholder="0.000"
+                                  placeholderTextColor={COLORS.greyLight} style={s.qtyInput} accessibilityLabel={`kg of ${it.name} for 1 kg of product`} />
+                                <Text style={s.qtyUnit}>kg</Text>
+                              </View>
+                              {mayEdit && <Pressable onPress={() => drop(k)} hitSlop={6} accessibilityRole="button" accessibilityLabel={`Remove ${it.name}`} style={({ hovered }) => [s.nx, hovered && { backgroundColor: COLORS.dangerBg }]}><MCI name="trash-can-outline" size={19} color={COLORS.danger} /></Pressable>}
+                            </View>
+                            <View style={s.steps}>
+                              {STEPS.map((o) => {
+                                const on = !!st[o.key];
+                                return (
+                                  <Pressable key={o.key} onPress={() => toggleStep(k, o.key)} disabled={!mayEdit} accessibilityRole="checkbox" accessibilityState={{ checked: on }} accessibilityLabel={`${o.label} for ${it.name}`}
+                                    style={({ hovered }) => [s.stepBtn, hovered && { borderColor: o.c }, on && { backgroundColor: o.c, borderColor: o.c }]}>
+                                    <MCI name={on ? 'check' : o.icon} size={16} color={on ? '#fff' : o.c} />
+                                    <Text style={[s.stepT, on && { color: '#fff' }]}>{o.label}</Text>
+                                  </Pressable>
+                                );
+                              })}
+                              {mayEdit && okSteps && items.length > 1 && differs && (
+                                <Pressable onPress={() => sameForAll(k)} accessibilityRole="button" accessibilityLabel={`Use the processes of ${it.name} for all materials`} style={s.all}><Text style={s.allT}>Same for all materials</Text></Pressable>
+                              )}
+                            </View>
+                            {!okSteps && <Text style={s.need}>Choose at least one process</Text>}
+                          </View>
+                        );
+                      })}
+                      {!!errs.list && <Text style={s.error}>{errs.list}</Text>}
+                    </View>
                   </View>
+
+                  {/* ---------- 3. lab tests (folded) ---------- */}
+                  <Pressable onPress={() => setShowLab((x) => !x)} accessibilityRole="button" accessibilityState={{ expanded: showLab }} accessibilityLabel="Lab tests of this recipe" style={({ hovered }) => [s.fold, hovered && { borderColor: COLORS.primary }]}>
+                    <MCI name="flask-outline" size={22} color={COLORS.primary} />
+                    <View style={{ flex: 1, minWidth: 0, marginLeft: 10 }}>
+                      <Text style={[s.step, { marginBottom: 0 }]}>3. Lab tests</Text>
+                      <Text style={s.sub}>{labLoading ? 'Loading...' : labCount ? `${labCount} selected` : 'None selected. Tap to choose.'}</Text>
+                    </View>
+                    <MCI name={showLab ? 'chevron-up' : 'chevron-down'} size={24} color={COLORS.grey} />
+                  </Pressable>
+                  {showLab && <RecipeLabTests value={labTests} onChange={setLabTests} loading={labLoading} disabled={!mayEdit} />}
                 </>
               )}
             </View>
@@ -483,35 +483,42 @@ const none = !st.F && !st.R && !st.G && !st.B && !st.P;
 }
 
 const s = StyleSheet.create({
+  // popup
+  step: { fontSize: 15.5, fontWeight: '800', color: COLORS.text, marginBottom: 4 },
+  sub: { fontSize: 12.5, fontWeight: '500', color: COLORS.grey, lineHeight: 18 },
+  panel: { backgroundColor: COLORS.surface2, borderWidth: 1, borderColor: COLORS.border, borderRadius: 14, padding: 12 },
+  find: { flexDirection: 'row', alignItems: 'center', height: 44, backgroundColor: '#fff', borderRadius: 11, borderWidth: 1, borderColor: COLORS.border, paddingHorizontal: 12, marginTop: 4 },
+  findInput: { flex: 1, minWidth: 0, marginLeft: 8, fontSize: 14.5, fontWeight: '600', color: COLORS.text, height: 42, outlineStyle: 'none' },
+  mat: { flexDirection: 'row', alignItems: 'center', minHeight: 44, borderWidth: 1, borderColor: COLORS.line, borderRadius: 10, backgroundColor: '#fff', paddingHorizontal: 11, marginBottom: 6 },
+  matOn: { borderColor: COLORS.primary, backgroundColor: COLORS.primarySoft },
+  matT: { flex: 1, minWidth: 0, marginLeft: 9, fontSize: 14.5, fontWeight: '700', color: COLORS.text },
+  matS: { marginLeft: 8, fontSize: 12, fontWeight: '600', color: COLORS.grey },
+  empty: { fontSize: 13.5, fontWeight: '600', color: COLORS.grey, paddingVertical: 16, textAlign: 'center' },
+  start: { alignItems: 'center', borderWidth: 1.5, borderStyle: 'dashed', borderColor: COLORS.border, borderRadius: 14, paddingVertical: 34, paddingHorizontal: 16, marginTop: 10 },
+  startT: { fontSize: 15, fontWeight: '800', color: COLORS.textSoft, marginTop: 8, marginBottom: 2 },
+  ing: { borderWidth: 1.5, borderColor: COLORS.border, borderRadius: 14, backgroundColor: '#fff', padding: 12, marginTop: 10 },
+  no: { width: 30, height: 30, borderRadius: 9, backgroundColor: COLORS.greyBg, alignItems: 'center', justifyContent: 'center', marginRight: 10 },
+  noT: { fontSize: 13.5, fontWeight: '800', color: COLORS.textSoft },
+  ingT: { fontSize: 16, fontWeight: '800', color: COLORS.text },
+  qtyBox: { width: 126, height: 44, flexDirection: 'row', alignItems: 'center', borderWidth: 1.5, borderColor: COLORS.border, borderRadius: 11, backgroundColor: '#fff', paddingHorizontal: 10 },
+  qtyInput: { flex: 1, minWidth: 0, height: 40, textAlign: 'right', fontSize: 16.5, fontWeight: '800', color: COLORS.text, outlineStyle: 'none' },
+  qtyUnit: { marginLeft: 5, fontSize: 13, fontWeight: '700', color: COLORS.grey },
+  nx: { width: 38, height: 38, borderRadius: 10, marginLeft: 6, alignItems: 'center', justifyContent: 'center' },
+  steps: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', marginTop: 10, marginHorizontal: -3 },
+  stepBtn: { flexDirection: 'row', alignItems: 'center', height: 38, margin: 3, paddingHorizontal: 12, borderWidth: 1.5, borderColor: COLORS.border, borderRadius: 19, backgroundColor: '#fff' },
+  stepT: { marginLeft: 6, fontSize: 13.5, fontWeight: '700', color: COLORS.textSoft },
+  all: { height: 38, justifyContent: 'center', paddingHorizontal: 10, margin: 3 },
+  allT: { fontSize: 13, fontWeight: '700', color: COLORS.primary, textDecorationLine: 'underline' },
+  need: { fontSize: 12.5, fontWeight: '700', color: COLORS.danger, marginTop: 6 },
+  fold: { flexDirection: 'row', alignItems: 'center', minHeight: 62, borderWidth: 1, borderColor: COLORS.border, borderRadius: 14, backgroundColor: '#fff', paddingHorizontal: 14, paddingVertical: 10, marginTop: 14 },
+  count: { fontSize: 14.5, fontWeight: '800', color: COLORS.green },
+  countWarn: { fontSize: 12.5, fontWeight: '700', color: COLORS.warn },
+  // list
   chips: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 2 },
   chip: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', borderRadius: 8, borderWidth: 1, borderColor: COLORS.border, paddingHorizontal: 9, paddingVertical: 4, marginRight: 6, marginVertical: 3, maxWidth: '100%' },
   chipMore: { backgroundColor: COLORS.primarySoft, borderColor: COLORS.primary100 },
-  chipOff: { backgroundColor: COLORS.greyBg, borderColor: COLORS.greyBg },
-  chipPick: { backgroundColor: COLORS.infoBg, borderColor: '#C9D8F8' },
   chipText: { fontSize: 12.5, fontWeight: '700', color: COLORS.text },
   chipProc: { fontSize: 11.5, fontWeight: '500', color: COLORS.grey, marginLeft: 6 },
-  thead: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surface2, borderRadius: 8, borderWidth: 1, borderColor: COLORS.line, paddingVertical: 8, paddingHorizontal: 12, marginBottom: 6 },
-  th: { fontSize: 11, fontWeight: '700', letterSpacing: 0.5, color: PAL.mute },
-  tr: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', borderBottomWidth: 1, borderBottomColor: PAL.line, paddingVertical: 8, paddingHorizontal: 12 },
-  trCard: { backgroundColor: '#fff', borderRadius: 14, borderWidth: 1, borderColor: PAL.line, padding: 10, marginBottom: 8 },
-  trWarn: { backgroundColor: COLORS.warnBg },
-  tIdx: { fontSize: 12.5, fontWeight: '700', color: COLORS.greyLight },
-  tName: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', marginRight: 8 },
-  nav: { width: 32, height: 32, borderRadius: 10, alignItems: 'center', justifyContent: 'center', marginRight: 10 },
-  navText: { fontSize: 14, fontWeight: '900' },
-  nname: { flex: 1, fontSize: 14.5, fontWeight: '900', color: PAL.ink },
-  tFilt: { flexDirection: 'row', alignItems: 'center', height: 38, borderRadius: 10, borderWidth: 1.5, borderColor: PAL.line, backgroundColor: '#fff', paddingHorizontal: 10 },
-  drop: { backgroundColor: '#fff', borderWidth: 1, borderColor: PAL.line, borderRadius: 10, marginTop: 4, padding: 6 },
-  dropRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 7, paddingHorizontal: 6 },
-  dropText: { marginLeft: 6, fontSize: 13.5, fontWeight: '700', color: COLORS.text },
-  qtyBox: { flexDirection: 'row', alignItems: 'center', height: 38, borderRadius: 10, borderWidth: 1.5, borderColor: PAL.line, backgroundColor: '#fff', paddingHorizontal: 8 },
-  qtyInput: { flex: 1, minWidth: 0, fontSize: 14, fontWeight: '800', color: PAL.ink, height: 34, textAlign: 'right' },
-  qtyUnit: { marginLeft: 4, fontSize: 12, fontWeight: '800', color: PAL.mute },
-  nx: { width: 30, height: 30, borderRadius: 10, backgroundColor: COLORS.dangerBg, alignItems: 'center', justifyContent: 'center' },
-  legend: { flexDirection: 'row', flexWrap: 'wrap', marginBottom: 10 },
-  lg: { flexDirection: 'row', alignItems: 'center', backgroundColor: PAL.bg, borderRadius: 20, borderWidth: 1, borderColor: PAL.line, paddingHorizontal: 10, paddingVertical: 4, marginRight: 8, marginBottom: 4 },
-  lgDot: { width: 8, height: 8, borderRadius: 4, marginRight: 6 },
-  lgText: { fontSize: 11.5, fontWeight: '800', color: PAL.mute },
   none: { fontSize: 13, fontWeight: '500', color: COLORS.greyLight },
   link: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', height: 32, paddingHorizontal: 10, borderRadius: 8, backgroundColor: COLORS.primarySoft },
   linkText: { marginLeft: 6, fontSize: 13, fontWeight: '700', color: COLORS.primary },
@@ -523,13 +530,6 @@ const s = StyleSheet.create({
   noStockBtn: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', height: 36, paddingHorizontal: 14, borderRadius: 10, backgroundColor: COLORS.primary, marginTop: 10 },
   noStockBtnText: { marginLeft: 7, fontSize: 13, fontWeight: '800', color: '#fff' },
   error: { color: COLORS.danger, fontSize: 13, fontWeight: '700', marginTop: 8 },
-  label: { fontSize: 11.5, fontWeight: '900', letterSpacing: 0.8, color: COLORS.grey, marginTop: 8 },
-  empty: { fontSize: 13.5, fontWeight: '600', color: COLORS.grey, paddingVertical: 14 },
-  addBox: { backgroundColor: COLORS.surface2, borderRadius: 12, padding: 12, borderWidth: 1, borderColor: COLORS.border, marginTop: 12 },
-  hint: { fontSize: 12.5, fontWeight: '500', color: COLORS.grey, marginTop: 12, lineHeight: 18 },
-  find: { flexDirection: 'row', alignItems: 'center', height: 40, backgroundColor: '#fff', borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, paddingHorizontal: 12, marginTop: 8 },
-  findInput: { flex: 1, marginLeft: 8, fontSize: 14, fontWeight: '500', color: COLORS.text, height: 38, outlineStyle: 'none' },
-  count: { fontSize: 14, fontWeight: '700', color: COLORS.ok },
   cancel: { height: 40, paddingHorizontal: 18, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, alignItems: 'center', justifyContent: 'center', marginRight: 10, backgroundColor: '#fff' },
   cancelText: { fontSize: 14, fontWeight: '700', color: COLORS.textSoft },
   save: { height: 40, paddingHorizontal: 18, borderRadius: 10, backgroundColor: COLORS.primary, flexDirection: 'row', alignItems: 'center' },

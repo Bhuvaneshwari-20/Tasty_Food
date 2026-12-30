@@ -1,7 +1,8 @@
 // Customer-wise sales report + free packets ("free pcs") rules.
 //   Report = posted invoices of the period. One row per customer + pack size (paid packets, free packets, kg, value) and one row per invoice.
 //   B2B = the customer has a GSTIN, B2C = no GSTIN. The screen builds every tab and the Excel file from these two lists.
-//   Rule   = "for every buy_qty packets, free_qty packets free", one per pack size. The order form fills the free packets from it; the user can change them.
+//   Rule   = "for every buy_qty packets, free_qty packets free", one per customer + pack size. The order form fills the free packets from it.
+//            A customer without a rule for a pack size cannot get free packets of it (salesOrderService checks this too).
 const { pool, withTransaction } = require('../config/db');
 const { audit } = require('../utils/audit');
 const AppError = require('../utils/AppError');
@@ -52,20 +53,24 @@ async function customerSales(q = {}) {
 }
 
 /* ---------- free pcs rules ---------- */
-async function freeRules() {
+async function freeRules(q = {}) {
+  const customerId = v.toId(q.customer_id, 'customer');
   const [items] = await pool.query(
     `SELECT r.id AS packing_rate_id, p.product_name, r.sku_code, r.packing_size_label, r.pcs_per_bundle, f.buy_qty, f.free_qty
-       FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id LEFT JOIN free_pcs_rules f ON f.packing_rate_id = r.id
-      WHERE r.is_active = 1 AND p.is_active = 1 ORDER BY p.product_name, r.weight_grams`);
+       FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id LEFT JOIN customer_free_rules f ON f.packing_rate_id = r.id AND f.customer_id = ?
+      WHERE r.is_active = 1 AND p.is_active = 1 ORDER BY p.product_name, r.weight_grams`, [customerId]);
   return { items: items.map((x) => ({ ...x, pcs_per_bundle: n(x.pcs_per_bundle) || null })) };
 }
 
-// { items: [{ packing_rate_id, buy_qty, free_qty }] } - only the changed pack sizes are sent; both blank = no free packets for it.
+// { customer_id, items: [{ packing_rate_id, buy_qty, free_qty }] } - only the changed pack sizes are sent; both blank = no free packets for it.
 // Saved together: one wrong row and nothing is saved.
 async function saveFreeRules(body = {}, userId, ip) {
+  const customerId = v.toId(body.customer_id, 'customer');
   const list = Array.isArray(body.items) ? body.items : [];
   if (!list.length || list.length > 2000) throw new AppError('Nothing to save');
   return withTransaction(async (conn) => {
+    const [[c]] = await conn.query('SELECT id FROM customers WHERE id = ?', [customerId]);
+    if (!c) throw new AppError('Customer not found', 404);
     for (const x of list) {
       const id = v.toId(x && x.packing_rate_id, 'pack size');
       const [[r]] = await conn.query('SELECT r.id, p.product_name, r.packing_size_label FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id WHERE r.id = ?', [id]);
@@ -74,13 +79,13 @@ async function saveFreeRules(body = {}, userId, ip) {
       const buy = v.intRange(x.buy_qty, `${label}: buy pcs`, 0, 10000000, 0);
       const free = v.intRange(x.free_qty, `${label}: free pcs`, 0, 10000000, 0);
       if (!buy !== !free) throw new AppError(`${label}: enter both the buy pcs and the free pcs, or leave both blank`);
-      const [[old]] = await conn.query('SELECT buy_qty, free_qty FROM free_pcs_rules WHERE packing_rate_id = ?', [id]);
-      if (!buy) await conn.query('DELETE FROM free_pcs_rules WHERE packing_rate_id = ?', [id]);
+      const [[old]] = await conn.query('SELECT buy_qty, free_qty FROM customer_free_rules WHERE customer_id = ? AND packing_rate_id = ?', [customerId, id]);
+      if (!buy) await conn.query('DELETE FROM customer_free_rules WHERE customer_id = ? AND packing_rate_id = ?', [customerId, id]);
       else {
-        await conn.query('INSERT INTO free_pcs_rules (packing_rate_id, buy_qty, free_qty, updated_by) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE buy_qty = VALUES(buy_qty), free_qty = VALUES(free_qty), updated_by = VALUES(updated_by)',
-          [id, buy, free, userId]);
+        await conn.query('INSERT INTO customer_free_rules (customer_id, packing_rate_id, buy_qty, free_qty, updated_by) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE buy_qty = VALUES(buy_qty), free_qty = VALUES(free_qty), updated_by = VALUES(updated_by)',
+          [customerId, id, buy, free, userId]);
       }
-      await audit({ userId, action: 'UPDATE', table: 'free_pcs_rules', recordId: id, oldValues: old || null, newValues: { buy_qty: buy, free_qty: free }, ip }, conn);
+      await audit({ userId, action: 'UPDATE', table: 'customer_free_rules', recordId: customerId, oldValues: old ? { packing_rate_id: id, ...old } : null, newValues: { packing_rate_id: id, buy_qty: buy, free_qty: free }, ip }, conn);
     }
     return { saved: list.length };
   });

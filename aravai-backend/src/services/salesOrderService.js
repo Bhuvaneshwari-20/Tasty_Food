@@ -200,6 +200,11 @@ async function cleanInput(db, body) {
     const disc = v.num(l.disc_percent, `${label}: discount %`, { max: 100, decimals: 2 });
     const gst = v.num(l.gst_percent, `${label}: GST %`, { max: 100, decimals: 2 });
     const freeQty = v.intRange(l.free_qty ?? l.free_quantity, `${label}: free packets`, 0, 10000000, 0);
+    if (freeQty) {
+      // free packets are customer-wise: only a customer with a rule for this pack size may get them
+      const [[rule]] = await db.query('SELECT buy_qty FROM customer_free_rules WHERE customer_id = ? AND packing_rate_id = ?', [d.customer_id, rateId]);
+      if (!rule) throw new AppError(`${label}: ${c.customer_name} has no free packet rule for ${r.product_name} ${r.sku_code}. Remove the free packets, or add the rule in Free pcs rules`);
+    }
     const typed = l.free_value !== undefined && l.free_value !== null && String(l.free_value).trim() !== '';
     const freeValue = !freeQty ? 0 : typed ? v.num(l.free_value, `${label}: free value`, { max: 99999999, decimals: 2 }) : S.defaultFreeValue(freeQty, pcs);
     const snap = byBag ? pcs : null;
@@ -278,10 +283,10 @@ async function decide(idRaw, body, user, ip) {
     const status = approve ? 'ACCEPTED' : 'REJECTED';
     let creditWarning = null;
     if (approve) {
-      // credit limit: the accepted order will be billed, so it counts against the customer's limit
+      // credit limit: only a note on the order, it never stops the accept
       creditWarning = await require('./customerService').creditCheck(conn, o.customer_id, Number(o.total_amount),
         { user: typeof user === 'object' ? user : null, override, what: `Order ${o.order_no}` });
-      if (creditWarning) remarks = [remarks, 'Credit limit overridden'].filter(Boolean).join(' · ').slice(0, 255);
+      if (creditWarning) remarks = [remarks, 'Above the credit limit'].filter(Boolean).join(' · ').slice(0, 255);
     }
     await conn.query('UPDATE sales_orders SET status = ?, decided_by = ?, decided_at = NOW(), decision_remarks = ? WHERE id = ?', [status, userId, remarks, id]);
     await audit({ userId, action: approve ? 'APPROVE' : 'REJECT', table: 'sales_orders', recordId: id, oldValues: { status: o.status }, newValues: { status, remarks, credit_warning: creditWarning }, ip }, conn);
