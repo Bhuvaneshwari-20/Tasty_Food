@@ -222,9 +222,26 @@ async function snapshot(conn, q, action, remarks, userId) {
     [q.id, Number(q.revision || 1), action, remarks ? String(remarks).slice(0, 255) : null, JSON.stringify(snap), userId || null]);
 }
 
-const saveExtra = (conn, id, d) => conn.query(
-  'UPDATE quotation_master SET freight_amount = ?, standard_terms = ?, additional_terms = ? WHERE id = ?',
-  [d.freight_amount || 0, d.standard_terms, d.additional_terms, id]);
+// const saveExtra = (conn, id, d) => conn.query(
+//   'UPDATE quotation_master SET freight_amount = ?, standard_terms = ?, additional_terms = ? WHERE id = ?',
+//   [d.freight_amount || 0, d.standard_terms, d.additional_terms, id]);
+
+const saveExtra = async (conn, id, d) => {
+  await conn.query(
+    `UPDATE quotation_master
+        SET freight_amount = ?,
+            standard_terms = ?,
+            additional_terms = ?
+      WHERE id = ?`,
+    [
+      Number(d.freight_amount || 0),
+      d.standard_terms || null,
+      d.additional_terms || null,
+      id
+    ]
+  );
+};
+
 
 async function create(body, userId, ip) {
   const out = await withTransaction(async (conn) => {
