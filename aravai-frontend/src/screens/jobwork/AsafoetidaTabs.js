@@ -116,7 +116,12 @@ export function LabelStatusTab({ canAdd, onToast }) {
   const { search, setSearch, shown } = useSearch(base, (r) => `${r.receipt_no} ${r.po_number} ${r.vendor_name} ${r.product_name} ${r.packing_size_label} ${r.label_name || ''}`);
   const act = (r) => (canAdd && n0(r.pending_qty) > 0 ? <ActBtn icon="label-percent-outline" label="Update labelling" onPress={() => setRow(r)} /> : null);
   const columns = [
-    { key: 'receipt_no', title: 'GRN', flex: 1, render: (r) => <CellMain title={r.receipt_no} sub={`${day(r.receipt_date)} · ${r.vendor_name}`} icon="label-outline" /> },
+    { key: 'receipt_no', title: 'GRN', width: 260, render: (r) => (
+      <View style={{ paddingVertical: 4 }}>
+        <Text style={{ fontSize: 13.5, fontWeight: '700', color: COLORS.text }}>{r.receipt_no}</Text>
+        <Text style={{ fontSize: 12, color: COLORS.grey }}>{`${day(r.receipt_date)} · ${r.vendor_name}`}</Text>
+      </View>
+    ) },
     { key: 'product_name', title: 'Product · pack', flex: 1.5, render: (r) => <CellMain title={r.product_name} sub={r.packing_size_label} /> },
     { key: 'label_name', title: 'Company label', flex: 1.3, render: (r) => <CellMain title={r.label_name || 'Not labelled yet'} /> },
     ...qtyCols,
