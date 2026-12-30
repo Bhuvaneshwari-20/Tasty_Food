@@ -56,7 +56,8 @@ export const MENU = [
   M('sales_return', 'Sales Return', 'ReturnList'),                   // customer returns against an invoice (GST credit note)
   // Stall: company takes finished goods for a stall -> record sales + payments -> unsold packets come back to Finished Goods (Stall Return)
   M('stall_dashboard', 'Stall Dashboard', 'StallDashboard'),          // follows the Stalls right
-  M('stall', 'Stalls', 'StallList'),
+  { ...M('stall', 'Stalls', 'StallList'), params: { tab: 'stalls' } },
+  { ...M('stall_payments', 'Stall Payments', 'StallList'), params: { tab: 'payments' }, sub: true },   // second page of the StallList screen (no route of its own)
   M('stall_returns', 'Stall Return', 'StallReturnList'),      // packets brought back from stalls (follows the Stalls right)
   M('stall_reports', 'Stall Reports', 'StallReports'),               // follows the Stalls right
 
@@ -153,6 +154,7 @@ modules: ['indent', 'quotation', 'purchase_order', 'grn', 'quality_check', 'raw_
     modules: [
       'stall_dashboard',
       'stall',
+      'stall_payments',
       'stall_returns',
       'stall_reports'
     ]
@@ -183,14 +185,16 @@ modules: ['indent', 'quotation', 'purchase_order', 'grn', 'quality_check', 'raw_
 
 // screen name -> { item, group }  (detail / edit screens map to their list's module: IndentDetail -> Indent)
 // longest matching prefix wins (ProductionRequestDetail is Product Preparation, not Product & MRP)
-export const whereIs = (screen = '') => {
+// tab = route.params.tab: two menu entries can share one screen (Stalls / Stall Payments)
+export const whereIs = (screen = '', tab) => {
   let item = null;
   let best = 0;
   MENU.forEach((m) => {
-    if (!m.screen) return;
+    if (!m.screen || m.sub) return;
     const base = m.screen.replace('List', '');
     if ((screen === m.screen || screen.startsWith(base)) && base.length > best) { item = m; best = base.length; }
   });
+  item = MENU.find((m) => m.sub && m.screen === screen && m.params.tab === tab) || item;
   const group = item && GROUPS.find((g) => g.modules.includes(item.module));
   return { item, group };
 };

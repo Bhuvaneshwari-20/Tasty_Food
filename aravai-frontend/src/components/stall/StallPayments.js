@@ -14,6 +14,8 @@ import DateField from '../DateField';
 import Badge from '../Badge';
 import DataTable, { CellMain, CellSub } from '../ui/DataTable';
 import { ActionBtn } from '../DetailLayout';
+import StallPaymentModal from './StallPaymentModal';
+import { useAuth } from '../../AuthContext';
 import { ApprovalSteps, ApprovalActions, approvalText, downloadFinalPayments, PAY_STATUS, PAY_FILTERS } from '../PaymentApprovals';
 import { rangeFor, ymdOnly } from '../../stall';
 import { COLORS, money } from '../../theme';
@@ -23,6 +25,8 @@ const how = (r) => [mode(r), r.reference_no].filter(Boolean).join(' · ');
 
 export default function StallPayments({ navigation }) {
   const { toast } = useUi();
+  const { can } = useAuth();
+  const [adding, setAdding] = useState(false);
   const { contentWidth } = useLayout();
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
@@ -51,14 +55,16 @@ export default function StallPayments({ navigation }) {
     { key: 'payment_date', title: 'Date', flex: 0.8, render: (r) => ymdOnly(r.payment_date) },
     { key: 'payment_mode', title: 'Mode · Received by', flex: 1.1, optional: true, render: (r) => <CellSub text={how(r)} sub={r.received_by} /> },
     { key: 'amount', title: 'Amount', flex: 0.9, align: 'right', mono: true, strong: true, sort: (r) => Number(r.amount), render: (r) => money(r.amount) },
+    { key: 'stall_pending', title: 'Stall pending', flex: 1, align: 'right', mono: true, sort: (r) => Number(r.stall_pending), render: (r) => money(r.stall_pending), color: (r) => (Number(r.stall_pending) > 0 ? COLORS.danger : COLORS.ok) },
     { key: 'approvals', title: 'Approvals', flex: 2.4, sort: false, exportText: approvalText, render: (r) => <ApprovalSteps row={r} /> },
     { key: 'status', title: 'Status', flex: 1.5, exportText: (r) => (PAY_STATUS[r.status] || [r.status])[0], render: (r) => <View style={{ gap: 6, alignItems: 'flex-start' }}>{badge(r)}{act(r)}</View> },
   ];
   const sum = list.summary;
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
-      <PageToolbar icon="cash-multiple" title="Stall Payments Received" desc={sum ? `Received ${money(sum.paid)} (after 3 approvals) · ${sum.waiting} waiting for approval` : 'Money brought back from the stalls'}
+      <PageToolbar icon="cash-multiple" title="Stall Payments Received" desc={sum ? `Received ${money(sum.paid)} (after 3 approvals) · ${sum.waiting} waiting for approval · Pending from all stalls ${money(sum.pending)}` : 'Money brought back from the stalls'}
         search={search} onSearch={setSearch} placeholder="Search stall / company / place / reference"
+        addLabel="Stall Payment" onAdd={can('stall_sales', 'create') ? () => setAdding(true) : null}
         actions={Platform.OS === 'web' ? <ActionBtn outline icon="file-excel-outline" label="Final payments Excel" onPress={excel} /> : null}>
         <FilterChips options={PAY_FILTERS} value={status} onChange={setStatus} style={{ marginTop: 12 }} />
         <View style={{ marginTop: 6 }}><FormRow>
@@ -70,9 +76,10 @@ export default function StallPayments({ navigation }) {
         loading={list.loading} error={list.error} onRetry={list.reload} refreshing={list.refreshing} onRefresh={list.refresh}
         onEndReached={list.loadMore} loadingMore={list.loadingMore} hasMore={list.hasMore} dimRow={(r) => r.status === 'REJECTED'}
         onRowPress={(r) => navigation.navigate('StallDetail', { id: r.stall_id })}
-        emptyIcon="cash-multiple" emptyTitle="No stall payments" emptyMessage="Open a stall and press Add Payment when money is brought back."
+        emptyIcon="cash-multiple" emptyTitle="No stall payments" emptyMessage="Press Stall Payment to enter the packets sold and the money received."
         card={(r) => ({ icon: 'storefront-outline', title: r.stall_name || r.stall_no, subtitle: `${r.stall_no} · ${ymdOnly(r.payment_date)}`, right: money(r.amount), rightSub: how(r),
-          meta: [{ icon: 'check-all', text: approvalText(r) }], badges: [badge(r), act(r)] })} />
+          meta: [{ icon: 'cash-clock', text: `Stall pending ${money(r.stall_pending)}` }, { icon: 'check-all', text: approvalText(r) }], badges: [badge(r), act(r)] })} />
+      <StallPaymentModal visible={adding} choose onDismiss={() => setAdding(false)} onSaved={(msg) => { setAdding(false); done(msg); }} />
     </View>
   );
 }

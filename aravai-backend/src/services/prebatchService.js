@@ -117,8 +117,6 @@ async function evaluatePlan(db, planId, lock = false) {
     `SELECT s.id, s.item_id, s.lot_id,s.lab_test_id, s.sample_qty, s.sample_unit, s.stock_qty, s.stock_txn_id, s.collected_at, u.full_name AS collected_by_name, t.test_no
        FROM prebatch_samples s JOIN users u ON u.id = s.collected_by LEFT JOIN lab_tests t ON t.id = s.lab_test_id
       WHERE s.plan_id = ? ORDER BY s.id`, [planId]);
-      const preMap = new Map();
-  for (const i of items) if (!preMap.has(i.material_id)) preMap.set(i.material_id, !!(await lab.requirementsOf(db, 'RAW_MATERIAL', i.material_id)).PRE_SENSORY);
   const blockers = [];
   const outItems = items.map((i) => {
     const f = FACTOR[String(i.unit).toUpperCase()] || 1;
@@ -126,7 +124,7 @@ async function evaluatePlan(db, planId, lock = false) {
     const defStock = i.sample_qty == null ? null : r3((i.sample_unit === 'GRAM' ? Number(i.sample_qty) / 1000 : Number(i.sample_qty)) * f);
     const al = allocs.filter((a) => a.item_id === i.id).map((a) => {
       // old plans: unchanged rule. New plans: every lot needs its OWN Cooking (+ Moisture) test - a purchase approval never replaces it.
-      const cook = labOf(a, byLot.get(a.lot_id), split ? !!preMap.get(i.material_id) : false);
+      const cook = labOf(a, byLot.get(a.lot_id), split);
       const moist = moistReq ? labOf(a, moistByLot.get(a.lot_id), true) : null;
       const lb = split ? { ...combine(cook, moist), cooking: cook, moisture: moist } : cook;
       if (split) {
@@ -254,8 +252,7 @@ async function createPlan(body, userId, ip) {
       const m = byId.get(i.material_id);
       if (!m) throw new AppError('One of the materials is not part of the recipe');
       factorOf(m.unit, m.material_name);
-            const rq = await lab.requirementsOf(conn, 'RAW_MATERIAL', i.material_id);
-      if (!rq.PRE_SENSORY) throw new AppError(`${m.material_name} does not require a pre sensory check. Remove it from the plan`, 409);
+      // which tests are needed is decided by the recipe (Recipe Management > Lab tests), not by the material: every material of the recipe may be in the plan
     }
     const no = await nextNumber(conn, 'PREBATCH');
     const [pr] = await conn.query("INSERT INTO prebatch_plans (plan_no, product_id, recipe_id, status, notes, created_by, lab_mode) VALUES (?,?,?,?,?,?, 'SPLIT')", [no, productId, recipeId, 'OPEN', notes, userId]);
@@ -377,7 +374,7 @@ async function listPlans(q) {
 // lots of a material with their lab state (replacement-stock picker)
 async function listLots(q) {
   const materialId = v.toId(q.material_id, 'material');
-  const preReq = !!(await lab.requirementsOf(pool, 'RAW_MATERIAL', materialId)).PRE_SENSORY;
+  const preReq = true;   // a lot of a plan always needs its own test: a purchase approval is never shown as a pre sensory PASS
   const [ls] = await pool.query(
     `SELECT l.id, l.lot_no, l.source, l.remaining_qty, l.po_approved, l.lab_test_id AS po_test_id, g.grn_no, pt.test_no AS po_test_no, m.unit
        FROM stock_lots l JOIN materials m ON m.id = l.material_id LEFT JOIN grn_details gd ON gd.id = l.grn_detail_id LEFT JOIN grn_master g ON g.id = gd.grn_id

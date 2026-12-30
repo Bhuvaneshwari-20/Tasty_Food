@@ -17,7 +17,7 @@ const receipts = require('./customerReceiptService');
 const images = require('../utils/imageStore');
 
 const CONDITIONS = ['GOOD', 'SHORT', 'DAMAGED', 'INTERCHANGED'];
-const PHOTO = { eway: 'eway_file', pod: 'pod_file' };
+const PHOTO = { eway: 'eway_file', pod: 'pod_file', receive: 'product_received_file' };
 const MODES = ['OWN_VEHICLE', 'TRANSPORT', 'COURIER', 'CUSTOMER_PICKUP'];
 const day = (d) => (d ? String(d).slice(0, 10) : null);
 const n = (x) => Number(x) || 0;
@@ -101,7 +101,7 @@ const HEAD_SELECT = `
     LEFT JOIN users cu ON cu.id = d.cancelled_by
     LEFT JOIN customer_receipts r ON r.id = d.receipt_id`;
 const todayIs = () => v.date(null);
-const shape = ({ eway_file: ewayFile, pod_file: podFile, ...r }) => ({ ...r, has_eway_photo: !!ewayFile, has_pod_photo: !!podFile,
+const shape = ({ eway_file: ewayFile, pod_file: podFile, product_received_file: receiveFile, ...r }) => ({ ...r, has_receive_photo: !!receiveFile, has_eway_photo: !!ewayFile, has_pod_photo: !!podFile,
   eway_date: day(r.eway_date), eway_valid_until: day(r.eway_valid_until),
   eway_expired: r.status === 'DISPATCHED' && !!r.eway_valid_until && day(r.eway_valid_until) < todayIs(),
   received_qty: r.received_qty === null || r.received_qty === undefined ? null : n(r.received_qty), dispatch_date: day(r.dispatch_date), invoice_date: day(r.invoice_date), total_qty: n(r.total_qty), total_kg: S.r3(r.total_kg),
@@ -215,6 +215,7 @@ async function setPhoto(idRaw, kind, file, userId, ip) {
       const [[d]] = await conn.query('SELECT * FROM sales_dispatches WHERE id = ? FOR UPDATE', [id]);
       if (!d) throw new AppError('Dispatch not found', 404);
       if (d.status === 'CANCELLED') throw new AppError(`${d.dispatch_no} is cancelled`);
+      if (kind === 'receive' && d.status !== 'DELIVERED') throw new AppError('Mark the dispatch delivered first');
       old = d[column];
       await conn.query(`UPDATE sales_dispatches SET ${column} = ? WHERE id = ?`, [rel, id]);
       await audit({ userId, action: 'UPDATE', table: 'sales_dispatches', recordId: id, oldValues: { [column]: old }, newValues: { [column]: rel }, ip }, conn);
@@ -380,6 +381,25 @@ async function setStatus(idRaw, body, userId, ip) {
   });
 }
 
+// "Receive product": after delivery, the photo (uploaded first) with the received date and time
+async function receiveProduct(idRaw, body, userId, ip) {
+  const id = v.toId(idRaw, 'dispatch id');
+  const b = body || {};
+  const on = v.date(b.received_date, 'Received date', { allowFuture: true });
+  const time = String(b.received_time || '').trim();
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new AppError('Enter the received time');
+  return withTransaction(async (conn) => {
+    const [[d]] = await conn.query('SELECT * FROM sales_dispatches WHERE id = ? FOR UPDATE', [id]);
+    if (!d) throw new AppError('Dispatch not found', 404);
+    if (d.status !== 'DELIVERED') throw new AppError('Mark the dispatch delivered first');
+    if (!d.product_received_file) throw new AppError('Upload the photo');
+    const at = `${on} ${time}:00`;
+    await conn.query('UPDATE sales_dispatches SET product_received_at = ? WHERE id = ?', [at, id]);
+    await audit({ userId, action: 'UPDATE', table: 'sales_dispatches', recordId: id, oldValues: { product_received_at: d.product_received_at }, newValues: { product_received_at: at }, ip }, conn);
+    return getById(id, conn);
+  });
+}
+
 // dispatches of one invoice (invoice detail)
 async function forInvoice(invoiceId, db = pool) {
   const [rows] = await db.query(`${HEAD_SELECT} WHERE d.invoice_id = ? ORDER BY d.id`, [invoiceId]);
@@ -392,4 +412,4 @@ async function hasLive(conn, invoiceId) {
   return n(r.c) > 0;
 }
 
-module.exports = { MODES, CONDITIONS, setEway, setPhoto, photoFile, statusForInvoices, pendingInvoices, list, summary, getById, create, setStatus, forInvoice, hasLive };
+module.exports = { MODES, CONDITIONS, setEway, setPhoto, photoFile, receiveProduct, statusForInvoices, pendingInvoices, list, summary, getById, create, setStatus, forInvoice, hasLive };

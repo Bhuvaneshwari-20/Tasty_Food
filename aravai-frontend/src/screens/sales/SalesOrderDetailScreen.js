@@ -52,7 +52,7 @@ export default function SalesOrderDetailScreen({ route, navigation }) {
   const open = OPEN.includes(o.status);
   const ful = o.fulfilment;
   const postedInv = o.invoices.filter((i) => i.status === 'POSTED').length;
-  const activeReq = o.production_requests.filter((q) => q.status === 'ACTIVE' && q.batch_status !== 'COMPLETED');
+  const activeReq = o.production_requests.filter((q) => q.status === 'ACTIVE' && (q.stage ? !['COMPLETED', 'CANCELLED'].includes(q.stage) : q.batch_status !== 'COMPLETED'));
 
   // above the customer's credit limit: a user with the accept right gets a second popup to override
   const decide = (approve) => ask({
@@ -95,6 +95,8 @@ export default function SalesOrderDetailScreen({ route, navigation }) {
   if (o.status === 'PENDING') next = { icon: 'account-check-outline', color: COLORS.warn, title: 'Waiting to be accepted', text: 'Accept the order to check finished goods stock.' };
   else if (open && ful) {
     if (ful.all_in_stock) next = { icon: 'check-circle-outline', color: COLORS.ok, title: 'Everything is in stock', text: 'Make the invoice - the packets are taken from finished goods stock.' };
+    else if (!ful.short_lines) next = { icon: 'package-variant', color: COLORS.warn, title: `Stock is ready. Put ${ful.to_bundle} packets in bags`,
+      text: `${o.lines.filter((l) => l.to_bundle > 0).map((l) => `${l.product_name} ${l.packing_size_label}: ${l.to_bundle} packets`).join(', ')}. Bundle them, then make the full invoice.${ful.can_invoice ? ' What is in bags can be invoiced now.' : ''}` };
     else if (activeReq.length) next = { icon: 'pot-steam-outline', color: COLORS.primary, title: 'Product preparation is running', text: `${activeReq.map((q) => q.request_no).join(', ')}. ${ful.can_invoice ? 'What is in stock can be invoiced now.' : 'Invoice after packing.'}` };
     else next = { icon: 'alert-circle-outline', color: COLORS.danger, title: `${ful.short_lines} item${ful.short_lines > 1 ? 's' : ''} short in stock`, text: `Start production for the shortage.${ful.can_invoice ? ' What is in stock can be invoiced now.' : ''}` };
   }
@@ -104,7 +106,8 @@ export default function SalesOrderDetailScreen({ route, navigation }) {
     { key: 'quantity', label: 'Ordered', flex: 1.5, width: 140, align: 'right', bold: true, render: (l) => <Qty main={paidText(l)} free={l.free_qty} sub={`${l.total_qty} pkt · ${kgText(l.total_kg)}`} /> },
     { key: 'delivered_qty', label: 'Delivered', flex: 0.9, width: 80, align: 'right', render: (l) => `${l.delivered_qty + l.delivered_free}`, color: (l) => (l.delivered_qty + l.delivered_free > 0 ? COLORS.ok : COLORS.text) },
     { key: 'pending_qty', label: 'Pending', flex: 0.9, width: 80, align: 'right', bold: true, render: (l) => `${l.pending_total}`, color: (l) => (l.pending_total > 0 ? COLORS.warn : COLORS.ok) },
-    open && { key: 'in_stock', label: 'In stock', flex: 1.2, width: 130, align: 'right', render: (l) => bagText(l.in_stock, l.pcs_per_bundle) },
+    open && { key: 'in_stock', label: 'In stock', flex: 1.3, width: 140, align: 'right', render: (l) => <Qty main={`${l.in_godown} pkts`} sub={l.in_godown ? `${bagText(l.in_stock, l.pcs_per_bundle)} ready` : ''} /> },
+    open && { key: 'to_bundle', label: 'To bundle', flex: 0.9, width: 85, align: 'right', bold: true, render: (l) => (l.to_bundle ? `${l.to_bundle}` : '-'), color: (l) => (l.to_bundle ? COLORS.warn : COLORS.ok) },
     open && { key: 'shortage', label: 'Short', flex: 1, width: 95, align: 'right', bold: true, render: (l) => (l.shortage ? `${l.shortage} (${kgText(l.shortage_kg)})` : '-'), color: (l) => (l.shortage ? COLORS.danger : COLORS.ok) },
     { key: 'rate', label: 'Rate', flex: 1.2, width: 130, align: 'right', render: lineRate },
     { key: 'line_total', label: 'Total', flex: 1.1, width: 105, align: 'right', bold: true, render: (l) => money(l.line_total) },
@@ -148,11 +151,12 @@ export default function SalesOrderDetailScreen({ route, navigation }) {
           {!o.production_requests.length && <Text style={s.sub}>{open && ful?.short_lines ? 'Not started. Use "Start Production" for the shortage.' : 'None.'}</Text>}
           {o.production_requests.map((q) => (
             <Pressable key={q.id} onPress={() => navigation.navigate('ProductionRequestDetail', { id: q.id })} style={({ hovered }) => [s.row, hovered && { backgroundColor: COLORS.bg }]}>
-              <MCI name="pot-steam-outline" size={20} color={q.status === 'ACTIVE' ? COLORS.primary : COLORS.grey} />
+              <MCI name="pot-steam-outline" size={20} color={q.stage === 'COMPLETED' ? COLORS.ok : q.status === 'ACTIVE' ? COLORS.primary : COLORS.grey} />
               <View style={{ flex: 1, marginLeft: 10, minWidth: 0 }}>
                 <Text style={s.item}>{`${q.request_no} · ${q.product_name} · ${kgText(q.planned_kg)}`}</Text>
                 <Text style={s.sub}>{[q.indent_no && `Indent ${q.indent_no} (${String(q.indent_status).toLowerCase().replace(/_/g, ' ')})`, q.batch_no && `Batch ${q.batch_no} (${String(q.batch_status).toLowerCase()})`].filter(Boolean).join(' · ') || 'Not started'}</Text>
               </View>
+              {!!q.stage && <Badge tone={salesStatusOf('stage', q.stage).tone} text={salesStatusOf('stage', q.stage).label} />}
               <MCI name="chevron-right" size={20} color={COLORS.grey} />
             </Pressable>
           ))}

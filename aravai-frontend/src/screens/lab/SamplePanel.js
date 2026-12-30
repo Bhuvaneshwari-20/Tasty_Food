@@ -217,6 +217,7 @@ useEffect(() => {
         </View>
       ) : null}
       editable={editable && canEnter} canEnter={canEnter} changed={changed} busy={busy} err={err}
+      onAddPowder={can('lab_test', 'create') ? (g) => run(() => api.post(`/lab-samples/${sample.id}/add`, { add_g: g })) : null}
       onSave={(send) => (send ? saveAndSend() : save(false))} onRetest={canRetest ? retest : null} onClose={onClose} onReload={reload} excel={excel}
       batchFinal={<BatchApproval sample={sample} testsApproved={sample.tests_done === sample.tests_total} onForm={onFinal} onChanged={reload} />} />
   );
@@ -244,13 +245,13 @@ export default function SamplePanel({ fixedStage, onPage } = {}) {   // onPage(t
       setItems(a.data.data.items); setSources(b.data.data); setErr('');
     } catch (e) { setErr(errMsg(e)); setItems([]); }
   }, [stage]);
-  useEffect(() => { setItems(null); setSource(null); setQty(stage === 'POST_BLEND' ? '' : '11'); load(); }, [load, stage]);
+  useEffect(() => { setItems(null); setSource(null); setQty(stage === 'POST_BLEND' ? '1000' : '11'); load(); }, [load, stage]);
 
   const collect = async () => {
     setBusy(true); setErr('');
     const key = { PURCHASE: 'grn_detail_id', POST_BATCH: 'batching_detail_id', POST_BLEND: 'blending_id' }[stage];
     if (!(Number(qty) > 0)) { setErr('Enter the sample quantity in grams'); setBusy(false); return; }
-    try { await api.post('/lab-samples', { stage, [key]: source, sample_qty_g: qty }); setSource(null); if (stage === 'POST_BLEND') setQty(''); await load(); } catch (e) { setErr(errMsg(e)); }
+    try { await api.post('/lab-samples', { stage, [key]: source, sample_qty_g: qty }); setSource(null); if (stage === 'POST_BLEND') setQty('1000'); await load(); } catch (e) { setErr(errMsg(e)); }
     setBusy(false);
   };
   const columns = [
@@ -272,7 +273,7 @@ export default function SamplePanel({ fixedStage, onPage } = {}) {   // onPage(t
       {can('lab_test', 'create') && (
         <View style={[st.card, { marginHorizontal: pad }]}>
           <Text style={st.cardT}>Take a new sample</Text>
-          <Text style={st.cardH}>{stage === 'POST_BLEND' ? 'Pick the blended batch, weigh the powder you take out, and type the grams.' : 'Pick the source and type the sample grams.'}</Text>
+          <Text style={st.cardH}>{stage === 'POST_BLEND' ? 'Pick the blended batch and take 1 kg of powder (change the grams if you took a different quantity). What the tests do not use goes back to blending.' : 'Pick the source and type the sample grams.'}</Text>
           <View style={{ flexDirection: isWide ? 'row' : 'column', alignItems: isWide ? 'flex-start' : 'stretch' }}>
             <View style={{ flex: isWide ? 2 : undefined, marginRight: isWide ? 12 : 0 }}>
               <SelectField label="Batch / source" value={source} options={sources.map((s) => ({ value: s.id, label: s.label }))} onChange={setSource} />

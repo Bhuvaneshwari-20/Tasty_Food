@@ -26,7 +26,7 @@ const SQL = {
   sales: `SELECT i.invoice_no, ${D('i.invoice_date')} AS date, c.customer_name, i.sub_total, i.gst_total, i.total_amount, i.status
     FROM sales_invoices i JOIN customers c ON c.id=i.customer_id
     WHERE i.invoice_date BETWEEN ? AND ? ORDER BY i.invoice_date, i.id`,
-  stall: `SELECT ${D('e.sales_date')} AS date, s.stall_no, s.stall_name, p.product_name, e.sold_qty, e.selling_price, e.total_amount
+  stall: `SELECT ${D('e.sales_date')} AS date, s.stall_no, s.stall_name, p.product_name, e.sold_qty, e.selling_price, e.discount_amount, e.total_amount
     FROM stall_sales_entries e JOIN stalls s ON s.id=e.stall_id
     JOIN stall_items it ON it.id=e.stall_item_id JOIN product_master p ON p.id=it.product_id
     WHERE e.sales_date BETWEEN ? AND ? ORDER BY e.sales_date, e.id`,

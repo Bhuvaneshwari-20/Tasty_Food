@@ -112,7 +112,7 @@ export default function ApprovalPanel({ testId, version, onChanged, title = 'App
         <View style={s.decide}>
           {mode !== 'reject' ? (
             <>
-              {t.can.approve && raw && <FormField label={`Approved quantity (tested ${t.tested_qty ?? '-'})`} numeric value={qty} onChangeText={setQty} hint="Only this quantity can be accepted in the GRN" />}
+              {t.can.approve && raw && <FormField label={`Approved quantity (tested ${t.tested_qty ?? '-'})`} value={qty} editable={false} hint="This quantity will be accepted in the GRN" />}
               {t.can.approve && <FormField label="Remarks (optional)" value={remarks} onChangeText={setRemarks} maxLength={255} />}
               <View style={s.row}>
                 {t.can.approve && <Button mode="contained" icon="check-circle-outline" buttonColor={COLORS.green} loading={busy} disabled={busy || !!t.missing} onPress={approve} style={s.btn}>Approve</Button>}

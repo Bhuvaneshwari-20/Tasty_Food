@@ -18,7 +18,7 @@ export const SALES_STATUS = {
     READY: ['Ready to start', 'green'], IN_PRODUCTION: ['In production', 'primary'], COMPLETED: ['Completed', 'ok'], CANCELLED: ['Cancelled', 'grey'],
   },
   // stock check of an open order (list)
-  stock: { IN_STOCK: ['In stock', 'ok'], PART: ['Part in stock', 'warn'], SHORT: ['Not in stock', 'danger'], NONE: ['', 'grey'] },
+  stock: { IN_STOCK: ['In stock', 'ok'], TO_BUNDLE: ['In stock, to bundle', 'warn'], PART: ['Part in stock', 'warn'], SHORT: ['Not in stock', 'danger'], NONE: ['', 'grey'] },
   payment: { UNPAID: ['Unpaid', 'danger'], PARTIALLY_PAID: ['Partly paid', 'warn'], PAID: ['Paid', 'ok'] },
   posted: { POSTED: ['Posted', 'ok'], CANCELLED: ['Cancelled', 'grey'] },
   // sales return (credit note)
@@ -141,6 +141,9 @@ export const creditLimitError = (e) => {
 // Dropdown data (customers / pack sizes with stock / products). Refreshed each time a form opens.
 let cache = null;
 let pending = null;
+// free packet offer: is the rule running on this order date? (no dates = always)
+export const ruleOn = (rule, date) => !!rule && !(rule.valid_from && date < rule.valid_from) && !(rule.valid_to && date > rule.valid_to);
+export const dmy = (d) => (d ? String(d).slice(0, 10).split('-').reverse().join('-') : '');
 export function useSalesLookups(enabled = true) {
   const [data, setData] = useState(cache);
   const [error, setError] = useState('');

@@ -24,7 +24,7 @@ const TONE = { PASS: 'ok', FAIL: 'danger' };
 const has = (x) => x !== undefined && x !== null && String(x).trim() !== '';
 const dmy = (x) => String(x || '').slice(0, 10).split('-').reverse().join('-');
 
-export default function RawTestSteps({ t, f, set, setStart, actual, setActual, special, setSpecial, editable, busy, onSave, onClose, shell, finalStep, error }) {
+export default function RawTestSteps({ t, f, set, setStart, actual, setActual, special, setSpecial, editable, busy, onSave, onClose, shell, finalStep, error, sampleBox }) {
   const { isPhone, contentWidth } = useLayout();
   const split = contentWidth >= 900;
   const [tab, setTab] = useState(null);
@@ -86,6 +86,7 @@ export default function RawTestSteps({ t, f, set, setStart, actual, setActual, s
       </View>
       <View style={split ? { flex: 1, minWidth: 0, marginLeft: 18 } : null}>
         <Text style={s.title}>{`${idx + 1}. ${NAME[tab]}`}</Text>
+        {sampleBox}
 
         {tab === 'DRY' && (
           <View style={s.card}>

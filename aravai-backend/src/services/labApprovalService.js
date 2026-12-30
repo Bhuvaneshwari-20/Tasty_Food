@@ -85,7 +85,7 @@ async function assertCanSave(user, t) {
 // After the reading is written (same transaction): history line, and Submit when the user pressed "Save & Submit".
 // Returns the test to alert about after the commit (or null).
 async function afterSave(conn, user, testId, { submit = false, wasEntered = false } = {}) {
-  await require('./labTestService').assertSampleTaken(conn, testId);   // rolls the save back
+  await require('./labTestService').takeTypedSample(conn, testId, user ? user.id : null);   // same transaction as the save
   if (!user) return null;
   const t = await loadTest(conn, testId, true);
   await logEvent(conn, t, wasEntered ? 'EDITED' : 'ENTERED', user.id);

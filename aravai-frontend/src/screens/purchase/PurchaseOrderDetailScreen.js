@@ -72,7 +72,6 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
   });
   const print = async (copy) => { if (!printPurchaseOrder(p, await loadCompany(), copy)) toast('Printing works in the web app'); };
 
-  const print = async () => { if (!printPurchaseOrder(p, await loadCompany())) toast('Printing works in the web app'); };
   const mailPo = async () => {
     try {
       const r = (await api.post(`/purchase/orders/${id}/email`, {}, LONG)).data.data;

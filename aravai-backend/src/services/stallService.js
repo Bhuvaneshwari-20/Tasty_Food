@@ -2,7 +2,7 @@
 //   create / issue  -> packets leave Finished Goods (finishedGoodsService.issueToStall, lots recorded in stall_stock_picks)
 //   sales           -> money taken at the stall (stall_sales_entries). NOT a customer invoice: no GST, no customer credit, no stock movement
 //   return          -> unsold packets go back to the exact lots they came from (finishedGoodsService.returnFromStall)
-//   close / cancel  -> close needs issued = sold + returned; cancel puts everything back, only while nothing was sold or returned
+//   close / cancel  -> close needs issued = sold + returned AND the full sales amount received (approved); cancel puts everything back, only while nothing was sold or returned
 // Stock arithmetic lives in finishedGoodsService; this file only decides how much, and keeps the stall's own books.
 const { pool, withTransaction } = require('../config/db');
 const { audit } = require('../utils/audit');
@@ -32,6 +32,12 @@ const price = (x, label = 'Selling price') => {
   const n = v.num(x, label, { max: 10000000, decimals: 2 });
   if (!(n > 0)) throw new AppError(`${label} must be greater than 0`);
   return n;
+};
+// discount in rupees on one sales entry (empty = 0)
+const discountOf = (x, gross, label) => {
+  const d = x === undefined || x === null || x === '' ? 0 : v.num(x, 'Discount', { max: 1000000000, decimals: 2 }) || 0;
+  if (d > gross + 0.004) throw new AppError(`${label}: discount (${d}) cannot be more than the sales amount (${gross})`);
+  return d;
 };
 const phone = (x) => {
   const s = v.optStr(x, 'Contact number', 15);
@@ -121,22 +127,25 @@ async function findItem(conn, stallId, line) {
 const itemName = (i) => `${i.product_name} ${i.packing_size_label || ''}`.trim();
 const pendingOf = (i) => Number(i.issued_qty) - Number(i.sold_qty) - Number(i.returned_qty);
 
-// status follows the quantities: all reconciled -> CLOSED, something returned -> PARTIALLY_RETURNED, else OPEN
+// status follows the quantities and the money: all packets reconciled AND balance 0 (approved payments = sales) -> CLOSED,
+// something returned -> PARTIALLY_RETURNED, else OPEN
 async function refreshStatus(conn, stallId, userId) {
   const [[t]] = await conn.query(
     'SELECT COALESCE(SUM(issued_qty),0) AS issued, COALESCE(SUM(sold_qty),0) AS sold, COALESCE(SUM(returned_qty),0) AS returned FROM stall_items WHERE stall_id = ?', [stallId]);
   const issued = Number(t.issued), sold = Number(t.sold), returned = Number(t.returned);
   const pending = issued - sold - returned;
+  const { balance } = await moneyOf(conn, stallId);
   let status = 'OPEN';
-  if (issued > 0 && pending === 0) status = 'CLOSED';
+  if (issued > 0 && pending === 0 && balance <= 0.004) status = 'CLOSED';
   else if (returned > 0) status = 'PARTIALLY_RETURNED';
   if (status === 'CLOSED') {
     await conn.query("UPDATE stalls SET status = 'CLOSED', closed_by = ?, closed_at = NOW(), updated_by = ? WHERE id = ?", [userId, userId, stallId]);
     await conn.query("UPDATE stall_items SET status = 'CLOSED' WHERE stall_id = ?", [stallId]);
   } else {
-    await conn.query('UPDATE stalls SET status = ?, updated_by = ? WHERE id = ?', [status, userId, stallId]);
+    await conn.query('UPDATE stalls SET status = ?, closed_by = NULL, closed_at = NULL, updated_by = ? WHERE id = ?', [status, userId, stallId]);
+    await conn.query("UPDATE stall_items SET status = 'OPEN' WHERE stall_id = ? AND status = 'CLOSED'", [stallId]);
   }
-  return { status, issued, sold, returned, pending };
+  return { status, issued, sold, returned, pending, balance };
 }
 
 /* ---------- issue stock (shared by create-with-items and POST /:id/issue) ---------- */
@@ -238,6 +247,12 @@ async function list(q = {}, user) {
   }
   if (v.clean(q.from)) { w += ' AND s.stall_date >= ?'; args.push(v.date(q.from, 'From', { allowFuture: true })); }
   if (v.clean(q.to)) { w += ' AND s.stall_date <= ?'; args.push(v.date(q.to, 'To', { allowFuture: true })); }
+  // due=1: only stalls with packets left to sell, or money left to enter (payments waiting for approval are already entered)
+  if (v.clean(q.due) === '1') {
+    w += ` AND s.status <> 'CANCELLED' AND ((s.status <> 'CLOSED' AND EXISTS (SELECT 1 FROM stall_items i WHERE i.stall_id = s.id AND i.issued_qty > i.sold_qty + i.returned_qty))
+            OR (SELECT COALESCE(SUM(e.total_amount), 0) FROM stall_sales_entries e WHERE e.stall_id = s.id)
+             - (SELECT COALESCE(SUM(py.amount), 0) FROM stall_payments py WHERE py.stall_id = s.id AND py.status IN ('POSTED','PENDING')) > 0.004)`;
+  }
   const [[c]] = await pool.query(`SELECT COUNT(*) AS n FROM stalls s ${w}`, args);
   const [rows] = await pool.query(
     `SELECT s.id, s.stall_no, s.company_name, s.stall_name, s.location, s.stall_date, s.responsible_person, s.contact_number, s.remarks, s.status, s.created_at,
@@ -294,7 +309,7 @@ async function getById(idRaw, user) {
     `SELECT x.id, x.issue_date, x.total_qty, x.remarks, x.created_at, u.full_name AS created_by_name FROM stall_issues x LEFT JOIN users u ON u.id = x.created_by
       WHERE x.stall_id = ? ORDER BY x.id`, [id]);
   const [sales] = await pool.query(
-    `SELECT e.id, e.stall_item_id, e.sales_date, e.sold_qty, e.selling_price, e.total_amount, e.remarks, e.created_at, u.full_name AS created_by_name,
+    `SELECT e.id, e.stall_item_id, e.sales_date, e.sold_qty, e.selling_price, e.discount_amount, e.total_amount, e.remarks, e.created_at, u.full_name AS created_by_name,
             p.product_name, r.sku_code, r.packing_size_label
        FROM stall_sales_entries e JOIN stall_items i ON i.id = e.stall_item_id JOIN product_master p ON p.id = i.product_id JOIN product_packing_rates r ON r.id = i.rate_id
        LEFT JOIN users u ON u.id = e.created_by WHERE e.stall_id = ? ORDER BY e.sales_date DESC, e.id DESC`, [id]);
@@ -313,7 +328,7 @@ async function getById(idRaw, user) {
     ...withPending(s),
     items: items.map((i) => ({ ...num(i, ['issued_qty', 'sold_qty', 'returned_qty', 'pending_qty', 'selling_price', 'sales_amount']), lots: picks.filter((k) => k.stall_item_id === i.id).map((k) => num(k, ['issued_qty', 'returned_qty', 'unit_cost'])) })),
     issues: issues.map((x) => num(x, ['total_qty'])),
-    sales: sales.map((x) => num(x, ['sold_qty', 'selling_price', 'total_amount'])),
+    sales: sales.map((x) => num(x, ['sold_qty', 'selling_price', 'discount_amount', 'total_amount'])),
     payments: await approvals.attach('STALL', payments.map((x) => num(x, ['amount']))),
     returns: returns.map((t) => ({ ...num(t, ['total_return_qty']), items: retItems.filter((x) => x.return_id === t.id).map((x) => num(x, ['return_qty'])) })),
   };
@@ -375,6 +390,81 @@ async function issue(idRaw, body, user, ip) {
   });
 }
 
+/* ---------- correct the packets of one issue ---------- */
+// body: { stall_item_id, quantity }   quantity = the right number of packets of that item in that issue.
+//   more  -> the extra packets leave Finished Goods now;   less -> the difference goes back to the lots it came from.
+//   Packets already sold or returned cannot be taken out of the issue.
+async function editIssue(idRaw, issueRaw, body, user, ip) {
+  const issueId = v.toId(issueRaw, 'issue');
+  const want = qty(body && body.quantity, 'Issued quantity');
+  return withTransaction(async (conn) => {
+    const s = await lockStall(conn, idRaw, user);
+    mustBeActive(s, 'Changing the issued quantity');
+    const [[h]] = await conn.query('SELECT id FROM stall_issues WHERE id = ? AND stall_id = ? FOR UPDATE', [issueId, s.id]);
+    if (!h) throw new AppError('Issue not found', 404);
+    const item = await findItem(conn, s.id, { stall_item_id: body.stall_item_id });
+    const [picks] = await conn.query('SELECT id, stock_lot_id, issued_qty, returned_qty FROM stall_stock_picks WHERE issue_id = ? AND stall_item_id = ? ORDER BY id DESC FOR UPDATE', [h.id, item.id]);
+    if (!picks.length) throw new AppError('That item is not in this issue', 404);
+    const old = picks.reduce((a, k) => a + Number(k.issued_qty), 0);
+    const diff = want - old;
+    if (!diff) throw new AppError(`Issued quantity is already ${old}`);
+    const remarks = `Issue quantity corrected ${old} to ${want} (${s.stall_no})`;
+    if (diff > 0) {
+      const more = await fg.issueToStall(conn, { rateId: item.rate_id, qty: diff, batchId: item.batch_id, label: itemName(item), txnDate: v.date(null), stallId: s.id, stallNo: s.stall_no, userId: user.id, remarks });
+      for (const p of more) {
+        await conn.query('INSERT INTO stall_stock_picks (stall_item_id, issue_id, stock_lot_id, batch_id, issued_qty, unit_cost) VALUES (?,?,?,?,?,?)', [item.id, h.id, p.fg_stock_id, p.batch_id, p.quantity, p.unit_cost]);
+      }
+    } else {
+      const free = Math.min(pendingOf(item), picks.reduce((a, k) => a + Number(k.issued_qty) - Number(k.returned_qty), 0));
+      if (-diff > free) throw new AppError(`${itemName(item)}: this issue cannot be less than ${old - free} (sold ${item.sold_qty}, returned ${item.returned_qty})`);
+      let left = -diff;
+      const perLot = new Map();
+      for (const k of picks) {               // newest lot first
+        if (left <= 0) break;
+        const take = Math.min(left, Number(k.issued_qty) - Number(k.returned_qty));
+        if (take <= 0) continue;
+        if (take === Number(k.issued_qty)) await conn.query('DELETE FROM stall_stock_picks WHERE id = ?', [k.id]);
+        else await conn.query('UPDATE stall_stock_picks SET issued_qty = issued_qty - ? WHERE id = ?', [take, k.id]);
+        perLot.set(k.stock_lot_id, (perLot.get(k.stock_lot_id) || 0) + take);
+        left -= take;
+      }
+      await fg.returnFromStall(conn, [...perLot].map(([fg_stock_id, quantity]) => ({ fg_stock_id, quantity })), { txnDate: v.date(null), stallId: s.id, stallNo: s.stall_no, userId: user.id, remarks });
+    }
+    await conn.query('UPDATE stall_items SET issued_qty = ? WHERE id = ?', [Number(item.issued_qty) + diff, item.id]);
+    await conn.query('UPDATE stall_issues SET total_qty = CAST(total_qty AS SIGNED) + ? WHERE id = ?', [diff, h.id]);
+    const st = await refreshStatus(conn, s.id, user.id);
+    const result = { stall_id: s.id, stall_no: s.stall_no, issue_id: h.id, stall_item_id: item.id, quantity: want, status: st.status, pending_qty: st.pending };
+    await audit({ userId: user.id, action: 'UPDATE', table: 'stall_issues', recordId: h.id, oldValues: { stall_item_id: item.id, quantity: old }, newValues: result, ip }, conn);
+    return result;
+  });
+}
+
+/* ---------- discount on a sales entry already saved ---------- */
+// body: { discount_amount }  in rupees; 0 removes it. The stall's sales can never go below the money already received or waiting for approval.
+async function setDiscount(idRaw, entryRaw, body, user, ip) {
+  const entryId = v.toId(entryRaw, 'sales entry');
+  return withTransaction(async (conn) => {
+    const s = await lockStall(conn, idRaw, user);
+    mustBeActive(s, 'Changing the discount');
+    const [[e]] = await conn.query(
+      `SELECT e.*, p.product_name, r.packing_size_label FROM stall_sales_entries e JOIN stall_items i ON i.id = e.stall_item_id
+         JOIN product_master p ON p.id = i.product_id JOIN product_packing_rates r ON r.id = i.rate_id WHERE e.id = ? AND e.stall_id = ? FOR UPDATE`, [entryId, s.id]);
+    if (!e) throw new AppError('Sales entry not found', 404);
+    const gross = r2(Number(e.sold_qty) * Number(e.selling_price));
+    const disc = discountOf(body && body.discount_amount, gross, itemName(e));
+    const total = r2(gross - disc);
+    const m = await moneyOf(conn, s.id);
+    const taken = r2(m.paid + m.pending);
+    const after = r2(m.sales - Number(e.total_amount) + total);
+    if (after < taken - 0.004) throw new AppError(`Discount can be at most ${r2(disc - (taken - after))}. ${taken} is already received or waiting for approval`, 409);
+    await conn.query('UPDATE stall_sales_entries SET discount_amount = ?, total_amount = ? WHERE id = ?', [disc, total, e.id]);
+    const st = await refreshStatus(conn, s.id, user.id);
+    const result = { id: e.id, stall_id: s.id, stall_no: s.stall_no, discount_amount: disc, total_amount: total, status: st.status, balance_amount: st.balance };
+    await audit({ userId: user.id, action: 'UPDATE', table: 'stall_sales_entries', recordId: e.id, oldValues: { discount_amount: Number(e.discount_amount), total_amount: Number(e.total_amount) }, newValues: result, ip }, conn);
+    return result;
+  });
+}
+
 /* ---------- sales at the stall ---------- */
 // body: { sales_date?, request_key?, remarks?, items: [{ stall_item_id | packing_rate_id, sold_qty, selling_price? }] }  (one flat entry without `items` also works)
 async function sales(idRaw, body, user, ip) {
@@ -402,17 +492,19 @@ async function sales(idRaw, body, user, ip) {
         throw new AppError(`${itemName(item)}: only ${left} packets are left to sell (issued ${item.issued_qty}, sold ${item.sold_qty}, returned ${item.returned_qty})`);
       }
       const sp = l.selling_price === undefined || l.selling_price === null || l.selling_price === '' ? price(item.selling_price) : price(l.selling_price);
-      const amount = r2(q * sp);
+      const gross = r2(q * sp);
+      const disc = discountOf(l.discount_amount, gross, itemName(item));
+      const amount = r2(gross - disc);
       // the same entry sent twice within seconds (double click) is refused even without a request key
       const [[twin]] = await conn.query(
         `SELECT id FROM stall_sales_entries WHERE stall_item_id = ? AND sales_date = ? AND sold_qty = ? AND selling_price = ? AND created_by = ?
             AND created_at >= DATE_SUB(NOW(), INTERVAL 5 SECOND) LIMIT 1`, [item.id, salesDate, q, sp, user.id]);
       if (twin) throw new AppError(`${itemName(item)}: the same sale was just saved. Not saved again`, 409);
       const [r] = await conn.query(
-        `INSERT INTO stall_sales_entries (stall_id, stall_item_id, sales_date, sold_qty, selling_price, total_amount, request_key, remarks, created_by)
-         VALUES (?,?,?,?,?,?,?,?,?)`, [s.id, item.id, salesDate, q, sp, amount, key ? `${key}:${n}` : null, remarks, user.id]);
+        `INSERT INTO stall_sales_entries (stall_id, stall_item_id, sales_date, sold_qty, selling_price, discount_amount, total_amount, request_key, remarks, created_by)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`, [s.id, item.id, salesDate, q, sp, disc, amount, key ? `${key}:${n}` : null, remarks, user.id]);
       await conn.query('UPDATE stall_items SET sold_qty = sold_qty + ? WHERE id = ?', [q, item.id]);
-      out.push({ id: r.insertId, stall_item_id: item.id, product_name: item.product_name, sku_code: item.sku_code, sold_qty: q, selling_price: sp, total_amount: amount,
+      out.push({ id: r.insertId, stall_item_id: item.id, product_name: item.product_name, sku_code: item.sku_code, sold_qty: q, selling_price: sp, discount_amount: disc, total_amount: amount,
         total_sold_qty: Number(item.sold_qty) + q, pending_qty: left - q });
     }
     // optional: money received together with these sales  { payment: { amount, payment_mode, reference_no } }  (same transaction)
@@ -450,9 +542,11 @@ function tellPayment(p, stall, user) {
 }
 
 const PAY_SELECT = `SELECT y.id, y.stall_id, y.payment_date, y.payment_mode, y.amount, y.reference_no, y.received_by, y.remarks, y.status, y.created_by, y.created_at,
-       s.stall_no, s.stall_name, s.company_name, s.location, u.full_name AS created_by_name
+       s.stall_no, s.stall_name, s.company_name, s.location, u.full_name AS created_by_name,
+       (SELECT COALESCE(SUM(e.total_amount), 0) FROM stall_sales_entries e WHERE e.stall_id = s.id)
+         - (SELECT COALESCE(SUM(p2.amount), 0) FROM stall_payments p2 WHERE p2.stall_id = s.id AND p2.status = 'POSTED') AS stall_pending
   FROM stall_payments y JOIN stalls s ON s.id = y.stall_id LEFT JOIN users u ON u.id = y.created_by`;
-const shapePay = (r) => ({ ...r, payment_date: String(r.payment_date).slice(0, 10), amount: Number(r.amount) });
+const shapePay = (r) => ({ ...r, payment_date: String(r.payment_date).slice(0, 10), amount: Number(r.amount), stall_pending: r2(r.stall_pending) });
 
 // GET /stalls/payments/list?search&status&from&to  -> money received from all stalls, with the three approvals
 async function listPayments(q = {}, user) {
@@ -471,9 +565,13 @@ async function listPayments(q = {}, user) {
   const [[c]] = await pool.query(
     `SELECT COUNT(*) AS n, COALESCE(SUM(IF(y.status = 'POSTED', y.amount, 0)), 0) AS paid, COALESCE(SUM(y.status = 'PENDING'), 0) AS waiting
        FROM stall_payments y JOIN stalls s ON s.id = y.stall_id ${w}`, args);
+  // money still to come from every stall (approved payments only), whatever the filters are
+  const [[due]] = await pool.query(
+    `SELECT (SELECT COALESCE(SUM(e.total_amount), 0) FROM stall_sales_entries e JOIN stalls s ON s.id = e.stall_id WHERE s.company_id <=> ? AND s.status <> 'CANCELLED')
+          - (SELECT COALESCE(SUM(y.amount), 0) FROM stall_payments y JOIN stalls s ON s.id = y.stall_id WHERE s.company_id <=> ? AND s.status <> 'CANCELLED' AND y.status = 'POSTED') AS n`, [companyOf(user), companyOf(user)]);
   const [rows] = await pool.query(`${PAY_SELECT} ${w} ORDER BY y.id DESC LIMIT ? OFFSET ?`, [...args, limit, offset]);
   return { items: await approvals.attach('STALL', rows.map(shapePay)), page, limit, total: Number(c.n), total_pages: Math.max(Math.ceil(Number(c.n) / limit), 1),
-    summary: { paid: r2(c.paid), waiting: Number(c.waiting) } };
+    summary: { paid: r2(c.paid), waiting: Number(c.waiting), pending: r2(due.n) } };
 }
 
 // approval 1 / 2 / 3 (or a rejection) of one payment
@@ -488,6 +586,11 @@ async function decidePayment(idRaw, body, user, ip) {
       await conn.query('SELECT id FROM stalls WHERE id = ? FOR UPDATE', [p.stall_id]);
       const m = await moneyOf(conn, p.stall_id);
       if (Number(p.amount) > m.balance + 0.004) throw new AppError(`Only ${m.balance} is balance on this stall now. Reject this payment and enter the right amount`, 409);
+    },
+    // the last approval of the last payment closes the stall (when no packets are left there)
+    afterFinal: async (conn, p) => {
+      const st = await refreshStatus(conn, p.stall_id, user.id);
+      if (st.status === 'CLOSED') await audit({ userId: user.id, action: 'CLOSE', table: 'stalls', recordId: p.stall_id, newValues: { status: 'CLOSED', payment_id: p.id }, ip }, conn);
     },
   });
 }
@@ -581,6 +684,10 @@ async function close(idRaw, body, user, ip) {
     const open = items.filter((i) => pendingOf(i) !== 0);
     if (open.length) {
       throw new AppError(`Stall ${s.stall_no} cannot be closed. Issued must equal sold + returned: ${open.map((i) => `${itemName(i)} has ${pendingOf(i)} pending`).join('; ')}`, 409);
+    }
+    const m = await moneyOf(conn, s.id);
+    if (m.balance > 0.004) {
+      throw new AppError(`Stall ${s.stall_no} cannot be closed. Balance ${m.balance} is still to be received${m.pending ? ` (${m.pending} of it is waiting for approval)` : ''}`, 409);
     }
     await conn.query("UPDATE stalls SET status = 'CLOSED', closed_by = ?, closed_at = NOW(), updated_by = ?, remarks = COALESCE(?, remarks) WHERE id = ?", [user.id, user.id, remarks, s.id]);
     await conn.query("UPDATE stall_items SET status = 'CLOSED' WHERE stall_id = ?", [s.id]);
@@ -862,4 +969,4 @@ async function summary(q = {}, user) {
   };
 }
 
-module.exports = { list, listReturns, listPayments, decidePayment, getById, create, update, issue, sales, addPayment, returnStock, close, cancel, summary, salesProfit, _internal: { allocateFifo, rollup, finish } };
+module.exports = { list, listReturns, listPayments, decidePayment, getById, create, update, issue, editIssue, setDiscount, sales, addPayment, returnStock, close, cancel, summary, salesProfit, _internal: { allocateFifo, rollup, finish } };

@@ -91,7 +91,7 @@ export function Line({ no, title, isPhone, last, children }) {
 // keeps the finished screen in one piece when it is handed to the page shell
 export const Hold = ({ node }) => node;
 
-export default function PurchaseTests({ t, editable, onUpdated, onTemplate, onUpload, shell, finalStep, onClose, error }) {
+export default function PurchaseTests({ t, editable, onUpdated, onTemplate, onUpload, shell, finalStep, onClose, error, sampleBox }) {
   const { isPhone, contentWidth } = useLayout();
   const split = contentWidth >= 900;   // steps on the left; smaller screens: steps on top
   const [moist, setMoist] = useState({});
@@ -258,6 +258,7 @@ export default function PurchaseTests({ t, editable, onUpdated, onTemplate, onUp
       </View>
       <View style={split ? { flex: 1, minWidth: 0, marginLeft: 18 } : null}>
       <Text style={s.title}>{code ? `${idx + 1}. ${LABEL[code]}` : `${idx + 1}. Final approval`}</Text>
+      {sampleBox}
 
       {tab === 'MOISTURE' && (
         <View style={s.card}>

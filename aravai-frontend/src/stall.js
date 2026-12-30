@@ -25,6 +25,10 @@ export const STALL_STATUS = {
 export const stallStatus = (s) => STALL_STATUS[String(s || '').toUpperCase()] || { label: s || '–', tone: 'grey' };
 export const isActive = (stall) => ['ACTIVE', 'OPEN', 'PARTIALLY_RETURNED'].includes(String(stall?.status || '').toUpperCase());
 
+// nothing left at the stall, but money is still to be received: the stall stays open till the balance is 0
+export const moneyDue = (s) => isActive(s) && n(s.issued) > 0 && n(s.pending) === 0 && n(s.balance_amount) > 0.004;
+export const stallState = (s) => (moneyDue(s) ? { label: 'Payment Pending', tone: 'warn' } : stallStatus(s?.status));
+
 // packets still lying at the stall: issued - sold - returned (server value wins when it sends one)
 export const pendingOf = (it) => (it.pending !== undefined && it.pending !== null ? n(it.pending) : Math.max(0, n(it.issued) - n(it.sold) - n(it.returned)));
 
@@ -94,12 +98,12 @@ export const normDetail = (d) => {
     const h = issueById.get(l.issue_id) || {};
     const k = `${l.issue_id}-${it.id}-${l.batch_id || 0}`;
     if (seen.has(k)) { seen.get(k).quantity += n(l.issued_qty); return; }
-    const row = { id: k, issue_date: h.issue_date, product_name: it.product_name, packing_size_label: it.packing_size_label, batch_no: l.batch_no, quantity: n(l.issued_qty),
+    const row = { id: k, issue_id: l.issue_id, stall_item_id: it.id, issue_date: h.issue_date, product_name: it.product_name, packing_size_label: it.packing_size_label, batch_no: l.batch_no, quantity: n(l.issued_qty),
       selling_price: it.selling_price, created_by_name: h.created_by_name };
     seen.set(k, row); issueRows.push(row);
   }));
   issueRows.sort((a, b) => String(b.issue_date).localeCompare(String(a.issue_date)));
-  const sales = (d.sales || []).map((x) => ({ ...x, sale_date: x.sales_date, quantity: n(x.sold_qty), amount: n(x.total_amount) }));
+  const sales = (d.sales || []).map((x) => ({ ...x, sale_date: x.sales_date, quantity: n(x.sold_qty), discount: n(x.discount_amount), amount: n(x.total_amount) }));
   const returns = [];
   (d.returns || []).forEach((t) => (t.items || []).forEach((x, j) => {
     const it = byItem.get(x.stall_item_id) || {};

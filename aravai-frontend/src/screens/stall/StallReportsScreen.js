@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { View, ScrollView, StyleSheet, Platform } from 'react-native';
+import { View, StyleSheet, Platform } from 'react-native';
 import { Text } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
@@ -164,7 +164,7 @@ function SoldPct({ sold, issued }) {
 
 // Stall reports: two summary cards (packets, money) and one table for the chosen view (day / month / product / stall).
 export default function StallReportsScreen({ navigation }) {
-  const { isWide, contentWidth, width, pad } = useLayout();
+  const { isWide, contentWidth, width } = useLayout();
   const [tab, setTab] = useState('products');
   const [custom, setCustom] = useState(() => rangeFor('month')); // opens on the current month
   const [d, setD] = useState(null);
@@ -235,14 +235,6 @@ export default function StallReportsScreen({ navigation }) {
     ? <LocationAnalytics locations={d.location_wise_sales || []} rows={d.location_product_wise || []} wide={room >= 700} view={tab} />
     : (<View>{header}<ProfitSummary fig={fig} paid={paid} balance={balance} wide={room >= 700} /></View>)) : null;
 
-  // Location tabs: the analytics is long, so the whole page scrolls (analytics first, then the table in a fixed-height box)
-  const wrapLoc = (table) => (isLoc ? (
-    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: pad, paddingTop: 14, paddingBottom: 40 }}>
-      {headerAll}
-      <View style={{ height: 560, marginTop: 16, marginHorizontal: -pad }}>{table}</View>
-    </ScrollView>
-  ) : table);
-
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
       <PageToolbar icon="chart-box-outline" title="Stall Reports" desc="Packets sent to stalls, what was sold or came back, and the money"
@@ -254,8 +246,7 @@ export default function StallReportsScreen({ navigation }) {
           </FormRow></View>
         <FilterChips value={tab} onChange={setTab} options={TABS} />
       </PageToolbar>
-      {wrapLoc(
-      <DataTable columns={shown} data={rows} keyExtractor={(r) => r._k} header={isLoc ? null : headerAll}
+      <DataTable pageScroll columns={shown} data={rows} keyExtractor={(r) => r._k} header={headerAll}
         loading={!d && !error} error={error} onRetry={load} refreshing={loading} onRefresh={load}
         noun={tab === 'daily' ? 'day' : tab === 'monthly' ? 'month' : tab === 'products' ? 'pack size' : tab === 'locations' ? 'location' : tab === 'locprod' ? 'location product' : tab === 'stallprod' ? 'stall product' : 'stall'}
         emptyIcon="chart-box-outline" emptyTitle="No stall data" emptyMessage="Nothing was issued, sold or returned in this period. Try a wider date range."
@@ -267,7 +258,6 @@ export default function StallReportsScreen({ navigation }) {
           right: money(r.sales), rightSub: tab === 'stalls' && n(r.balance) > 0 ? `Balance ${money(r.balance)}` : undefined,
           meta: [...(tab === 'stallprod' ? [] : [{ icon: 'cash-multiple', text: `Cost ${moneyOrDash(money, r.p_cost)}  ·  Profit ${moneyOrDash(money, r.p_profit)}  ·  Margin ${pctOrDash(r.p_margin)}` }]), { icon: 'package-variant-closed', text: `Issued ${fmt(r.issued)}  ·  Sold ${fmt(r.sold)}  ·  Returned ${fmt(r.returned)}${perItem ? `  ·  At stall ${fmt(r.left)}` : ''}` }],
         })} />
-      )}
     </View>
   );
 }

@@ -19,6 +19,7 @@ const r2 = (x) => Math.round(Number(x || 0) * 100) / 100;
 export default function StallSalesModal({ visible, stall, onDismiss, onSaved }) {
   const rows = (stall?.items || []).filter((it) => pendingOf(it) > 0);
   const [qty, setQty] = useState({});
+  const [disc, setDisc] = useState({});   // rupees off, per item
   const [f, setF] = useState({ sale_date: todayStr(), remarks: '', paid: '', mode: 'CASH', ref: '' });
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
@@ -26,12 +27,15 @@ export default function StallSalesModal({ visible, stall, onDismiss, onSaved }) 
 
   useEffect(() => {
     if (!visible) return;
-    setQty({}); setErrors({}); setErr(''); setSaving(false);
+    setQty({}); setDisc({}); setErrors({}); setErr(''); setSaving(false);
     setF({ sale_date: todayStr(), remarks: '', paid: '', mode: 'CASH', ref: '' });
   }, [visible]);
 
-  const amountOf = (it) => r2(num(qty[it.id]) * n(it.selling_price));
+  const grossOf = (it) => r2(num(qty[it.id]) * n(it.selling_price));
+  const discOf = (it) => (num(qty[it.id]) > 0 ? num(disc[it.id]) : 0);
+  const amountOf = (it) => Math.max(0, r2(grossOf(it) - discOf(it)));
   const totalQty = rows.reduce((a, it) => a + num(qty[it.id]), 0);
+  const totalDisc = r2(rows.reduce((a, it) => a + discOf(it), 0));
   const total = r2(rows.reduce((a, it) => a + amountOf(it), 0));
 
   const paidNow = num(f.paid);
@@ -49,6 +53,7 @@ export default function StallSalesModal({ visible, stall, onDismiss, onSaved }) 
       any = true;
       if (!Number.isInteger(q) || q < 0) e[`q${it.id}`] = 'Whole packets';
       else if (q > pendingOf(it)) e[`q${it.id}`] = `Only ${fmt(pendingOf(it))} at the stall`;
+      if (discOf(it) < 0 || discOf(it) > grossOf(it)) e[`d${it.id}`] = `Up to ${money(grossOf(it))}`;
     });
     if (!any) e.lines = 'Enter the packets sold for at least one product';
     if (paidNow < 0 || (paidNow > 0 && paidNow > due + 0.004)) e.paid = `Cannot be more than ${money(due)}`;
@@ -58,7 +63,7 @@ export default function StallSalesModal({ visible, stall, onDismiss, onSaved }) 
     try {
       const r = await api.post(`/stalls/${stall.id}/sales`, {
         sales_date: f.sale_date, remarks: f.remarks.trim(),
-        items: rows.filter((it) => num(qty[it.id]) > 0).map((it) => ({ stall_item_id: it.id, sold_qty: num(qty[it.id]) })),
+        items: rows.filter((it) => num(qty[it.id]) > 0).map((it) => ({ stall_item_id: it.id, sold_qty: num(qty[it.id]), discount_amount: discOf(it) })),
         ...(paidNow > 0 ? { payment: { amount: paidNow, payment_mode: f.mode, reference_no: f.ref.trim() } } : {}),
       });
       setSaving(false);
@@ -85,12 +90,14 @@ export default function StallSalesModal({ visible, stall, onDismiss, onSaved }) 
                 <FormRow>
                   <FormField label="New sales quantity" digits value={qty[it.id] || ''} onChangeText={(v) => { setQty((p) => ({ ...p, [it.id]: v })); setErrors((p) => ({ ...p, [`q${it.id}`]: undefined, lines: undefined })); }}
                     error={errors[`q${it.id}`]} hint={`Up to ${fmt(pendingOf(it))}`} />
-                  <FormField label="Sales amount (₹)" value={amountOf(it) > 0 ? String(amountOf(it)) : ''} onChangeText={() => {}} disabled hint={`Quantity × ${money(it.selling_price)}`} />
+                  <FormField label="Discount (₹)" numeric value={disc[it.id] || ''} onChangeText={(v) => { setDisc((p) => ({ ...p, [it.id]: v })); setErrors((p) => ({ ...p, [`d${it.id}`]: undefined })); }}
+                    error={errors[`d${it.id}`]} hint="Leave empty for no discount" />
+                  <FormField label="Sales amount (₹)" value={amountOf(it) > 0 ? String(amountOf(it)) : ''} onChangeText={() => {}} disabled hint={`Quantity × ${money(it.selling_price)} − discount`} />
                 </FormRow>
               </LineCard>
             ))}
             <ErrorBox text={errors.lines} />
-            <TotalsBox rows={[{ label: 'Packets sold now', text: fmt(totalQty) }, { label: 'Total sales amount', value: total, grand: true }]} />
+            <TotalsBox rows={[{ label: 'Packets sold now', text: fmt(totalQty) }, totalDisc > 0 && { label: 'Discount', value: totalDisc }, { label: 'Total sales amount', value: total, grand: true }]} />
             <Label style={{ marginTop: 14 }}>AMOUNT RECEIVED (OPTIONAL)</Label>
             {prevDue > 0 && <InfoBox tone="ok" text={`Earlier balance ${money(prevDue)} + these sales ${money(total)} = ${money(due)} to be paid`} />}
             <FormRow>

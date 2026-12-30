@@ -22,6 +22,7 @@ const AppError = require('../utils/AppError');
 const v = require('../utils/validate');
 const S = require('../utils/salesCommon');
 const indents = require('./indentService');
+const fg = require('./finishedGoodsService');
 
 const INDENT_DEAD = ['REJECTED', 'CANCELLED', 'CLOSED'];
 const KG_EPS = 0.0005;
@@ -58,6 +59,30 @@ async function materialCheck(db, productId, plannedKg) {
   const missing = ingredients.filter((i) => !i.has_qty);
   const short = ingredients.filter((i) => i.short > 0);
   return { recipe: rec, kg: Number(plannedKg), ingredients, missing_qty: missing.map((i) => i.material_name), short, ready: !!ingredients.length && !missing.length && !short.length };
+}
+
+/* ---------- orders the godown can already supply ---------- */
+// Set of request ids whose order can get all its packets of that product from the godown (bundled or not): nothing is left to make.
+// The packets are given to the open orders in the order they came (oldest first), so one stock never covers two orders.
+async function coveredByStock(db, requests) {
+  const reqs = requests.filter((r) => r.order_id && r.status !== 'CANCELLED');
+  const out = new Set();
+  if (!reqs.length) return out;
+  const [rows] = await db.query(
+    `SELECT d.order_id, d.product_id, d.packing_rate_id, SUM(GREATEST(d.quantity + d.free_qty - COALESCE(x.q, 0), 0)) AS pending
+       FROM sales_order_details d JOIN sales_orders o ON o.id = d.order_id
+       LEFT JOIN (SELECT z.order_detail_id, SUM(z.quantity + z.free_qty) AS q FROM sales_invoice_details z
+                    JOIN sales_invoices i ON i.id = z.invoice_id AND i.status = 'POSTED' GROUP BY z.order_detail_id) x ON x.order_detail_id = d.id
+      WHERE d.product_id IN (?) AND o.status IN (?) GROUP BY d.order_id, d.product_id, d.packing_rate_id ORDER BY d.order_id`, [[...new Set(reqs.map((r) => r.product_id))], S.ORDER_OPEN]);
+  const left = await fg.godownByRate(db, rows.map((r) => r.packing_rate_id));
+  const state = new Map();   // order:product -> every pack size can be supplied
+  for (const r of rows) {
+    const need = Number(r.pending); const have = left.get(r.packing_rate_id) || 0; const k = `${r.order_id}:${r.product_id}`;
+    left.set(r.packing_rate_id, Math.max(have - need, 0));
+    state.set(k, (state.has(k) ? state.get(k) : true) && have >= need);
+  }
+  reqs.forEach((r) => { if (state.get(`${r.order_id}:${r.product_id}`)) out.add(r.id); });
+  return out;
 }
 
 /* ---------- batches of each request ---------- */
@@ -124,6 +149,8 @@ function withProcurement(chk, links) {
 
 function stageOf(h, chk, prog) {
   if (h.status === 'CANCELLED') return 'CANCELLED';
+  if (['DELIVERED', 'CLOSED'].includes(h.order_status) && prog.active === 0) return 'COMPLETED';   // the order is already supplied (from other stock): nothing to make
+  if (h.covered_by_stock) return 'COMPLETED';   // the godown has every packet the order still needs
   if (h.to_produce_kg <= KG_EPS && prog.active + prog.closed > 0) return prog.active > 0 ? 'IN_PRODUCTION' : 'COMPLETED';
   if (!chk.recipe || !chk.ingredients.length || chk.missing_qty.length) return 'NO_RECIPE';
   if (chk.ready) return 'READY';
@@ -144,8 +171,10 @@ const shapeHead = (r, prog) => {
 };
 
 // one request, fully worked out (head + progress + ingredient check for what is left + procurement)
-async function evaluate(db, row, prog, links) {
+async function evaluate(db, row, prog, links, covered) {
   const h = shapeHead(row, prog);
+  h.covered_by_stock = !!covered && h.active_batches === 0;
+  if (h.covered_by_stock) h.to_produce_kg = 0;
   const kg = h.status === 'CANCELLED' ? h.planned_kg : h.to_produce_kg;
   const chk = withProcurement(await materialCheck(db, h.product_id, kg), links);
   return { h, chk, stage: stageOf(h, chk, prog || { active: 0, closed: 0 }) };
@@ -157,7 +186,7 @@ async function getById(idRaw, db = pool) {
   if (!rows.length) throw new AppError('Production request not found', 404);
   const prog = (await progress(db, [id])).get(id);
   const links = await indentLinks(db, [id]);
-  const { h, chk, stage } = await evaluate(db, rows[0], prog, links);
+  const { h, chk, stage } = await evaluate(db, rows[0], prog, links, (await coveredByStock(db, rows)).has(id));
   // every indent raised for this request, with its lines
   const byIndent = new Map();
   links.forEach((l) => {
@@ -188,9 +217,10 @@ async function evaluateAll(q = {}) {
   const ids = rows.map((r) => r.id);
   const prog = await progress(pool, ids);
   const links = await indentLinks(pool, ids);
+  const covered = await coveredByStock(pool, rows);
   const out = [];
   for (const r of rows) {
-    const { h, chk, stage } = await evaluate(pool, r, prog.get(r.id), links.filter((l) => l.request_id === r.id));
+    const { h, chk, stage } = await evaluate(pool, r, prog.get(r.id), links.filter((l) => l.request_id === r.id), covered.has(r.id));
     const pending = chk.short.filter((s) => s.procurement_status === 'SHORTAGE_PENDING');
     out.push({ ...h, stage, short_count: chk.short.length, pending_count: pending.length,
       short_text: chk.short.map((s) => `${s.material_name} ${s.short} ${s.unit}`).join(', ') });
@@ -219,6 +249,15 @@ async function list(q) {
   else if (q.status === 'CANCELLED') items = items.filter((x) => x.stage === 'CANCELLED');
   const total = items.length;
   return { items: items.slice(offset, offset + limit), page, limit, total, total_pages: Math.max(Math.ceil(total / limit), 1), summary };
+}
+
+// Map(request id -> stage), for the sales order page
+async function stagesOf(db, ids) {
+  const [rows] = await db.query(`${HEAD_SELECT} WHERE q.id IN (?)`, [ids]);
+  const prog = await progress(db, ids); const links = await indentLinks(db, ids); const covered = await coveredByStock(db, rows);
+  const out = new Map();
+  for (const r of rows) out.set(r.id, (await evaluate(db, r, prog.get(r.id), links.filter((l) => l.request_id === r.id), covered.has(r.id))).stage);
+  return out;
 }
 
 // open requests (not completed / cancelled) - for the sales summary
@@ -411,6 +450,38 @@ async function linkBatch(conn, requestIdRaw, batch, userId = null) {
   return r.request_no;
 }
 
+// A batch started from the Batching page without choosing a request: it makes the oldest open request of the product (customer orders first).
+// Returns the request id, or null when nothing is waiting (then it is a batch for stock).
+async function openRequestFor(conn, productId) {
+  const [rows] = await conn.query(
+    `SELECT q.* FROM production_requests q LEFT JOIN sales_orders o ON o.id = q.order_id
+      WHERE q.product_id = ? AND q.status = 'ACTIVE' AND (o.id IS NULL OR o.status IN (?)) ORDER BY (q.order_id IS NULL), q.id FOR UPDATE`, [productId, S.ORDER_OPEN]);
+  if (!rows.length) return null;
+  const covered = await coveredByStock(conn, rows);
+  for (const r of rows) if (!covered.has(r.id) && (await remainingKg(conn, r)).remaining > KG_EPS) return r.id;   // eslint-disable-line no-await-in-loop
+  return null;
+}
+
+// At start-up: batches that were started from the Batching page before openRequestFor existed are linked to the request they were made for
+// (same product, started after the request, request still has something to batch). A batch that is linked already is never changed.
+async function linkOldBatches(log = console) {
+  const [batches] = await pool.query(
+    `SELECT b.id, b.batch_no, b.product_id, b.planned_qty_kg, b.created_at, b.created_by FROM batch_master b
+      WHERE b.status <> 'CANCELLED' AND NOT EXISTS (SELECT 1 FROM production_request_batches x WHERE x.batch_id = b.id)
+        AND EXISTS (SELECT 1 FROM production_requests q WHERE q.product_id = b.product_id AND q.status = 'ACTIVE' AND q.created_at <= b.created_at) ORDER BY b.id`);
+  for (const b of batches) {
+    await withTransaction(async (conn) => {   // eslint-disable-line no-await-in-loop
+      const [reqs] = await conn.query("SELECT * FROM production_requests WHERE product_id = ? AND status = 'ACTIVE' AND created_at <= ? ORDER BY (order_id IS NULL), id FOR UPDATE", [b.product_id, b.created_at]);
+      for (const r of reqs) {
+        if ((await remainingKg(conn, r)).remaining <= KG_EPS) continue;   // eslint-disable-line no-await-in-loop, no-continue
+        const no = await linkBatch(conn, r.id, { id: b.id, product_id: b.product_id, planned_kg: Number(b.planned_qty_kg) }, b.created_by);   // eslint-disable-line no-await-in-loop
+        log.log(`Production: ${b.batch_no} linked to ${no}`);
+        break;
+      }
+    });
+  }
+}
+
 // Read-only check for New Batch: GET /sales/production/:id/readiness?planned_kg=
 async function readiness(idRaw, q = {}) {
   const id = v.toId(idRaw, 'production request id');
@@ -434,7 +505,7 @@ async function openForProduct(productIdRaw) {
   const [rows] = await pool.query(
     `SELECT q.id, q.request_no, q.planned_kg, q.required_by, o.order_no, c.customer_name
        FROM production_requests q LEFT JOIN sales_orders o ON o.id = q.order_id LEFT JOIN customers c ON c.id = o.customer_id
-      WHERE q.product_id = ? AND q.status = 'ACTIVE' ORDER BY q.id`, [productId]);
+      WHERE q.product_id = ? AND q.status = 'ACTIVE' AND (o.id IS NULL OR o.status NOT IN ('DELIVERED','CLOSED')) ORDER BY q.id`, [productId]);
   const prog = await progress(pool, rows.map((r) => r.id));
   return rows.map((r) => {
     const p = prog.get(r.id);
@@ -442,4 +513,4 @@ async function openForProduct(productIdRaw) {
   }).filter((r) => r.remaining_kg > KG_EPS);
 }
 
-module.exports = { list, getById, create, update, cancel, raiseIndent, linkBatch, readiness, openForProduct, openCount, materialCheck, progress };
+module.exports = { coveredByStock, stagesOf, openRequestFor, linkOldBatches, list, getById, create, update, cancel, raiseIndent, linkBatch, readiness, openForProduct, openCount, materialCheck, progress };

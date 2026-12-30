@@ -56,6 +56,7 @@ export default function DispatchDetailScreen({ route, navigation }) {
       {Platform.OS === 'web' && d.status !== 'CANCELLED' && <ActionBtn outline icon="clipboard-check-outline" label="Print POD" onPress={() => printPod(d)} />}
       {d.status !== 'CANCELLED' && can('sales_dispatch', 'edit') && <ActionBtn outline icon="file-certificate-outline" color={COLORS.info} label={d.eway_no ? 'Edit e-Way Bill' : 'Add e-Way Bill'} onPress={() => setModal('eway')} />}
       {d.status === 'DELIVERED' && can('sales_dispatch', 'edit') && <ActionBtn outline icon="camera" color={COLORS.ok} label={d.has_pod_photo ? 'Replace POD photo' : 'Add POD photo'} onPress={() => setModal('pod')} />}
+      {d.status === 'DELIVERED' && can('sales_dispatch', 'edit') && <ActionBtn icon="package-variant-closed-check" color={COLORS.ok} label={d.product_received_at ? 'Edit received' : 'Receive product'} onPress={() => setModal('receive')} />}
       {open && can('sales_dispatch', 'edit') && <ActionBtn icon="check-decagram" color={COLORS.ok} label="Mark delivered" onPress={() => setModal('deliver')} />}
       {open && can('sales_dispatch', 'edit') && <ActionBtn outline icon="cancel" color={COLORS.danger} label="Cancel" onPress={() => setModal('cancel')} />}
     </>
@@ -105,6 +106,7 @@ export default function DispatchDetailScreen({ route, navigation }) {
           { label: 'Driver', value: [d.driver_name, d.driver_mobile].filter(Boolean).join(' · ') },
           { label: 'LR / docket no', value: d.lr_no },
           { label: 'Delivered', value: d.status === 'DELIVERED' ? `${String(d.delivered_at || '').slice(0, 16)} · received by ${d.received_by || '-'}` : null },
+          { label: 'Product received', value: d.product_received_at ? String(d.product_received_at).slice(0, 16) : null },
           { label: 'Condition', value: conditionLabel(d.pod_condition) },
           { label: 'Packets received', value: d.received_qty === null ? null : `${fmt(d.received_qty)} of ${fmt(d.total_qty)}` },
           { label: 'e-Way Bill', value: d.eway_no ? `${d.eway_no} · ${d.eway_date} · valid until ${d.eway_valid_until}` : null },
@@ -113,10 +115,11 @@ export default function DispatchDetailScreen({ route, navigation }) {
           { label: 'Created by', value: `${d.created_by_name} · ${String(d.created_at).slice(0, 16)}` },
           { label: 'Cancelled', value: d.status === 'CANCELLED' ? `${d.cancelled_by_name || ''} · ${d.cancel_reason || ''}` : null },
         ]} />
-        {(d.has_pod_photo || d.has_eway_photo) && (
+        {(d.has_pod_photo || d.has_eway_photo || d.has_receive_photo) && (
           <Block title="DOCUMENTS">
             <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
               {d.has_pod_photo && <DocPhoto label="Signed proof of delivery" uri={dispatchPhotoUri(d.id, 'pod', ver)} />}
+              {d.has_receive_photo && <DocPhoto label="Received product" uri={dispatchPhotoUri(d.id, 'receive', ver)} />}
               {d.has_eway_photo && <DocPhoto label="e-Way Bill" uri={dispatchPhotoUri(d.id, 'eway', ver)} />}
             </View>
           </Block>
@@ -134,6 +137,7 @@ export default function DispatchDetailScreen({ route, navigation }) {
         onSaved={(r) => done(r.receipt ? `Delivered · ${r.receipt.receipt_no} for ${money(r.receipt.amount)} saved` : 'Marked delivered')} />
       <EwayBillModal visible={modal === 'eway'} d={d} onDismiss={close} onSaved={() => done('e-Way Bill saved')} />
       <PodPhotoModal visible={modal === 'pod'} d={d} onDismiss={close} onSaved={() => done('POD photo saved')} />
+      <ReceiveModal visible={modal === 'receive'} d={d} onDismiss={close} onSaved={() => done('Product received saved')} />
       <ReasonDialog visible={modal === 'cancel'} title={`Cancel ${d.dispatch_no}?`} message="The packets become pending to send again on the invoice." label="Reason" required
         confirmText="Cancel dispatch" color={COLORS.danger} icon="cancel" onDismiss={close}
         onConfirm={async (t) => { await api.patch(`/sales/dispatches/${id}/status`, { status: 'CANCELLED', reason: t }); done('Dispatch cancelled'); }} />
@@ -167,6 +171,44 @@ function PodPhotoModal({ visible, d, onDismiss, onSaved }) {
       footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} disabled={!photo} label="Save photo" />}>
       <View>
         <DocPhotoField label="Photo of the signed copy" value={photo} onChange={setPhoto} disabled={saving} />
+        <ErrorBox text={err} />
+      </View>
+    </ModalShell>
+  );
+}
+
+// after delivery: photo of the received product with date and time
+function ReceiveModal({ visible, d, onDismiss, onSaved }) {
+  const [photo, setPhoto] = useState(null);
+  const [date, setDate] = useState('');
+  const [time, setTime] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    if (!visible) return;
+    const at = String(d.product_received_at || '');
+    setPhoto(null); setErr(''); setSaving(false);
+    setDate(at ? at.slice(0, 10) : todayStr()); setTime(at ? at.slice(11, 16) : nowTime());
+  }, [visible]); // eslint-disable-line react-hooks/exhaustive-deps
+  const save = async () => {
+    if (!photo && !d.has_receive_photo) { setErr('Upload the photo'); return; }
+    if (!date || !time) { setErr('Enter the received date and time'); return; }
+    setSaving(true); setErr('');
+    try {
+      if (photo) await uploadDispatchPhoto(d.id, 'receive', photo.uri);
+      await api.patch(`/sales/dispatches/${d.id}/receive`, { received_date: date, received_time: time });
+      setSaving(false); onSaved && onSaved();
+    } catch (x) { setErr(errMsg(x)); setSaving(false); }
+  };
+  return (
+    <ModalShell visible={visible} onDismiss={onDismiss} busy={saving} icon="package-variant-closed-check" color={COLORS.ok} maxWidth={520} title="Receive Product" subtitle={`${d.dispatch_no} · ${d.customer_name}`}
+      footer={<ModalFooter onCancel={onDismiss} onSave={save} saving={saving} label="Save" />}>
+      <View>
+        <DocPhotoField label="Upload image *" value={photo} onChange={setPhoto} disabled={saving} hint={d.has_receive_photo && !photo ? 'A photo is already saved. A new one replaces it.' : undefined} />
+        <FormRow>
+          <DateField label="Received date *" value={date} onChangeText={setDate} />
+          <TimeField label="Received time *" value={time} onChangeText={setTime} />
+        </FormRow>
         <ErrorBox text={err} />
       </View>
     </ModalShell>

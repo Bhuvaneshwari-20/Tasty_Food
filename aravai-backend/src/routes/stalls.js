@@ -26,6 +26,8 @@ router.get('/:id', authorize('stall', 'view'), c.get);
 router.put('/:id', authorize('stall', 'edit'), c.update);
 
 router.post('/:id/issue', authorize('stall_issue', 'create'), c.issue);
+router.put('/:id/issues/:issueId', authorize('stall', 'edit'), c.editIssue);              // correct the packets of one issue
+router.put('/:id/sales/:entryId/discount', authorize('stall', 'edit'), c.setDiscount);   // give / change the discount of one sales entry
 router.post('/:id/sales', authorize('stall_sales', 'create'), c.sales);
 router.post('/:id/payments', authorize('stall_sales', 'create'), c.addPayment);   // money received (uses the stall_sales right)
 router.post('/:id/return', authorize('stall_return', 'create'), c.returnStock);

@@ -20,7 +20,7 @@ const WORD = { PASS: 'Pass', FAIL: 'Fail', HOLD: 'On hold' };
 
 // tests: [{ key, id, name, value, note, result, status, attempt }] in the order of the steps; type = the open one (or 'FINAL')
 export default function PostSensoryPage({ sample, tests, ready, type, onType, f, set, setStart, mc, asta, left, special, setSpecial, sheet, editable, canEnter, changed,
-  busy, err, onSave, onRetest, onClose, onReload, excel, batchFinal }) {
+  busy, err, onSave, onAddPowder, onRetest, onClose, onReload, excel, batchFinal }) {
   const { isPhone, contentWidth } = useLayout();
   const split = contentWidth >= 900;
   const [opened, setOpened] = useState(false);
@@ -43,7 +43,13 @@ export default function PostSensoryPage({ sample, tests, ready, type, onType, f,
 
   const pass = f.result === 'PASS';
   const cookMoist = type === 'COOKING' && (sample.post_sensory_moisture || !!f.tare_g);
-  const need = !cur ? '' : type === 'MOISTURE' && !mc.result ? (mc.error ? 'Check the weights' : 'Enter the 3 weights')
+  // the first save of a test takes its powder from the sample. short = grams missing for the open test
+  const uses = { COOKING: Number(f.sample_g) || 25, SIEVE: Number(f.sample_g) || 500, COLOUR: Number(f.sample_g) || 0, CURCUMIN: Number(f.sample_g) || 0, PIPERINE: Number(f.sample_g) || 0, MOISTURE: Number(f.raw_g) || 0 }[type] || 0;
+  const have = Number(sample.back_to_blending_g ?? sample.sample_qty_g) || 0;
+  const short = cur && cur.result === 'PENDING' && editable && canEnter && uses > have + 0.0005 ? Math.round((uses - have) * 1000) / 1000 : 0;
+  const [addG, setAddG] = useState(null);   // null = the missing grams
+  useEffect(() => { setAddG(null); }, [type, short]);
+  const need = !cur ? '' : short ? `Take ${short} g more powder first` : type === 'MOISTURE' && !mc.result ? (mc.error ? 'Check the weights' : 'Enter the 3 weights')
     : cookMoist && mc.error ? 'Check the moisture weights'
       : cookMoist && sample.post_sensory_moisture && pass && !mc.result ? 'Enter the 3 moisture weights'
         : !f.result ? 'Choose the result' : '';
@@ -181,6 +187,18 @@ export default function PostSensoryPage({ sample, tests, ready, type, onType, f,
           {!tests.length && <InfoBox text="The recipe of this batch needs no post sensory test." />}
           {cur && cur.status === 'REJECTED' && <InfoBox text={`Rejected${cur.remarks ? `: ${cur.remarks}` : ''}. Press Retest to test again.`} />}
           {again && <Button mode="outlined" icon="refresh" disabled={busy} onPress={onRetest} style={{ alignSelf: 'flex-start', marginBottom: 12, borderRadius: 10 }}>Retest (new attempt)</Button>}
+          {!!short && (
+            <View style={[L.card, { paddingTop: 14, borderColor: COLORS.warn, backgroundColor: COLORS.warnBg }]}>
+              <Text style={L.sumT}>{`This test uses ${uses} g, only ${have} g of the sample is left`}</Text>
+              <Text style={[L.bigF, { marginBottom: 12 }]}>{onAddPowder ? 'Take more powder from the same batch and add it here, or correct the grams used in the test.' : 'Ask a person who may collect samples to add more powder, or correct the grams used in the test.'}</Text>
+              {!!onAddPowder && (
+                <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 10 }}>
+                  <LabField label="Powder to add" unit="g" numeric value={addG ?? String(short)} onChangeText={setAddG} style={{ width: 170 }} />
+                  <Button mode="contained" icon="plus" buttonColor={COLORS.primary} loading={busy} disabled={busy || !(Number(addG ?? short) > 0)} onPress={() => onAddPowder(addG ?? String(short))} style={{ borderRadius: 10, marginBottom: 14 }} contentStyle={{ height: 50 }}>Add powder</Button>
+                </View>
+              )}
+            </View>
+          )}
           {cur ? form() : <View>{tests.length > 0 && <TestsApproval tests={tests} onOpen={onType} onChanged={onReload} />}{batchFinal}</View>}
           {!split && excel}
         </View>

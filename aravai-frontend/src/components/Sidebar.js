@@ -18,9 +18,15 @@ const SAFFRON = COLORS.accent;
 export default function Sidebar({ navRef, current }) {
   const { user, can, logout } = useAuth();
   const { toast } = useUi();
+  const [tab, setTab] = useState(() => (navRef.isReady() ? navRef.getCurrentRoute()?.params?.tab : undefined));   // which page of a shared screen is open
+  useEffect(() => {
+    const read = () => setTab(navRef.isReady() ? navRef.getCurrentRoute()?.params?.tab : undefined);
+    read();
+    return navRef.addListener ? navRef.addListener('state', read) : undefined;
+  }, [navRef, current]);
   const [q, setQ] = useState('');
   const [closed, setClosed] = useState({});
-  const active = whereIs(current);
+  const active = whereIs(current, tab);
   const scrollRef = useRef(null);
   const groupY = useRef({});
   const viewH = useRef(0);
@@ -45,7 +51,7 @@ export default function Sidebar({ navRef, current }) {
 
   const go = (item) => {
     if (!item.screen) return toast(`${item.label} will be available in an upcoming phase`);
-    if (navRef.isReady()) navRef.navigate(item.screen);
+    if (navRef.isReady()) navRef.navigate(item.screen, item.params);
     setQ('');
   };
   const homeOn = current === 'Home';

@@ -17,6 +17,12 @@ const SHORT = { material: 'Materials', stock: 'Stock', sales_order: 'Orders', pu
 export default function MobileTabBar({ navRef, current }) {
   const { user, can, logout } = useAuth();
   const { toast } = useUi();
+  const [tab, setTab] = useState(() => (navRef.isReady() ? navRef.getCurrentRoute()?.params?.tab : undefined));   // which page of a shared screen is open
+  useEffect(() => {
+    const read = () => setTab(navRef.isReady() ? navRef.getCurrentRoute()?.params?.tab : undefined);
+    read();
+    return navRef.addListener ? navRef.addListener('state', read) : undefined;
+  }, [navRef, current]);
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const [kb, setKb] = useState(false);
@@ -38,18 +44,22 @@ export default function MobileTabBar({ navRef, current }) {
   const groups = useMemo(() => GROUPS.map((g) => ({ ...g, items: g.modules.map((m) => MENU.find((x) => x.module === m)).filter((m) => m && !HIDDEN_FROM_MENU.includes(m.module) && can(m.module, 'view')) }))
     .filter((g) => g.items.length), [user]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const activeModule = whereIs(current).item?.module;
+  const activeModule = whereIs(current, tab).item?.module;
   const tabs = [
     { key: 'home', label: 'Home', icon: 'home-variant-outline', iconOn: 'home-variant', screen: 'Home', on: current === 'Home' },
-    ...shortcuts.map((m) => ({ key: m.module, label: SHORT[m.module] || m.label.replace(' Master', ''), icon: ICON[m.module], screen: m.screen, on: activeModule === m.module })),
+    ...shortcuts.map((m) => ({ key: m.module, label: SHORT[m.module] || m.label.replace(' Master', ''), icon: ICON[m.module], screen: m.screen, params: m.params, on: activeModule === m.module })),
   ];
   const inTabs = tabs.some((t) => t.on);
 
   // reset = clean tab behaviour (no piling up of screens when tapping tabs repeatedly)
-  const go = (screen) => { if (navRef.isReady() && navRef.getCurrentRoute()?.name !== screen) navRef.reset({ index: 0, routes: [{ name: screen }] }); };
+  const go = (screen, params) => {
+    if (!navRef.isReady()) return;
+    const at = navRef.getCurrentRoute();
+    if (at?.name !== screen || (params?.tab && at?.params?.tab !== params.tab)) navRef.reset({ index: 0, routes: [{ name: screen, params }] });
+  };
   const openFromSheet = (item) => {
     if (!item.screen) return toast(`${item.label} will be available in an upcoming phase`);
-    setMore(false); setQ(''); go(item.screen);
+    setMore(false); setQ(''); go(item.screen, item.params);
   };
   const needle = q.trim().toLowerCase();
   const shown = needle ? groups.map((g) => ({ ...g, items: g.items.filter((i) => i.label.toLowerCase().includes(needle)) })).filter((g) => g.items.length) : groups;
@@ -65,7 +75,7 @@ export default function MobileTabBar({ navRef, current }) {
   return (
     <>
       <View style={[s.bar, { paddingBottom: Math.max(insets.bottom, 8) }]}>
-        {tabs.map((t) => <Tab key={t.key} on={t.on} icon={t.on && t.iconOn ? t.iconOn : t.icon} label={t.label} onPress={() => go(t.screen)} />)}
+        {tabs.map((t) => <Tab key={t.key} on={t.on} icon={t.on && t.iconOn ? t.iconOn : t.icon} label={t.label} onPress={() => go(t.screen, t.params)} />)}
         <Tab on={!inTabs || more} icon="view-grid-outline" label="More" onPress={() => setMore(true)} />
       </View>
 

@@ -20,7 +20,7 @@ import DataTable, { CellMain, CellSub } from '../../components/ui/DataTable';
 import StallFormModal from '../../components/stall/StallFormModal';
 import StallPayments from '../../components/stall/StallPayments';
 import StallStockViewModal from '../../components/stall/StallStockViewModal';
-import { STATUS_FILTERS, rangeFor, kpiOf, stallStatus, pendingOf, normStall, n } from '../../stall';
+import { STATUS_FILTERS, rangeFor, kpiOf, stallState, pendingOf, normStall, n } from '../../stall';
 import { COLORS, colorFor, money, fmt } from '../../theme';
 
 const initial = (t = '') => t.trim().charAt(0).toUpperCase();
@@ -69,7 +69,7 @@ export function StallListView({ navigation, dashboard }) {
     ['clock-alert-outline', k.pending ? COLORS.warn : COLORS.ok, fmt(k.pending), 'Pending Stall Returns'],
   ];
 
-  const statusBadge = (it) => { const st = stallStatus(it.status); return <Badge tone={st.tone} text={st.label} />; };
+  const statusBadge = (it) => { const st = stallState(it); return <Badge tone={st.tone} text={st.label} />; };
   const totalsOf = (it) => {
     const t = it.totals || {};
     return {
@@ -158,18 +158,9 @@ export function StallListView({ navigation, dashboard }) {
   );
 }
 
-const PAGES = [{ value: 'stalls', label: 'Stalls' }, { value: 'payments', label: 'Payments received' }];
-// Stalls | Payments received (approval 1, 2, 3). An alert opens the second one with params { tab: 'payments' }.
+// Two menu entries share this screen: Stalls, and Stall Payments (approval 1, 2, 3) with params { tab: 'payments' }. Alerts open the second one too.
 export default function StallListScreen({ navigation, route }) {
-  const [page, setPage] = useState(route?.params?.tab || 'stalls');
-  useEffect(() => { if (route?.params?.tab) setPage(route.params.tab); }, [route?.params?.tab]);
-  const { isPhone } = useLayout();
-  return (
-    <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
-      <View style={{ paddingHorizontal: isPhone ? 14 : 24, paddingTop: 8, backgroundColor: COLORS.surface, borderBottomWidth: 1, borderBottomColor: COLORS.border }}><FilterChips value={page} onChange={setPage} options={PAGES} /></View>
-      {page === 'payments' ? <StallPayments navigation={navigation} /> : <StallListView navigation={navigation} />}
-    </View>
-  );
+  return route?.params?.tab === 'payments' ? <StallPayments navigation={navigation} /> : <StallListView navigation={navigation} />;
 }
 
 const s = StyleSheet.create({

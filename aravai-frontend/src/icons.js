@@ -21,6 +21,7 @@ export const ICON = {
   "stall_dashboard": "view-dashboard-outline",
   "stall_reports": "chart-box-outline",
   "stall_returns": "keyboard-return",
+  "stall_payments": "cash-multiple",
   "sales_dispatch": "truck-delivery-outline",
   "stock_flow": "swap-vertical-bold",
     "order_dispatch": "truck-check-outline",

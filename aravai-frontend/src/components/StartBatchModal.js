@@ -33,13 +33,46 @@ const today = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
-// Compact sheet-style table, like the paper "ARAVAI BATCHING PROCESS PLAN":
-// CODE | MATERIAL NAME | NO OF BAGS | WEIGHT | WEIGHED QTY | PHOTO   (Done by / Checked by are picked once below)
-// Filtering is NOT chosen here any more: it comes from the recipe (Recipe Management).
+// One card per raw material, in the look of Recipe Management: number, name, stock, bags x kg = weighed kg, photo, and the processes
+// ticked for that material in the recipe (read only here).
 // Lives outside the modal component so the inputs keep focus while typing.
-const COL = { code: 92, bags: 92, wt: 108, qty: 124, photo: 72 };
+const COL = { bags: 92, wt: 104, qty: 124 };
+const COL_PHONE = { bags: 74, wt: 82, qty: 96 };
+// the five processes, same names / icons / colours as Recipe Management. item.flow = { F, R, G, B, P } sent by the server
+const STEPS = [
+  { key: 'F', label: 'Filtering', icon: 'filter-variant', c: COLORS.info },
+  { key: 'R', label: 'Roasting', icon: 'fire', c: COLORS.accentDeep },
+  { key: 'G', label: 'Grinding', icon: 'grain', c: '#0E7490' },
+  { key: 'B', label: 'Blending', icon: 'blender', c: '#6D4FA3' },
+  { key: 'P', label: 'Packing', icon: 'package-variant-closed', c: COLORS.grey },
+];
+const flowOf = (i) => {
+  if (i.flow) return i.flow;
+  const f = Number(i.needs_filtering) === 1; const only = i.process_type === 'FILTER_ONLY';   // server without `flow`
+  return { F: f, R: !only, G: !only, B: Number(i.needs_blending) !== 0, P: true };
+};
+const stepsOf = (i) => { const f = flowOf(i); return STEPS.filter((x) => f[x.key]); };
 
-function Cell({ value, onChange, placeholder, digits, error, width, readOnly }) {
+function Steps({ item }) {
+  const list = stepsOf(item);
+  return (
+    <View style={t.steps}>
+      {list.map((o, n) => (
+        <React.Fragment key={o.key}>
+          {n > 0 && <MCI name="chevron-right" size={16} color={COLORS.greyLight} />}
+          <View style={[t.step, { backgroundColor: o.c }]}>
+            <MCI name={o.icon} size={14} color="#fff" />
+            <Text style={t.stepT}>{o.label}</Text>
+          </View>
+        </React.Fragment>
+      ))}
+      {!list.length && <Text style={t.stock}>No process ticked in the recipe</Text>}
+      {item.roast_type === 'ROAST_PARTNER' && <Text style={[t.stock, { marginLeft: 6 }]}>Roasting with Partner</Text>}
+    </View>
+  );
+}
+
+function Cell({ value, onChange, placeholder, digits, error, width, readOnly, label, strong }) {
   const clean = (t) => {
     if (digits) return t.replace(/[^0-9]/g, '');
     let x = t.replace(/[^0-9.]/g, '');
@@ -48,22 +81,8 @@ function Cell({ value, onChange, placeholder, digits, error, width, readOnly }) 
   };
   return (
     <TextInput value={value || ''} onChangeText={(t) => onChange(clean(t))} placeholder={placeholder} placeholderTextColor="#B8A99C"
-      keyboardType={digits ? 'number-pad' : 'decimal-pad'} textAlign="center" editable={!readOnly}
-      style={[t.cell, { width }, readOnly && { backgroundColor: COLORS.greyBg }, !!error && { borderColor: COLORS.danger, backgroundColor: COLORS.dangerBg }]} />
-  );
-}
-
-function SheetHeader({ wide }) {
-  if (!wide) return null;
-  return (
-    <View style={t.head}>
-      <Text style={[t.th, { width: COL.code }]}>CODE</Text>
-      <Text style={[t.th, { flex: 1 }]}>MATERIAL NAME</Text>
-      <Text style={[t.th, { width: COL.bags, textAlign: 'center' }]}>NO OF BAGS</Text>
-      <Text style={[t.th, { width: COL.wt, textAlign: 'center' }]}>WEIGHT (KG)</Text>
-      <Text style={[t.th, { width: COL.qty, textAlign: 'center' }]}>WEIGHED QTY</Text>
-      <Text style={[t.th, { width: COL.photo, textAlign: 'center' }]}>PHOTO</Text>
-    </View>
+      keyboardType={digits ? 'number-pad' : 'decimal-pad'} textAlign="center" editable={!readOnly} accessibilityLabel={label} selectTextOnFocus
+      style={[t.cell, { width }, strong && t.cellStrong, readOnly && { backgroundColor: COLORS.greyBg }, !!error && { borderColor: COLORS.danger, backgroundColor: COLORS.dangerBg }]} />
   );
 }
 
@@ -80,59 +99,66 @@ function PhotoBtn({ photo, onPress }) {
   );
 }
 
-function SheetRow({ item, row, errors, wide, onChange, onLine, onAddLine, onRemoveLine, onRemoveMaterial, canRemove, photo, panel, onTogglePhoto, onPhoto }) {
+function SheetRow({ item, no, row, errors, wide, onChange, onLine, onAddLine, onRemoveLine, onRemoveMaterial, canRemove, photo, panel, onTogglePhoto, onPhoto }) {
   const extra = row.extra || [];
-  const filter = Number(item.needs_filtering) === 1; // set in Recipe Management, read only here
+  const W = wide ? COL : COL_PHONE;
+  const done = Number(row.qty) > 0 && !errors.bags && !errors.wt && !errors.qty;
+  const lab = (text, w) => <Text style={[t.lab, { width: w }]}>{text}</Text>;
   const inputs = (
-    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-      <Cell width={COL.bags} digits placeholder="Bags" value={row.bags} onChange={(x) => onChange('bags', x)} error={errors.bags} />
-      <Text style={t.x}>×</Text>
-      <Cell width={COL.wt} placeholder="kg/bag" value={row.wt} onChange={(x) => onChange('wt', x)} error={errors.wt} />
-      <Text style={t.x}>=</Text>
-      <Cell width={COL.qty} placeholder="Qty kg" value={extra.length > 0 ? (lineQty(row.bags, row.wt) > 0 ? String(r3(lineQty(row.bags, row.wt))) : '') : row.qty} onChange={(x) => onChange('qty', x)} error={errors.qty} readOnly={extra.length > 0} />
+    <View>
+      <View style={{ flexDirection: 'row' }}>{lab('No of bags', W.bags)}<View style={{ width: 16 }} />{lab('Kg per bag', W.wt)}<View style={{ width: 16 }} />{lab('Weighed kg', W.qty)}</View>
+      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+        <Cell width={W.bags} digits placeholder="0" label={`Bags of ${item.material_name}`} value={row.bags} onChange={(x) => onChange('bags', x)} error={errors.bags} />
+        <Text style={t.x}>×</Text>
+        <Cell width={W.wt} placeholder="0" label={`Kg per bag of ${item.material_name}`} value={row.wt} onChange={(x) => onChange('wt', x)} error={errors.wt} />
+        <Text style={t.x}>=</Text>
+        <Cell width={W.qty} placeholder="0" label={`Weighed kg of ${item.material_name}`} strong value={extra.length > 0 ? (lineQty(row.bags, row.wt) > 0 ? String(r3(lineQty(row.bags, row.wt))) : '') : row.qty} onChange={(x) => onChange('qty', x)} error={errors.qty} readOnly={extra.length > 0} />
+      </View>
     </View>
   );
-  const tail = wide ? COL.photo : 32;
-  const camBtn = <PhotoBtn photo={photo} onPress={onTogglePhoto} />;
+  const tail = wide ? 56 : 32;
+  const camBtn = <View style={{ width: 56, alignItems: 'center' }}><Text style={[t.lab, { width: 56 }]}>Photo</Text><View style={{ height: 44, justifyContent: 'center' }}><PhotoBtn photo={photo} onPress={onTogglePhoto} /></View></View>;
   return (
-    <View style={[t.row, filter && t.rowOn]}>
-      <View style={[t.rowMain, !wide && { flexDirection: 'column', alignItems: 'flex-start' }]}>
-        <View style={[{ flexDirection: 'row', alignItems: 'center' }, wide ? { flex: 1 } : { marginBottom: 6 }]}>
-          <View style={t.code}><Text style={t.codeText}>{item.material_code}</Text></View>
-          <View style={{ flex: 1 }}>
-            <Text style={t.name} numberOfLines={1}>{item.material_name}</Text>
-            <Text style={t.stock}>Stock {fmt(stockKg(item))} kg</Text>
-            <Text style={t.fTag}>{`${item.process_type === 'FILTER_ONLY' ? 'Filtering Only' : filter ? 'Filtering + Roasting' : 'Roasting Only'}${item.roast_type === 'ROAST_PARTNER' ? ' · Roasting with Partner' : ''} (from recipe)`}</Text>
+    <View style={[t.row, done && { borderColor: COLORS.green }]}>
+      <View style={[t.rowMain, !wide && { flexDirection: 'column', alignItems: 'stretch' }]}>
+        <View style={[{ flexDirection: 'row', alignItems: 'center' }, wide ? { flex: 1, marginRight: 10 } : { marginBottom: 10 }]}>
+          <View style={[t.no, done && { backgroundColor: COLORS.green }]}>{done ? <MCI name="check" size={17} color="#fff" /> : <Text style={t.noT}>{no}</Text>}</View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={t.name} numberOfLines={2}>{item.material_name}</Text>
+            <Text style={t.stock}>{`${item.material_code} · Stock ${fmt(stockKg(item))} kg`}</Text>
           </View>
-          {!wide && <View style={{ alignItems: 'center', marginLeft: 8 }}><Text style={t.thSmall}>PHOTO</Text>{camBtn}</View>}
+          {!wide && camBtn}
         </View>
         {inputs}
-        {wide && <View style={{ width: COL.photo, alignItems: 'center' }}>{camBtn}</View>}
+        {wide && camBtn}
       </View>
       {/* more bag sizes of the same material: 10 kg x 3 = 30, then 5 kg x 4 = 20 -> weighed qty 50 */}
       {extra.map((l, n) => (
-        <View key={n} style={t.extraRow}>
-          <Cell width={COL.bags} digits placeholder="Bags" value={l.bags} onChange={(x) => onLine(n, 'bags', x)} error={errors.lines && !(Number(l.bags) >= 1)} />
+        <View key={n} style={[t.extraRow, !wide && { justifyContent: 'flex-start' }]}>
+          <Cell width={W.bags} digits placeholder="0" value={l.bags} onChange={(x) => onLine(n, 'bags', x)} error={errors.lines && !(Number(l.bags) >= 1)} />
           <Text style={t.x}>×</Text>
-          <Cell width={COL.wt} placeholder="kg/bag" value={l.wt} onChange={(x) => onLine(n, 'wt', x)} error={errors.lines && !(Number(l.wt) > 0)} />
+          <Cell width={W.wt} placeholder="0" value={l.wt} onChange={(x) => onLine(n, 'wt', x)} error={errors.lines && !(Number(l.wt) > 0)} />
           <Text style={t.x}>=</Text>
-          <View style={[t.lineQty, { width: COL.qty }]}><Text style={t.lineQtyText}>{fmt(lineQty(l.bags, l.wt))}</Text></View>
+          <View style={[t.lineQty, { width: W.qty }]}><Text style={t.lineQtyText}>{fmt(lineQty(l.bags, l.wt))}</Text></View>
           <Pressable onPress={() => onRemoveLine(n)} hitSlop={8} accessibilityLabel="Remove bag size" style={{ width: tail, alignItems: 'center' }}>
             <MCI name="close-circle" size={20} color={COLORS.danger} />
           </Pressable>
         </View>
       ))}
-      <View style={[{ flexDirection: 'row', alignItems: 'center' }, wide ? { alignSelf: 'flex-end', marginRight: tail } : { alignSelf: 'flex-start' }]}>
-        {canRemove && (
-          <Pressable onPress={onRemoveMaterial} hitSlop={6} style={[t.addLine, { marginRight: 14 }]} accessibilityLabel="Remove this material from the batch">
-            <MCI name="trash-can-outline" size={14} color={COLORS.danger} />
-            <Text style={[t.addLineText, { color: COLORS.danger }]}>Remove material</Text>
+      <View style={t.rowFoot}>
+        <Steps item={item} />
+        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+          {canRemove && (
+            <Pressable onPress={onRemoveMaterial} hitSlop={6} style={[t.addLine, { marginRight: 14 }]} accessibilityLabel="Remove this material from the batch">
+              <MCI name="trash-can-outline" size={15} color={COLORS.danger} />
+              <Text style={[t.addLineText, { color: COLORS.danger }]}>Remove</Text>
+            </Pressable>
+          )}
+          <Pressable onPress={onAddLine} hitSlop={6} style={t.addLine} accessibilityLabel={`Add bag size of ${item.material_name}`}>
+            <MCI name="plus" size={15} color={COLORS.green} />
+            <Text style={t.addLineText}>Add bag size</Text>
           </Pressable>
-        )}
-        <Pressable onPress={onAddLine} hitSlop={6} style={t.addLine}>
-          <MCI name="plus" size={14} color={COLORS.green} />
-          <Text style={t.addLineText}>Add bag size</Text>
-        </Pressable>
+        </View>
       </View>
       {extra.length > 0 && <Text style={t.matTotal}>{`Total ${item.material_name}: ${fmt(Number(row.qty) || 0)} kg`}</Text>}
       {!!(errors.bags || errors.wt || errors.qty || errors.photo) && <Text style={t.err}>{errors.qty || errors.bags || errors.wt || errors.photo}</Text>}
@@ -151,36 +177,40 @@ function SheetRow({ item, row, errors, wide, onChange, onLine, onAddLine, onRemo
 }
 
 const t = StyleSheet.create({
-    psBox: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 10, paddingHorizontal: 12, marginTop: 8, backgroundColor: '#fff' },
-  psRow: { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: COLORS.line },
-  factWrap: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 6, marginHorizontal: -3 },
-  fact: { flexGrow: 1, flexBasis: 150, flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surface2, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 6, margin: 3 },
-  factL: { fontSize: 11.5, fontWeight: '700', color: COLORS.grey, marginLeft: 5, marginRight: 6 },
-  factV: { flex: 1, fontSize: 12.5, fontWeight: '800', color: COLORS.text },
+  title: { fontSize: 15.5, fontWeight: '800', color: COLORS.text, marginTop: 6 },
+  titleS: { fontSize: 12.5, fontWeight: '600', color: COLORS.grey, marginTop: 1, marginBottom: 4 },
+  // pre sensory details (folded)
+  psBox: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, marginTop: 8, backgroundColor: '#fff', overflow: 'hidden' },
+  psHead: { flexDirection: 'row', alignItems: 'center', minHeight: 46, paddingHorizontal: 14 },
+  psHeadT: { flex: 1, marginLeft: 9, fontSize: 13.5, fontWeight: '800', color: COLORS.text },
+  psRow: { flexDirection: 'row', alignItems: 'center', borderTopWidth: 1, borderTopColor: COLORS.line, paddingHorizontal: 14, paddingVertical: 8 },
+  psTh: { fontSize: 11.5, fontWeight: '800', color: COLORS.grey },
+  psTd: { fontSize: 13, fontWeight: '600', color: COLORS.text },
 
   over: { fontSize: 12.5, fontWeight: '700', color: COLORS.warn, marginTop: 6 },
-  head: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.greyBg, borderRadius: 8, paddingVertical: 8, paddingHorizontal: 10, marginBottom: 4 },
-  th: { fontSize: 11.5, fontWeight: '900', letterSpacing: 0.6, color: COLORS.grey },
-  row: { borderBottomWidth: 1, borderBottomColor: COLORS.border, paddingVertical: 12, paddingHorizontal: 6 },
-  rowOn: { backgroundColor: `${COLORS.primary}0D`, borderRadius: 8 },
-  thSmall: { fontSize: 9, fontWeight: '900', letterSpacing: 0.5, color: COLORS.grey },
+  row: { borderWidth: 1.5, borderColor: COLORS.border, borderRadius: 14, backgroundColor: '#fff', padding: 12, marginTop: 10 },
+  no: { width: 30, height: 30, borderRadius: 9, backgroundColor: COLORS.greyBg, alignItems: 'center', justifyContent: 'center', marginRight: 10 },
+  noT: { fontSize: 13, fontWeight: '800', color: COLORS.textSoft },
+  lab: { fontSize: 11.5, fontWeight: '700', color: COLORS.grey, textAlign: 'center', marginBottom: 4 },
+  rowFoot: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: COLORS.line },
+  steps: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', flexShrink: 1, marginRight: 10 },
+  step: { flexDirection: 'row', alignItems: 'center', height: 28, borderRadius: 14, paddingHorizontal: 10, marginVertical: 2 },
+  stepT: { marginLeft: 5, fontSize: 12.5, fontWeight: '700', color: '#fff' },
   rowMain: { flexDirection: 'row', alignItems: 'center' },
-  code: { width: COL.code - 8, marginRight: 8, backgroundColor: COLORS.greyBg, borderRadius: 6, paddingVertical: 3, alignItems: 'center' },
-  codeText: { fontSize: 11.5, fontWeight: '900', color: COLORS.grey },
-  name: { fontSize: 16, fontWeight: '800', color: COLORS.text },
-  stock: { fontSize: 11, fontWeight: '600', color: COLORS.grey },
-  fTag: { fontSize: 11, fontWeight: '800', color: COLORS.primary },
+  name: { fontSize: 15.5, fontWeight: '800', color: COLORS.text },
+  stock: { fontSize: 12.5, fontWeight: '600', color: COLORS.grey, marginTop: 1 },
   cell: { height: 44, borderWidth: 1, borderColor: '#E3D3C8', borderRadius: 8, backgroundColor: '#fff', fontSize: 15, fontWeight: '700', color: COLORS.text, paddingHorizontal: 6, outlineStyle: 'none' },
+  cellStrong: { fontSize: 16.5, fontWeight: '900' },
   x: { width: 16, textAlign: 'center', color: COLORS.grey, fontWeight: '800' },
   err: { color: COLORS.danger, fontSize: 11.5, fontWeight: '700', marginTop: 3, marginLeft: 4 },
   extraRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', marginTop: 6 },
   lineQty: { height: 44, borderWidth: 1, borderColor: '#E3D3C8', borderRadius: 8, backgroundColor: COLORS.greyBg, alignItems: 'center', justifyContent: 'center' },
   lineQtyText: { fontSize: 14, fontWeight: '700', color: COLORS.text },
   matTotal: { alignSelf: 'flex-end', marginTop: 4, marginRight: 4, fontSize: 12.5, fontWeight: '900', color: COLORS.ok },
-  addLine: { flexDirection: 'row', alignItems: 'center', marginTop: 6, paddingVertical: 2 },
-  addLineText: { fontSize: 12, fontWeight: '800', color: COLORS.green, marginLeft: 3 },
-  fcheck: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, padding: 12, marginTop: 4, backgroundColor: '#fff' },
-  fcheckOn: { borderColor: COLORS.primary, backgroundColor: `${COLORS.primary}0D` },
+  addLine: { flexDirection: 'row', alignItems: 'center', paddingVertical: 2 },
+  addLineText: { fontSize: 13, fontWeight: '800', color: COLORS.green, marginLeft: 3 },
+  next: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10, marginBottom: 6, backgroundColor: COLORS.surface2 },
+  nextRow: { flexDirection: 'row', alignItems: 'center', marginTop: 7 },
   pill: { alignSelf: 'flex-start', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3, marginRight: 6, marginTop: 4 },
   addMat: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', alignSelf: 'flex-start', borderWidth: 1.5, borderStyle: 'dashed', borderColor: COLORS.green, borderRadius: 12, paddingHorizontal: 16, paddingVertical: 10, marginTop: 12 },
   addMatText: { marginLeft: 8, fontSize: 14, fontWeight: '800', color: COLORS.green },
@@ -189,45 +219,39 @@ const t = StyleSheet.create({
 });
 
 // what the pre sensory check of the selected plan found, shown while batching: sample grams, moisture %, observations, approver
-function Fact({ icon, label, value, tone }) {
-  return (
-    <View style={t.fact}>
-      <MCI name={icon} size={14} color={tone || COLORS.grey} />
-      <Text style={t.factL}>{label}</Text>
-      <Text style={[t.factV, tone && { color: tone }]} numberOfLines={2}>{value}</Text>
-    </View>
-  );
-}
-function PreSensoryResult({ plan }) {
+function PreSensoryResult({ plan, wide }) {
+  const [open, setOpen] = useState(false);
   if (!plan) return null;
+  const rows = plan.items.flatMap((i) => i.allocations.map((a) => {
+    const l = a.lab; const m = l.moisture || l;
+    const smp = (plan.samples || []).find((x) => x.lab_test_id === l.test_id);
+    const ok = l.approved_at && !l.rejected;
+    return { key: a.id, tone: ok ? COLORS.ok : l.rejected ? COLORS.danger : COLORS.warn, cells: [i.material_name, a.lot_no,
+      smp ? `${fmt(smp.sample_qty)} ${smp.sample_unit === 'GRAM' ? 'g' : 'kg'}` : 'Not taken', m.moisture_pct != null ? `${m.moisture_pct} %` : 'Not checked', l.observations || 'Not recorded',
+      l.approved_at ? `${l.rejected ? 'Rejected' : 'Approved'} by ${l.approved_by || '-'}` : `${String(l.result || 'PENDING').replace(/_/g, ' ')} · not approved`] };
+  }));
+  const HEAD = [['Material', 1.3], ['Lot', 1.4], ['Sample', 0.8], ['Moisture', 0.8], ['Cooking', 1.2], ['Approval', 1.4]];
   return (
     <View style={t.psBox}>
-      {plan.items.map((i) => (
-        <View key={i.id} style={t.psRow}>
-          <Text style={t.name}>{i.material_name}</Text>
-          {i.allocations.map((a) => {
-            const l = a.lab;
-            const smp = (plan.samples || []).find((x) => x.lab_test_id === l.test_id);
-            const ok = l.approved_at && !l.rejected;
-            return (
-              <View key={a.id} style={t.factWrap}>
-                <Fact icon="package-variant" label="Lot" value={a.lot_no} />
-                <Fact icon="scale-balance" label="Sample" value={smp ? `${fmt(smp.sample_qty)} ${smp.sample_unit === 'GRAM' ? 'g' : 'kg'}` : 'Not taken'} />
-                <Fact icon="water-percent" label="Moisture" value={(l.moisture || l).moisture_pct != null ? `${(l.moisture || l).moisture_pct} %` : 'Not checked'} />
-                <Fact icon="pot-steam-outline" label="Cooking" value={l.observations || 'Not recorded'} />
-                <Fact icon={ok ? 'check-decagram' : l.rejected ? 'close-octagon-outline' : 'clock-outline'} label="Approval"
-                  value={l.approved_at ? `${l.rejected ? 'Rejected' : 'Approved'} by ${l.approved_by || '-'}` : `${String(l.result || 'PENDING').replace(/_/g, ' ')} · not approved`}
-                  tone={ok ? COLORS.ok : l.rejected ? COLORS.danger : COLORS.warn} />
-              </View>
-            );
-          })}
-        </View>
-      ))}
+      <Pressable onPress={() => setOpen((x) => !x)} accessibilityRole="button" accessibilityState={{ expanded: open }} style={({ hovered }) => [t.psHead, hovered && { backgroundColor: COLORS.surface2 }]}>
+        <MCI name="flask-outline" size={19} color={COLORS.primary} />
+        <Text style={t.psHeadT}>{`Pre Sensory results · ${plan.items.length} material${plan.items.length === 1 ? '' : 's'}`}</Text>
+        <Text style={[t.addLineText, { color: COLORS.primary, marginRight: 4 }]}>{open ? 'Hide' : 'Show'}</Text>
+        <MCI name={open ? 'chevron-up' : 'chevron-down'} size={20} color={COLORS.primary} />
+      </Pressable>
+      {open && wide && <View style={[t.psRow, { backgroundColor: COLORS.surface2 }]}>{HEAD.map(([h, f]) => <Text key={h} style={[t.psTh, { flex: f }]}>{h}</Text>)}</View>}
+      {open && rows.map((x) => (wide
+        ? <View key={x.key} style={t.psRow}>{x.cells.map((c, n) => <Text key={HEAD[n][0]} numberOfLines={2} style={[t.psTd, { flex: HEAD[n][1], paddingRight: 8 }, n === 0 && { fontWeight: '800' }, n === 5 && { color: x.tone, fontWeight: '800' }]}>{c}</Text>)}</View>
+        : (
+          <View key={x.key} style={[t.psRow, { flexDirection: 'column', alignItems: 'stretch' }]}>
+            <Text style={[t.psTd, { fontWeight: '800' }]}>{x.cells[0]}</Text>
+            <Text style={t.stock}>{`Lot ${x.cells[1]} · Sample ${x.cells[2]} · Moisture ${x.cells[3]} · Cooking ${x.cells[4]}`}</Text>
+            <Text style={[t.stock, { color: x.tone, fontWeight: '800' }]}>{x.cells[5]}</Text>
+          </View>
+        )))}
     </View>
   );
 }
-
-
 
 // latest active recipe version of a product (null when there is none)
 const fetchRecipe = async (productId) => {
@@ -358,21 +382,23 @@ setRemoved({}); setPairs([]);
     if (planReadyId && plan) toast(`Pre Sensory Process approved for ${plan.plan_no}. You can batch up to: ${plan.items.map((i) => `${i.material_name} ${fmt(i.max_batch_kg)} kg`).join(', ')}`);
   }, [planReadyId]); // eslint-disable-line
   // bags x weight fills "weighed qty" until the user types a weighed qty by hand
-  const change = (id) => (k, t) => setRows((p) => {
+  // typing in a material takes away its red marks
+  const clearErr = (id) => setErrors((p) => { const n = { ...p }; ['bags', 'wt', 'qty', 'lines'].forEach((x) => { delete n[`m${id}${x}`]; }); return n; });
+  const change = (id) => (k, t) => { clearErr(id); setRows((p) => {
     const cur = { ...(p[id] || {}), [k]: t };
     if (k === 'qty') cur.touched = true;
     else recalc(cur);
     return { ...p, [id]: cur };
-  });
+  }); };
   // extra bag sizes (3 x 10 kg + 4 x 5 kg = 50 kg)
   const addLine = (id) => () => setRows((p) => {
     const cur = { ...(p[id] || {}), extra: [...((p[id] || {}).extra || []), { bags: '', wt: '' }] };
     return { ...p, [id]: recalc(cur) };
   });
-  const changeLine = (id) => (n, k, t) => setRows((p) => {
+  const changeLine = (id) => (n, k, t) => { clearErr(id); setRows((p) => {
     const cur = { ...(p[id] || {}), extra: ((p[id] || {}).extra || []).map((l, j) => (j === n ? { ...l, [k]: t } : l)) };
     return { ...p, [id]: recalc(cur) };
-  });
+  }); };
   const removeLine = (id) => (n) => setRows((p) => {
     const cur = { ...(p[id] || {}), extra: ((p[id] || {}).extra || []).filter((_, j) => j !== n) };
     if (!cur.extra.length) cur.touched = false;
@@ -505,7 +531,7 @@ setRemoved({}); setPairs([]);
               onChange={setPlanId} />
             {needsPlan && !plans.some((p) => p.recipe_id === recipe.id) && <InfoBox text="This recipe needs the Pre-Sensory Test. Create a Pre Sensory plan for its current version first (Production > Pre Sensory Process)." />}
             <PlanStatusBox plan={plan} />
-            <PreSensoryResult plan={plan} />
+            <PreSensoryResult plan={plan} wide={isWide} />
           </View>
         )}
 
@@ -522,10 +548,11 @@ setRemoved({}); setPairs([]);
           </View>)}
         {!!recipe && (
           <View>
-            <SheetHeader wide={isWide} />
-            {active.map((i) => {
+            <Text style={t.title}>Weigh the raw materials</Text>
+            <Text style={t.titleS}>{`Bags × kg per bag fills the weighed kg. The processes come from Recipe Management. ${active.filter((i) => Number((rows[i.material_id] || {}).qty) > 0).length} of ${active.length} entered.`}</Text>
+            {active.map((i, n) => {
               const k = `m${i.material_id}`;
-              return <SheetRow key={i.material_id} item={i} row={rows[i.material_id] || {}} wide={isWide} onChange={change(i.material_id)}
+              return <SheetRow key={i.material_id} item={i} no={n + 1} row={rows[i.material_id] || {}} wide={isWide} onChange={change(i.material_id)}
                 onLine={changeLine(i.material_id)} onAddLine={addLine(i.material_id)} onRemoveLine={removeLine(i.material_id)}
                 onRemoveMaterial={removeMaterial(i.material_id)} canRemove={active.length > 1 && !plan}
                 errors={{ bags: errors[`${k}bags`], wt: errors[`${k}wt`], qty: errors[`${k}qty`], lines: errors[`${k}lines`], photo: errors[`${k}photo`] }}
@@ -563,14 +590,15 @@ setRemoved({}); setPairs([]);
             {/* Sequential / Simultaneous (only with Filtering) + roasting pairs (only with 2+ "Roasting with Partner" materials) */}
 {/* roasting pairs (only with 2+ "Roasting with Partner" materials) */}
 <RoastPlanSection active={active} pairs={pairs} onPairs={setPairs} error={errors.pairs} />
-            {/* Read-only: Filtering is configured in Recipe Management. Flagged materials go to the Filtering cards; the others go to Roasting. */}
-            <View style={[t.fcheck, needsFiltering && t.fcheckOn]}>
-              <MCI name={needsFiltering ? 'filter-variant' : 'arrow-right-bold-circle-outline'} size={24} color={needsFiltering ? COLORS.primary : COLORS.grey} />
-              <Text style={{ flex: 1, marginLeft: 10, fontWeight: '800', color: COLORS.text }}>
-                {needsFiltering
-                  ? `Filtering (from recipe): ${filterItems.map((i) => i.material_name).join(', ')}. The other materials go straight to Roasting.`
-                  : 'No filtering in this recipe. Roasting starts directly.'}
-              </Text>
+            {/* where every material goes first after this batch is saved: the first process ticked in its recipe */}
+            <View style={t.next}>
+              <Text style={{ fontSize: 13.5, fontWeight: '800', color: COLORS.text }}>After saving, the materials go to</Text>
+              {STEPS.map((o) => ({ ...o, list: active.filter((i) => (stepsOf(i)[0] || {}).key === o.key) })).filter((o) => o.list.length).map((o) => (
+                <View key={o.key} style={t.nextRow}>
+                  <View style={[t.step, { backgroundColor: o.c, marginVertical: 0 }]}><MCI name={o.icon} size={14} color="#fff" /><Text style={t.stepT}>{o.label}</Text></View>
+                  <Text style={{ flex: 1, marginLeft: 10, fontSize: 13.5, fontWeight: '600', color: COLORS.textSoft }}>{o.list.map((i) => i.material_name).join(', ')}</Text>
+                </View>
+              ))}
             </View>
           </View>
         )}

@@ -159,7 +159,7 @@ async function setMaterialTests(materialIdRaw, body, userId, ip) {
     if (!PT_CODES.includes(code)) throw new AppError(`${k} is not a purchase lab test`);
     const available = flag(val && val.available, `${code} available`);
     const def = val && val.default !== undefined ? flag(val.default, `${code} default`) : 0;
-    return [code, available, available];         // not available = never a default
+  return [code, available, available ? def : 0];     // not available = never a default
   });
   return withTransaction(async (conn) => {
     const before = await getMaterialTests(materialId, conn);
@@ -553,10 +553,42 @@ async function stockLine(db, t) {
     [t.grn_detail_id]);
   return l && l.stock_txn_id ? l : null;
 }
-async function assertSampleTaken(conn, testId) {
-  const [[t]] = await conn.query('SELECT stage, grn_detail_id, material_id, test_no, result FROM lab_tests WHERE id = ?', [testId]);
-  if (!t || !['PASS', 'FAIL'].includes(t.result) || !(await stockLine(conn, t))) return;
-  if (!(await sampleTaken(conn, t))) throw new AppError('Enter the sample quantity (Sample from stock) before marking PASS / FAIL', 409);
+// No separate sample entry: the sample weights typed in the tests are deducted from that GRN's stock when the test becomes PASS / FAIL.
+async function typedSampleGrams(conn, t) {
+  let list;
+  if (t.test_mode === 'SELECT') {
+    const [comps] = await conn.query('SELECT test_code, inputs_json FROM lab_test_components WHERE test_id = ?', [t.id]);
+    list = comps.map((c) => {
+      const x = jsonOf(c.inputs_json) || {};
+      if (c.test_code === 'MOISTURE') return F.moistureInput(x).raw_g;
+      if (c.test_code === 'SIEVE') return sieveParts(x).sieve.sample_g;
+      return x.sample_g;
+    });
+  } else {
+    const special = (jsonOf(t.inputs_json) || {}).special || {};
+    list = [t.sample_weight_g, ...Object.values(special).map((x) => x && x.sample_g)];
+  }
+  return list.reduce((sum, g) => sum + (Number(g) > 0 ? Number(g) : 0), 0);
+}
+async function takeTypedSample(conn, testId, userId) {
+  const [[t]] = await conn.query('SELECT * FROM lab_tests WHERE id = ?', [testId]);
+  if (!t || !['PASS', 'FAIL'].includes(t.result)) return;
+  const l = await stockLine(conn, t);
+  if (!l) return;
+  const factor = { KG: 0.001, GRAM: 1 }[String(l.unit || '').toUpperCase()];
+  if (!factor) return;   // stock not kept by weight: nothing to deduct
+  // only what is not deducted yet (saving again never deducts twice)
+  const qty = P.r3(P.r3((await typedSampleGrams(conn, t)) * factor) - (await sampleTaken(conn, t)));
+  if (!(qty > 0)) return;
+  const lots = require('./stockLotService');
+  const lot = await lots.lotOfGrnLine(conn, t.grn_detail_id);
+  if (!lot) throw new AppError('Stock lot of this GRN was not found', 409);
+  await lots.consumeSample(conn, lot.id, qty);
+  await require('./stockService').postTxn(conn, {
+    material_id: t.material_id, direction: 'OUT', txn_type: 'LAB_SAMPLE_CONSUMPTION', qty, txn_date: v.date(null), issue_type: 'SAMPLE',
+    purpose: `Lab sample ${t.test_no} (${l.grn_no})`, reference_type: 'LAB_SAMPLE', reference_no: t.test_no,
+    po_id: l.po_id, vendor_id: l.vendor_id, grn_no: l.grn_no, grn_detail_id: l.id, entered_by: userId, skip_lot_sync: true,
+  });
 }
 async function takeSample(idRaw, body, userId, ip, user) {
   const id = v.toId(idRaw, 'lab test');
@@ -1288,6 +1320,6 @@ async function assertPurchaseTestsPassed(conn, testId) {
   if (!sel || !sel.length || purchaseParentResult(sel, comps) !== 'PASS') throw new AppError(`${t.test_no}: every required lab test must be PASS before GRN`, 409);
 }
 
-module.exports = { takeSample, assertSampleTaken, createForGrnLine, lookups, listConfigs, getConfig, createConfig, updateConfig, list, get, createRawMaterial, createForBlending, createForFilterOnly,
+module.exports = { takeSample, takeTypedSample, createForGrnLine, lookups, listConfigs, getConfig, createConfig, updateConfig, list, get, createRawMaterial, createForBlending, createForFilterOnly,
   saveResults, createForLot, retest, qcApprove, qcReject, requiresRawTest, createForBatchDetail, createForPo,
   REQ_TYPES, requirementsOf, moistureLimit, recordPreSensory, getRequirements, setRequirements ,getMaterialTests, setMaterialTests, setSelection, PURCHASE_TESTS,purchaseParentResult,assertPurchaseTestsPassed,calcComponent};

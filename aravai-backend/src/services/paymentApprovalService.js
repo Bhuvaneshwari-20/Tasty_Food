@@ -46,8 +46,8 @@ async function tell(kind, p, { level, final, rejected, actor }) {
 }
 
 // body { approve, level, remarks }.  level = the one the user saw on the screen: a press on an old screen is refused, not moved to the next level.
-// checkFinal(conn, payment) = last check before the money counts (throws when it no longer fits).  label(conn, payment) = text for the alert
-async function decide(kind, idRaw, body, user, ip, { checkFinal, label, load }) {
+// checkFinal(conn, payment) = last check before the money counts (throws when it no longer fits).  afterFinal(conn, payment) = runs once the payment is final.  label(conn, payment) = text for the alert
+async function decide(kind, idRaw, body, user, ip, { checkFinal, afterFinal, label, load }) {
   const K = KINDS[kind];
   const id = v.toId(idRaw, 'payment id');
   const approve = v.toBool(body.approve, 'Approve');
@@ -69,6 +69,7 @@ async function decide(kind, idRaw, body, user, ip, { checkFinal, label, load }) 
     await conn.query('INSERT INTO payment_approvals (kind, payment_id, level, action, remarks, user_id) VALUES (?,?,?,?,?,?)', [kind, id, level, approve ? 'APPROVED' : 'REJECTED', remarks, user.id]);
     const status = !approve ? 'REJECTED' : final ? 'POSTED' : 'PENDING';
     if (status !== 'PENDING') await conn.query(`UPDATE ${K.table} SET status = ? WHERE id = ?`, [status, id]);
+    if (final && afterFinal) await afterFinal(conn, p);
     await audit({ userId: user.id, action: approve ? 'APPROVE' : 'REJECT', table: K.table, recordId: id, oldValues: { status: 'PENDING', level: level - 1 }, newValues: { status, level, remarks }, ip }, conn);
     return { p: { ...p, label: await label(conn, p) }, final, status };
   });

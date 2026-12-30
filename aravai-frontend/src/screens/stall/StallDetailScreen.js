@@ -15,12 +15,13 @@ import ReasonDialog from '../../components/purchase/ReasonDialog';
 import { Figure } from '../../components/purchase/FormParts';
 import StallFormModal from '../../components/stall/StallFormModal';
 import StallIssueModal from '../../components/stall/StallIssueModal';
-import StallSalesModal from '../../components/stall/StallSalesModal';
 import StallReturnModal from '../../components/stall/StallReturnModal';
+import StallIssueEditModal from '../../components/stall/StallIssueEditModal';
+import StallDiscountModal from '../../components/stall/StallDiscountModal';
 import StallPaymentModal from '../../components/stall/StallPaymentModal';
 import { ApprovalSteps, ApprovalActions } from '../../components/PaymentApprovals';
 import StallProductSummary from '../../components/stall/StallProductSummary';
-import { stallStatus, isActive, pendingOf, normDetail, n, ymdOnly } from '../../stall';
+import { stallState, isActive, pendingOf, normDetail, n, ymdOnly } from '../../stall';
 import { COLORS, fmt, money } from '../../theme';
 
 const TONE_COLOR = { ok: COLORS.ok, warn: COLORS.warn, danger: COLORS.danger, green: COLORS.green, primary: COLORS.primary, grey: COLORS.grey, info: COLORS.info };
@@ -33,14 +34,16 @@ export default function StallDetailScreen({ route, navigation }) {
   const { toast } = useUi();
   const [d, setD] = useState(null);
   const [error, setError] = useState('');
-  const [modal, setModal] = useState(null); // 'edit' | 'issue' | 'sales' | 'payment' | 'return' | 'close'
+  const [modal, setModal] = useState(null); // 'edit' | 'issue' | 'payment' | 'return' | 'close'
+  const [editIssue, setEditIssue] = useState(null);   // row of the issue history whose packets are being corrected
+  const [discRow, setDiscRow] = useState(null);       // row of the sales history whose discount is being entered
   const [returned, setReturned] = useState(0); // packets of the last return (shows the "view Finished Goods" shortcut)
 
   const load = useCallback(async () => {
     try { setD(normDetail((await api.get(`/stalls/${id}`)).data.data)); setError(''); } catch (e) { setError(errMsg(e)); }
   }, [id]);
   useFocusEffect(useCallback(() => { load(); }, [load]));
-  const close = () => setModal(null);
+  const close = () => { setModal(null); setEditIssue(null); setDiscRow(null); };
   const done = (msg) => { close(); load(); if (msg) toast(msg); };
 
   if (error && !d) return <EmptyView error={error} onRetry={load} />;
@@ -57,26 +60,36 @@ export default function StallDetailScreen({ route, navigation }) {
   const paid = n(T.paid_amount ?? d.paid_amount);
   const balance = Math.max(0, Math.round((amount - paid) * 100) / 100);
   const waiting = n(d.pending_payment);   // entered, not yet approved by all three
-  const st = stallStatus(d.status);
+  const st = stallState(d);
   const active = isActive(d);
   const canCreate = can('stall', 'create');
   const canEdit = can('stall', 'edit');
   // delete = cancel the stall: allowed only while nothing was sold or returned; every issued packet goes back to Finished Goods
   const canDelete = can('stall', 'delete') && String(d.status).toUpperCase() === 'OPEN' && sold === 0 && ret === 0;
 
-  const canPay = can('stall_sales', 'create') && String(d.status).toUpperCase() !== 'CANCELLED' && balance - waiting > 0.004;   // money can still come after the stall is closed
-  const payBtn = canPay && <ActionBtn outline icon="cash-plus" color={COLORS.green} label="Add Payment" onPress={() => setModal('payment')} />;
+  const canPay = can('stall_sales', 'create') && String(d.status).toUpperCase() !== 'CANCELLED' && (balance - waiting > 0.004 || (active && pending > 0));   // packets to sell or money to collect
+  // (one form: packets sold now + money received)   // money can still come after the stall is closed
+  const payBtn = canPay && <ActionBtn icon="cash-plus" color={COLORS.green} label="Stall Payment" onPress={() => setModal('payment')} />;
   const actions = (active || canPay || canDelete) && (
     <>
       {active && canCreate && <ActionBtn icon="package-variant-closed" label="Issue Stock" onPress={() => setModal('issue')} />}
-      {active && canEdit && <ActionBtn icon="cash-register" color={COLORS.green} label="Record Sales" onPress={() => (pending > 0 ? setModal('sales') : toast('No packets are left at the stall to sell'))} />}
       {payBtn}
       {active && canEdit && <ActionBtn outline icon="keyboard-return" color={COLORS.accentDeep} label="Stall Return" onPress={() => (pending > 0 ? setModal('return') : toast('No packets are left at the stall to return'))} />}
       {active && canEdit && <ActionBtn outline icon="pencil-outline" label="Edit" onPress={() => setModal('edit')} />}
       {active && canEdit && <ActionBtn outline icon="lock-outline" color={COLORS.danger} label="Close Stall"
-        onPress={() => (pending > 0 ? toast(`Sell or return the ${fmt(pending)} packets still at the stall before closing`) : setModal('close'))} />}
+        onPress={() => (pending > 0 ? toast(`Sell or return the ${fmt(pending)} packets still at the stall before closing`)
+          : balance > 0 ? toast(waiting > 0 ? `Balance ${money(balance)} is not received yet (${money(waiting)} is waiting for approval). The stall closes by itself when the balance is 0`
+            : `Add the balance payment of ${money(balance)} first. The stall closes by itself when the balance is 0`)
+          : setModal('close'))} />}
       {canDelete && <ActionBtn outline icon="trash-can-outline" color={COLORS.danger} label="Delete Stall" onPress={() => setModal('delete')} />}
     </>
+  );
+
+  const discount = (d.sales || []).reduce((a, r) => a + n(r.discount), 0);
+  const rowBtn = (icon, label, onPress) => (
+    <Pressable onPress={onPress} accessibilityRole="button" style={({ hovered }) => [s.rowBtn, hovered && { backgroundColor: COLORS.primarySoft }]}>
+      <MCI name={icon} size={14} color={COLORS.primary} /><Text style={s.rowBtnT}>{label}</Text>
+    </Pressable>
   );
 
   const issueCols = [
@@ -85,13 +98,16 @@ export default function StallDetailScreen({ route, navigation }) {
     { key: 'quantity', label: 'Packets', flex: 0.7, align: 'right', bold: true, render: (r) => fmt(r.quantity) },
     { key: 'selling_price', label: 'Price / pkt', flex: 0.9, align: 'right', render: (r) => money(r.selling_price) },
     { key: 'value', label: 'Value', flex: 1, align: 'right', render: (r) => money(r.amount ?? n(r.quantity) * n(r.selling_price)) },
+    ...(active && canEdit ? [{ key: 'edit', label: 'Edit', width: 100, align: 'right', render: (r) => rowBtn('pencil-outline', 'Edit', () => setEditIssue(r)) }] : []),
   ];
   const salesCols = [
     { key: 'sale_date', label: 'Date', flex: 0.9, render: (r) => ymdOnly(r.sale_date) },
     { key: 'p', label: 'Product', flex: 1.8, render: (r) => <View><Text style={s.item}>{prod(r)}</Text>{!!r.remarks && <Text style={s.sub}>{r.remarks}</Text>}</View> },
     { key: 'quantity', label: 'Packets sold', flex: 0.8, align: 'right', bold: true, render: (r) => fmt(r.quantity) },
     { key: 'selling_price', label: 'Price / pkt', flex: 0.9, align: 'right', render: (r) => money(r.selling_price) },
+    { key: 'discount', label: 'Discount', flex: 1, align: 'right', render: (r) => money(r.discount) },
     { key: 'amount', label: 'Amount', flex: 1, align: 'right', bold: true, render: (r) => money(r.amount ?? n(r.quantity) * n(r.selling_price)) },
+    ...(active && canEdit ? [{ key: 'edit', label: 'Edit', width: 120, align: 'right', render: (r) => rowBtn('sale', 'Discount', () => setDiscRow(r)) }] : []),
   ];
   const payCols = [
     { key: 'payment_date', label: 'Date', flex: 0.9, render: (r) => ymdOnly(r.payment_date) },
@@ -121,10 +137,12 @@ export default function StallDetailScreen({ route, navigation }) {
             <Figure label="Sold" value={`${fmt(sold)} pkt`} color={COLORS.green} />
             <Figure label="Stall Return" value={`${fmt(ret)} pkt`} />
             <Figure label="Current pending at stall" value={`${fmt(pending)} pkt`} color={pending > 0 ? COLORS.warn : COLORS.ok} />
+            {discount > 0 && <Figure label="Discount" value={money(discount)} />}
             <Figure label="Sales amount" value={money(amount)} />
             <Figure label="Amount paid" value={money(paid)} color={COLORS.green} />
             {waiting > 0 && <Figure label="Waiting approval" value={money(waiting)} color={COLORS.warn} />}
-            <Figure label={d.company_name ? `Balance (${d.company_name})` : 'Balance to pay'} value={money(balance)} color={balance > 0 ? COLORS.warn : COLORS.ok} />
+            <Figure label={d.company_name ? `Balance (${d.company_name})` : 'Balance to pay'} value={money(balance)} color={balance > 0 ? COLORS.warn : COLORS.ok}
+              onPress={canPay && balance - waiting > 0.004 ? () => setModal('payment') : undefined} action={canPay && balance - waiting > 0.004 ? 'Add payment →' : undefined} />
           </View>
           {!!returned && !!can('finished_goods', 'view') && (
             <Pressable onPress={() => navigation.navigate('FinishedGoods')} style={s.link}>
@@ -159,8 +177,9 @@ export default function StallDetailScreen({ route, navigation }) {
 
       <StallFormModal visible={modal === 'edit'} stall={d} onDismiss={close} onSaved={() => done('Stall updated')} />
       <StallIssueModal visible={modal === 'issue'} stall={d} onDismiss={close} onSaved={(r, x) => { setReturned(0); done(`${fmt(x.packets)} packets issued · ${money(x.total)}`); }} />
-      <StallSalesModal visible={modal === 'sales'} stall={d} onDismiss={close} onSaved={(r, x) => done(`${fmt(x.packets)} packets sold · ${money(x.total)}${r.payment ? ` · ${money(r.payment.amount)} sent for approval` : ''}`)} />
-      <StallPaymentModal visible={modal === 'payment'} stall={d} onDismiss={close} onSaved={(r, x) => done(`${money(x.amount)} saved. Approval 1 is next`)} />
+      <StallPaymentModal visible={modal === 'payment'} stall={d} onDismiss={close} onSaved={done} />
+      <StallIssueEditModal stall={d} row={editIssue} onDismiss={close} onSaved={done} />
+      <StallDiscountModal stall={d} row={discRow} onDismiss={close} onSaved={done} />
       <StallReturnModal visible={modal === 'return'} stall={d} onDismiss={close}
         onSaved={(r, x) => { setReturned(x.packets); done(`${fmt(x.packets)} packets returned to Finished Goods stock${r.payment ? ` · ${money(r.payment.amount)} sent for approval` : ''}`); }} />
       <ReasonDialog visible={modal === 'delete'} title={`Delete ${d.stall_no}?`} required label="Reason"
@@ -175,6 +194,8 @@ export default function StallDetailScreen({ route, navigation }) {
 }
 
 const s = StyleSheet.create({
+  rowBtn: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, height: 28, borderRadius: 999, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#fff' },
+  rowBtnT: { marginLeft: 4, fontSize: 12, fontWeight: '700', color: COLORS.primary },
   item: { fontSize: 13.5, fontWeight: '800', color: COLORS.text },
   sub: { fontSize: 12, color: COLORS.grey, fontWeight: '600', marginTop: 1 },
   link: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', marginTop: 10, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 10, backgroundColor: COLORS.primarySoft },

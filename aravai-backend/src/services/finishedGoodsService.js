@@ -40,6 +40,17 @@ async function availableByRate(db, rateIds) {
   return out;
 }
 
+// every packet in the godown per pack size, bundled or still to be bundled: Map(packing_rate_id -> qty). Decides if something has to be MADE;
+// availableByRate (bundled only) decides what can be INVOICED now.
+async function godownByRate(db, rateIds) {
+  const out = new Map();
+  const ids = [...new Set(rateIds.filter(Boolean))];
+  if (!ids.length) return out;
+  const [rows] = await db.query(`SELECT fg.packing_rate_id, SUM(fg.available_qty) AS q FROM finished_goods_stock fg WHERE fg.packing_rate_id IN (?) AND ${QC_FG} GROUP BY fg.packing_rate_id`, [ids]);
+  rows.forEach((r) => out.set(r.packing_rate_id, Number(r.q)));
+  return out;
+}
+
 // pending quantity of accepted orders per pack size (what customers are still waiting for): Map(rate -> qty)
 async function demandByRate(db, rateIds, excludeOrderId = 0) {
   const out = new Map();
@@ -225,8 +236,8 @@ async function list(q = {}) {
     `SELECT r.id AS packing_rate_id, r.sku_code, r.packing_size_label, r.weight_grams, r.mrp, r.pcs_per_bundle, p.id AS product_id, p.product_name, p.product_code,
             (p.product_type = 'BOUGHT_OUT' OR r.id IN (SELECT packing_rate_id FROM jw_asa_material UNION SELECT packing_rate_id FROM jw_asa_receipt)) AS is_asafoetida,
             p.product_type = 'JOB_WORK' AS is_semiya,
-            COALESCE(SUM(CASE WHEN fg.batch_id IS NOT NULL THEN fg.stock_inward ELSE 0 END), 0) AS packed_in,
-            COALESCE(SUM(fg.available_qty), 0) AS available, COALESCE(SUM(fg.stock_inward), 0) AS produced,            COALESCE(SUM(fg.stock_outward - COALESCE(sx.net, 0)), 0) AS sold, COALESCE(SUM(sx.net), 0) AS at_stalls
+            COALESCE(SUM(fg.available_qty), 0) AS available, COALESCE(SUM(fg.stock_inward), 0) AS produced,
+            COALESCE(SUM(fg.stock_outward - COALESCE(sx.net, 0)), 0) AS sold, COALESCE(SUM(sx.net), 0) AS at_stalls
        FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id
             LEFT JOIN finished_goods_stock fg ON fg.packing_rate_id = r.id AND ${QC_FG}
             LEFT JOIN ${STALL_NET} sx ON sx.fg_stock_id = fg.id
@@ -261,7 +272,7 @@ async function list(q = {}) {
     return { ...s, pcs_per_bundle: per, full_bags: asBags.bags, odd_pkts: asBags.loose_pkts, sellable_kg: S.r3(bundledPkts * S.packKg(s.weight_grams)), bundled_available: bundledPkts, loose_pkts: Math.max(available - bundledPkts, 0), is_asafoetida: !!Number(s.is_asafoetida), is_semiya: !!Number(s.is_semiya), weight_grams: Number(s.weight_grams), mrp: Number(s.mrp), available, produced: Number(s.produced),
       sold: Number(s.sold) + (stallSold.get(s.packing_rate_id) || 0),                         // invoices + sold at stalls
       at_stalls: Math.max(Number(s.at_stalls) - (stallSold.get(s.packing_rate_id) || 0), 0),   // still with the stalls (issued - returned - sold)
-      available_kg: S.r3(available * S.packKg(s.weight_grams)), stock_value: value, order_demand: need, shortage: Math.max(need - bundledPkts, 0), lots };
+      available_kg: S.r3(available * S.packKg(s.weight_grams)), stock_value: value, order_demand: need, shortage: Math.max(need - available, 0), lots };   // short = has to be made; packed packets only need bundling
   });
     const loose = await looseStock(search);
      const bundled = await bundledStock(search);
@@ -611,4 +622,4 @@ async function addOpening(body, userId, ip) {
   });
 }
 
-module.exports = { list, ledger, availableByRate, demandByRate, pick, giveBack, restock, unRestock, issueToStall, returnFromStall, addOpening, deleteOpening, syncPacking, sellLoose, markLoosePaid, looseLedger };
+module.exports = { list, ledger, availableByRate, godownByRate, demandByRate, pick, giveBack, restock, unRestock, issueToStall, returnFromStall, addOpening, deleteOpening, syncPacking, sellLoose, markLoosePaid, looseLedger };

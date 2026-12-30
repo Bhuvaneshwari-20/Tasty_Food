@@ -36,12 +36,12 @@ const signed = (n) => (n > 0 ? `+${fmt(n)}` : fmt(n));
 
 function csvOf(d) {
   const esc = (x) => { const t = String(x ?? ''); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
-  const head = ['Product', 'Pack size', 'SKU', 'Opening', 'Produced', 'Sold', 'Returned', 'Replaced', 'Adjustment', 'Closing', 'Closing kg',
+  const head = ['Product', 'Pack size', 'SKU', 'Opening', 'Produced', 'Sold', 'Returned', 'Replaced', 'To stalls (net)', 'Adjustment', 'Closing', 'Closing kg',
     'Gross sales', 'Returns', 'Net sales', 'Cost of goods', 'Profit', 'Margin %'];
-  const rows = d.rows.map((r) => [r.product_name, r.packing_size_label, r.sku_code, r.opening, r.produced, r.sold, r.returned, r.replaced, r.adjustment, r.closing,
+  const rows = d.rows.map((r) => [r.product_name, r.packing_size_label, r.sku_code, r.opening, r.produced, r.sold, r.returned, r.replaced, r.stall, r.adjustment, r.closing,
     r.closing_kg, r.gross, r.returns, r.net, r.cogs, r.profit, r.margin_percent ?? '']);
-  const months = [[], ['Month', 'Opening', 'Produced', 'Sold', 'Returned', 'Replaced', 'Adjustment', 'Closing', 'Gross sales', 'Returns', 'Net sales', 'Cost of goods', 'Profit'],
-    ...d.months.map((m) => [m.month, m.opening, m.produced, m.sold, m.returned, m.replaced, m.adjustment, m.closing, m.gross, m.returns, m.net, m.cogs, m.profit])];
+  const months = [[], ['Month', 'Opening', 'Produced', 'Sold', 'Returned', 'Replaced', 'To stalls (net)', 'Adjustment', 'Closing', 'Gross sales', 'Returns', 'Net sales', 'Cost of goods', 'Profit'],
+    ...d.months.map((m) => [m.month, m.opening, m.produced, m.sold, m.returned, m.replaced, m.stall, m.adjustment, m.closing, m.gross, m.returns, m.net, m.cogs, m.profit])];
   return [head, ...rows, ...months].map((r) => r.map(esc).join(',')).join('\r\n');
 }
 
@@ -107,7 +107,7 @@ export default function StockFlowReportScreen() {
             <View style={s.cardIcon}><MCI name="swap-vertical" size={17} color={COLORS.primary} /></View>
             <View style={{ flex: 1 }}>
               <Text style={s.cardTitle}>Packets by pack size</Text>
-              <Text style={s.cardSub}>Opening + produced - sold + returned - replaced +/- adjustment = closing</Text>
+              <Text style={s.cardSub}>Opening + produced - sold + returned - to stalls - replaced +/- adjustment = closing. To stalls = issued - brought back.</Text>
             </View>
           </View>
           <LinesTable rows={d.rows} empty="No movement in this period" columns={[
@@ -116,6 +116,7 @@ export default function StockFlowReportScreen() {
             { key: 'produced', label: 'Produced', flex: 0.8, align: 'right', render: (r) => fmt(r.produced) },
             { key: 'sold', label: 'Sold', flex: 0.8, align: 'right', render: (r) => fmt(r.sold) },
             { key: 'returned', label: 'Returned', flex: 0.8, align: 'right', render: (r) => fmt(r.returned) },
+            { key: 'stall', label: 'To stalls', flex: 0.8, align: 'right', render: (r) => fmt(r.stall) },
             { key: 'adj', label: 'Repl. / adj.', flex: 0.8, align: 'right', render: (r) => `${r.replaced ? `-${fmt(r.replaced)}` : '0'} / ${signed(r.adjustment)}` },
             { key: 'closing', label: 'Closing', flex: 0.9, align: 'right', bold: true, render: (r) => `${fmt(r.closing)} · ${kgText(r.closing_kg)}` },
           ]} />
@@ -154,6 +155,7 @@ export default function StockFlowReportScreen() {
             { key: 'produced', label: 'Produced', flex: 0.8, align: 'right', render: (m) => fmt(m.produced) },
             { key: 'sold', label: 'Sold', flex: 0.8, align: 'right', render: (m) => fmt(m.sold) },
             { key: 'returned', label: 'Returned', flex: 0.8, align: 'right', render: (m) => fmt(m.returned) },
+            { key: 'stall', label: 'To stalls', flex: 0.8, align: 'right', render: (m) => fmt(m.stall) },
             { key: 'closing', label: 'Closing', flex: 0.8, align: 'right', bold: true, render: (m) => fmt(m.closing) },
             { key: 'net', label: 'Net sales', flex: 1, align: 'right', render: (m) => money(m.net) },
             { key: 'profit', label: 'Profit', flex: 1, align: 'right', bold: true, render: (m) => money(m.profit), color: (m) => (m.profit < 0 ? COLORS.danger : COLORS.ok) },

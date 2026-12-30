@@ -16,6 +16,13 @@ const orders = require('./salesOrderService');
 const production = require('./productionRequestService');
 
 const EPS = 0.0005;
+// ---- timing helpers. Times are 'YYYY-MM-DD HH:MM:SS' strings of the database clock; a value of 10 letters is a date without a time.
+const minT = (a) => a.filter(Boolean).map(String).sort()[0] || null;
+const maxT = (a) => a.filter(Boolean).map(String).sort().slice(-1)[0] || null;
+const hasTime = (t) => !!t && String(t).length > 10;
+const secsBetween = (a, b) => (hasTime(a) && hasTime(b) ? Math.max(Math.round((Date.parse(`${String(b).slice(0, 19).replace(' ', 'T')}Z`) - Date.parse(`${String(a).slice(0, 19).replace(' ', 'T')}Z`)) / 1000), 0) : null);
+// document time = when it was saved; a back-dated document only has its date
+const docTime = (date, created) => (date && created && String(date).slice(0, 10) !== String(created).slice(0, 10) ? String(date).slice(0, 10) : created || date || null);
 const num = (x) => Number(x) || 0;
 const day = (d) => (d ? String(d instanceof Date ? d.toISOString() : d).slice(0, 10) : null);
 const todayStr = () => new Date().toISOString().slice(0, 10);
@@ -66,7 +73,7 @@ function combine(list) {
 /* --------------------------------------------------------------- data loading */
 async function load(ids) {
   const [heads] = await pool.query(
-    `SELECT o.id, o.order_no, o.order_date, o.delivery_date, o.status, o.total_amount, o.customer_id, c.customer_name, c.mobile AS customer_mobile, c.city AS customer_city
+    `SELECT o.id, o.order_no, o.order_date, o.delivery_date, o.status, o.total_amount, o.created_at, o.decided_at, o.cancelled_at, o.customer_id, c.customer_name, c.mobile AS customer_mobile, c.city AS customer_city
        FROM sales_orders o JOIN customers c ON c.id = o.customer_id WHERE o.id IN (?) ORDER BY o.id DESC`, [ids]);
   const [lines] = await pool.query(
     `SELECT d.id, d.order_id, d.product_id, d.packing_rate_id, d.quantity + d.free_qty AS quantity, d.is_free, p.product_name, r.packing_size_label, r.weight_grams
@@ -87,23 +94,28 @@ async function load(ids) {
   const sent = new Map(sentRows.map((r) => [r.id, r]));
   const returned = new Map(retRows.map((r) => [r.id, num(r.q)]));
   const stock = await fg.availableByRate(pool, lines.map((l) => l.packing_rate_id));
+  const godown = await fg.godownByRate(pool, lines.map((l) => l.packing_rate_id));   // bundled + still to be bundled
 
   const [invoices] = await pool.query(
-    `SELECT id, order_id, invoice_no, invoice_date, total_amount FROM sales_invoices WHERE order_id IN (?) AND status = 'POSTED' ORDER BY id`, [ids]);
+    `SELECT id, order_id, invoice_no, invoice_date, created_at, total_amount,
+            (SELECT SUM(x.quantity) FROM sales_invoice_details x WHERE x.invoice_id = sales_invoices.id) AS packets FROM sales_invoices WHERE order_id IN (?) AND status = 'POSTED' ORDER BY id`, [ids]);
   const [paid] = await pool.query(
     `SELECT i.order_id, SUM(rc.amount) AS amt FROM customer_receipts rc JOIN sales_invoices i ON i.id = rc.invoice_id
       WHERE i.order_id IN (?) AND i.status = 'POSTED' AND rc.status = 'POSTED' GROUP BY i.order_id`, [ids]);
   const [credits] = await pool.query(
     `SELECT i.order_id, SUM(cn.total_amount) AS amt FROM sales_credit_notes cn JOIN sales_invoices i ON i.id = cn.invoice_id
       WHERE i.order_id IN (?) AND cn.status = 'POSTED' AND ${S.cnBalanceSql('cn')} GROUP BY i.order_id`, [ids]);
+  const [receipts] = await pool.query(
+    `SELECT i.order_id, rc.receipt_no, rc.receipt_date, rc.created_at, rc.amount FROM customer_receipts rc JOIN sales_invoices i ON i.id = rc.invoice_id
+      WHERE i.order_id IN (?) AND i.status = 'POSTED' AND rc.status = 'POSTED' ORDER BY rc.id`, [ids]);
   const [dispatches] = await pool.query(
-    `SELECT i.order_id, ds.dispatch_no, ds.dispatch_date, ds.status, ds.vehicle_no, ds.total_qty
+    `SELECT i.order_id, ds.id, ds.dispatch_no, ds.dispatch_date, ds.created_at, ds.status, ds.vehicle_no, ds.total_qty, ds.delivered_at, ds.product_received_at, ds.product_received_file
        FROM sales_dispatches ds JOIN sales_invoices i ON i.id = ds.invoice_id
       WHERE i.order_id IN (?) AND ds.status <> 'CANCELLED' ORDER BY ds.id`, [ids]);
 
   // production requests of these orders, their batches and what is left to batch
   const [reqs] = await pool.query(
-    `SELECT q.id, q.order_id, q.request_no, q.product_id, q.planned_kg, p.product_name
+    `SELECT q.id, q.order_id, q.status, q.request_no, q.product_id, q.planned_kg, q.created_at, p.product_name
        FROM production_requests q JOIN product_master p ON p.id = q.product_id
       WHERE q.order_id IN (?) AND q.status <> 'CANCELLED' ORDER BY q.id`, [ids]);
   const reqIds = reqs.map((r) => r.id);
@@ -115,6 +127,8 @@ async function load(ids) {
             EXISTS(SELECT 1 FROM lab_tests t WHERE t.batch_id = b.id AND t.stage = 'FINISHED_PRODUCT') AS has_lab
        FROM batch_master b WHERE b.id IN (?)`, [batchIds]) : [[]];
   const bExtra = new Map(bx.map((b) => [b.id, b]));
+  const times = await batchTimes(batchIds);
+  const [[clock]] = await pool.query('SELECT NOW() AS now');
   const [indentRows] = reqIds.length ? await pool.query(
     `SELECT DISTINCT l.request_id FROM production_request_indents l JOIN indent_master im ON im.id = l.indent_id
       WHERE l.request_id IN (?) AND im.status NOT IN (?)`, [reqIds, INDENT_DEAD]) : [[]];
@@ -122,9 +136,11 @@ async function load(ids) {
 
   // ingredient check only for requests that still have something to batch
   const material = new Map();
+  const covered = await production.coveredByStock(pool, reqs);
   for (const r of reqs) {
     const p = prog.get(r.id);
     const left = S.r3(Math.max(num(r.planned_kg) - p.batched_kg, 0));
+    if (covered.has(r.id) && p.active === 0) { material.set(r.id, { state: 'DONE', left: 0 }); continue; }   // the godown already has these packets
     if (left <= EPS) { material.set(r.id, { state: 'DONE', left }); continue; }
     const chk = await production.materialCheck(pool, r.product_id, left);
     let state = 'READY';
@@ -132,7 +148,64 @@ async function load(ids) {
     else if (!chk.ready) state = hasIndent.has(r.id) ? 'INDENT_RAISED' : 'SHORT';
     material.set(r.id, { state, left, short: chk.short.map((s) => `${s.material_name} ${s.short} ${s.unit}`) });
   }
-  return { heads, lines, invoiced, sent, returned, stock, invoices, paid, credits, dispatches, reqs, prog, bExtra, material };
+  return { heads, lines, invoiced, sent, returned, stock, godown, invoices, paid, credits, receipts, dispatches, reqs, prog, bExtra, material, times, now: clock.now };
+}
+
+// start and end of every production step, per batch: Map(batch_id -> { BATCHING: { start, end }, ... })
+async function batchTimes(batchIds) {
+  const out = new Map(batchIds.map((id) => [id, {}]));
+  if (!batchIds.length) return out;
+  const get = async (sql) => (await pool.query(sql, [batchIds]))[0];
+  const [batches, filtering, roasting, grinding, blending, sessions, lab, packing] = await Promise.all([
+    get('SELECT id AS batch_id, created_at, batching_completed_at, fp_qc_at, completed_at FROM batch_master WHERE id IN (?)'),
+    get('SELECT batch_id, MIN(start_time) AS a, MAX(end_time) AS z FROM filtering_details WHERE batch_id IN (?) GROUP BY batch_id'),
+    get('SELECT batch_id, MIN(start_time) AS a, MAX(end_time) AS z FROM roasting_details WHERE batch_id IN (?) GROUP BY batch_id'),
+    get('SELECT batch_id, MIN(input_time) AS a, MAX(output_time) AS z FROM grinding_details WHERE batch_id IN (?) GROUP BY batch_id'),
+    get('SELECT batch_id, MIN(start_time) AS a, MAX(end_time) AS z FROM blending_details WHERE batch_id IN (?) GROUP BY batch_id'),
+    get('SELECT batch_id, MIN(start_time) AS a, MAX(actual_end) AS z FROM blending_sessions WHERE batch_id IN (?) GROUP BY batch_id'),
+    get("SELECT batch_id, MIN(COALESCE(started_at, created_at)) AS a, MAX(approved_at) AS z FROM lab_tests WHERE stage = 'FINISHED_PRODUCT' AND batch_id IN (?) GROUP BY batch_id"),
+    get("SELECT batch_id, MIN(created_at) AS a, MAX(created_at) AS z FROM packing_details WHERE status <> 'CANCELLED' AND batch_id IN (?) GROUP BY batch_id"),
+  ]);
+  const put = (rows, key) => rows.forEach((r) => { const t = out.get(r.batch_id); const o = t[key] || {}; t[key] = { start: minT([o.start, r.a]), end: maxT([o.end, r.z]) }; });
+  put(filtering, 'FILTERING'); put(roasting, 'ROASTING'); put(grinding, 'GRINDING');
+  put(blending, 'BLENDING'); put(sessions, 'BLENDING'); put(lab, 'LAB_TESTING'); put(packing, 'PACKING');
+  batches.forEach((b) => {
+    const t = out.get(b.batch_id);
+    t.BATCHING = { start: b.created_at, end: b.batching_completed_at };
+    if (b.fp_qc_at && t.LAB_TESTING) t.LAB_TESTING.end = b.fp_qc_at;
+    if (b.completed_at) t.PACKING = { start: (t.PACKING || {}).start || null, end: maxT([(t.PACKING || {}).end, b.completed_at]) };
+  });
+  return out;
+}
+
+// adds start / end / how long to the steps of one order (only where the time is really known)
+function addTimes(h, D, st, batches) {
+  const mine = (list) => list.filter((x) => x.order_id === h.id);
+  const put = (key, start, end, events) => {
+    const s = st[key];
+    if (!s || s.status === 'SKIPPED' || (s.status === 'PENDING' && !(events && events.length))) return;
+    const done = s.status === 'DONE';
+    const running = !done && s.status !== 'PENDING' && !events;
+    s.started_at = start || null;
+    s.ended_at = done ? end || null : null;
+    s.took_secs = done ? secsBetween(start, end) : null;
+    s.running_secs = running ? secsBetween(start, D.now) : null;
+    if (events && events.length) s.events = events;
+  };
+  put('ACCEPT', docTime(h.order_date, h.created_at), h.decided_at);
+  if (['REJECTED', 'CANCELLED'].includes(h.status)) st.ACCEPT.ended_at = (h.status === 'CANCELLED' ? h.cancelled_at : h.decided_at) || null;
+  // raw materials: from the production request until the first batch was started with them
+  put('MATERIAL', minT(mine(D.reqs).map((r) => r.created_at)), minT(batches.map((b) => ((D.times.get(b.batch_id) || {}).BATCHING || {}).start)));
+  BATCH_STEPS.forEach((k) => {
+    const t = batches.map((b) => (D.times.get(b.batch_id) || {})[k]).filter(Boolean);
+    put(k, minT(t.map((x) => x.start)), maxT(t.map((x) => x.end)));
+  });
+  const doc = (key, events) => put(key, minT(events.map((e) => e.at)), maxT(events.map((e) => e.at)), events);
+  const sent = mine(D.dispatches);
+  doc('INVOICE', mine(D.invoices).map((i) => ({ text: i.invoice_no, qty: num(i.packets), at: docTime(i.invoice_date, i.created_at) })));
+  doc('DISPATCH', sent.map((d) => ({ text: d.dispatch_no, qty: num(d.total_qty), at: docTime(d.dispatch_date, d.created_at) })));
+  doc('DELIVERED', sent.filter((d) => d.status === 'DELIVERED').map((d) => ({ text: d.dispatch_no, qty: num(d.total_qty), at: d.delivered_at })));
+  doc('PAYMENT', mine(D.receipts).map((r) => ({ text: r.receipt_no, amount: num(r.amount), at: docTime(r.receipt_date, r.created_at) })));
 }
 
 /* --------------------------------------------------------------- one order */
@@ -143,6 +216,7 @@ function build(h, D) {
   const waiting = h.status === 'PENDING';
   const open = S.ORDER_OPEN.includes(h.status);
 
+  const allLeft = new Map(D.godown);
   const stockLeft = new Map(D.stock);   // paid line first, then the free line of the same pack size
   const L = lines.map((l) => {
     const inv = D.invoiced.get(l.id) || 0;
@@ -153,8 +227,10 @@ function build(h, D) {
     const pending = Math.max(eff - inv, 0);
     const inStock = stockLeft.get(l.packing_rate_id) || 0;
     stockLeft.set(l.packing_rate_id, Math.max(inStock - pending, 0));
+    const all = allLeft.get(l.packing_rate_id) || 0;
+    allLeft.set(l.packing_rate_id, Math.max(all - pending, 0));
     return { id: l.id, product_name: l.product_name, pack: l.packing_size_label, is_free: Number(l.is_free) === 1, ordered, invoiced: inv, dispatched: num(s.sent), delivered: num(s.delivered),
-      returned_unsent: back, to_invoice: pending, in_stock: inStock, short: Math.max(pending - inStock, 0), eff };
+      returned_unsent: back, to_invoice: pending, in_stock: inStock, short: Math.max(pending - all, 0), eff };
   });
   const tot = (k) => L.reduce((t, l) => t + num(l[k]), 0);
   const eff = tot('eff'); const invd = tot('invoiced'); const sentQ = tot('dispatched'); const delQ = tot('delivered'); const back = tot('returned_unsent');
@@ -217,6 +293,13 @@ function build(h, D) {
     });
   }
 
+  // Every packet of the order is invoiced: nothing more has to be made for it. Production steps that never ran for this order
+  // (its packets came from other stock) are not needed, so a delivered and paid order is COMPLETED.
+  if (!dead && !waiting && eff > 0 && invd >= eff - 1e-9) {
+    ['MATERIAL', ...BATCH_STEPS].forEach((k) => { if (st[k].status !== 'DONE') set(k, 'SKIPPED', 'Supplied from stock'); });
+    if (!allBatches.length) ['MATERIAL', ...BATCH_STEPS].forEach((k) => set(k, 'SKIPPED', 'Supplied from stock'));
+  }
+
   // invoice / dispatch / delivered / payment
   if (dead || waiting) {
     ['INVOICE', 'DISPATCH', 'DELIVERED', 'PAYMENT'].forEach((k) => set(k, 'PENDING'));
@@ -238,6 +321,7 @@ function build(h, D) {
     }
   }
 
+  addTimes(h, D, st, allBatches);
   const steps = STEPS.map((s) => ({ key: s.key, label: s.label, phase: s.phase, ...st[s.key] }));
   const active = steps.filter((s) => s.status !== 'SKIPPED');
   const doneCount = active.filter((s) => s.status === 'DONE').length;
@@ -253,6 +337,9 @@ function build(h, D) {
   return {
     id: h.id, order_no: h.order_no, order_date: day(h.order_date), delivery_date: day(h.delivery_date), status: h.status, total_amount: num(h.total_amount),
     customer_id: h.customer_id, customer_name: h.customer_name, customer_mobile: h.customer_mobile, customer_city: h.customer_city,
+    placed_at: st.ACCEPT.started_at,
+    finished_at: phase === 'COMPLETED' ? maxT(steps.map((s) => s.ended_at)) : dead ? st.ACCEPT.ended_at : null,
+    total_secs: secsBetween(st.ACCEPT.started_at, phase === 'COMPLETED' ? maxT(steps.map((s) => s.ended_at)) : dead ? st.ACCEPT.ended_at : D.now),
     phase, overdue: !!h.delivery_date && day(h.delivery_date) < todayStr() && !['COMPLETED', 'REJECTED', 'CANCELLED'].includes(phase) && !(invd >= eff && delQ >= Math.max(eff - back, 0) && eff > 0),
     progress_percent: dead || !active.length ? 0 : Math.round((doneCount / active.length) * 100),
     current_steps: current.map((s) => ({ key: s.key, label: s.label, note: s.note })),
@@ -264,8 +351,8 @@ function build(h, D) {
     totals: { ordered: eff, invoiced: invd, dispatched: sentQ, delivered: delQ },
     lines: L.map(({ eff: _e, ...x }) => x),
     production_requests: reqs,
-    invoices: D.invoices.filter((i) => i.order_id === h.id).map((i) => ({ id: i.id, invoice_no: i.invoice_no, invoice_date: day(i.invoice_date), total_amount: num(i.total_amount) })),
-    dispatches: D.dispatches.filter((d) => d.order_id === h.id).map((d) => ({ dispatch_no: d.dispatch_no, date: day(d.dispatch_date), status: d.status, vehicle_no: d.vehicle_no, qty: num(d.total_qty) })),
+    invoices: D.invoices.filter((i) => i.order_id === h.id).map((i) => ({ id: i.id, invoice_no: i.invoice_no, invoice_date: day(i.invoice_date), at: docTime(i.invoice_date, i.created_at), total_amount: num(i.total_amount) })),
+    dispatches: D.dispatches.filter((d) => d.order_id === h.id).map((d) => ({ id: d.id, delivered_at: d.delivered_at, product_received_at: d.product_received_at, has_receive_photo: !!d.product_received_file, dispatch_no: d.dispatch_no, date: day(d.dispatch_date), at: docTime(d.dispatch_date, d.created_at), status: d.status, vehicle_no: d.vehicle_no, qty: num(d.total_qty) })),
   };
 }
 

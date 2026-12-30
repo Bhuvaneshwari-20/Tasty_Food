@@ -24,7 +24,7 @@ export const REPORTS = {
   sales: { title: 'SALES REGISTER', cols: [col('invoice_no', 'INVOICE NO'), col('date', 'DATE'), col('customer_name', 'CUSTOMER'),
     col('sub_total', 'TAXABLE', { sum: true }), col('gst_total', 'GST', { sum: true }), col('total_amount', 'TOTAL', { sum: true }), col('status', 'STATUS')] },
   stall: { title: 'STALL SALES REGISTER', cols: [col('date', 'DATE'), col('stall_no', 'STALL NO'), col('stall_name', 'STALL'), col('product_name', 'PRODUCT'),
-    col('sold_qty', 'QTY', { sum: true }), col('selling_price', 'PRICE'), col('total_amount', 'AMOUNT', { sum: true })] },
+    col('sold_qty', 'QTY', { sum: true }), col('selling_price', 'PRICE'), col('discount_amount', 'DISCOUNT', { sum: true }), col('total_amount', 'AMOUNT', { sum: true })] },
   purchase: { title: 'PURCHASE ORDER REGISTER', cols: [col('po_number', 'PO NO'), col('date', 'DATE'), col('vendor_name', 'VENDOR'), col('indent_no', 'INDENT NO'),
     col('total_amount', 'AMOUNT', { sum: true }), col('status', 'STATUS')] },
 };

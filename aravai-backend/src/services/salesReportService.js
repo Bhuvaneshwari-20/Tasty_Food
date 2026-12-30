@@ -26,7 +26,7 @@ async function lookups() {
     `SELECT p.id, p.product_code, p.product_name,
             (SELECT COUNT(*) FROM recipe_master r WHERE r.product_id = p.id AND r.is_active = 1) AS has_recipe
        FROM product_master p WHERE p.is_active = 1 ORDER BY p.product_name`);
-  const [freeRules] = await pool.query('SELECT customer_id, packing_rate_id, buy_qty, free_qty FROM customer_free_rules');
+  const [freeRules] = await pool.query("SELECT customer_id, packing_rate_id, buy_qty, free_qty, DATE_FORMAT(valid_from, '%Y-%m-%d') AS valid_from, DATE_FORMAT(valid_to, '%Y-%m-%d') AS valid_to FROM customer_free_rules");
   return {
     customers,
     free_rules: freeRules, // customer-wise free packets: the order form fills them after the customer is selected
@@ -394,7 +394,7 @@ async function dashboard(q = {}, user) {
 }
 
 /* ---------- SKU stock flow: GET /sales/report/stock-flow?from&to&product_id ----------
-   Packets per pack size: opening + produced - sold + returned - replaced +/- adjustment = closing (from finished goods transactions)
+   Packets per pack size: opening + produced - sold + returned - replaced - stall (issued - brought back) +/- adjustment = closing (from finished goods transactions)
    Money: gross sales (invoices) - returns (refund / credit notes) = net;  COGS = invoiced cost - restocked returns + replacement packets */
 const FLOW_CAT = `CASE
     WHEN t.txn_type = 'ADJUSTMENT' THEN 'ADJ'
@@ -403,6 +403,7 @@ const FLOW_CAT = `CASE
     WHEN t.credit_note_id IS NOT NULL AND t.remarks LIKE 'Replacement%' THEN 'REPL'
     WHEN t.credit_note_id IS NOT NULL THEN 'RET'
     WHEN t.invoice_id IS NOT NULL THEN 'SALE'
+    WHEN t.stall_txn_type IS NOT NULL THEN 'STALL'
     ELSE 'ADJ' END`;
 const FLOW_SIGNED = "CASE WHEN t.txn_type = 'OUTWARD' THEN -t.quantity ELSE t.quantity END";
 
@@ -414,11 +415,11 @@ async function stockFlow(q = {}, user) {
   const txn = `(SELECT fg.packing_rate_id AS rid, t.txn_date, ${FLOW_CAT} AS cat, ${FLOW_SIGNED} AS sq
                   FROM finished_goods_transactions t JOIN finished_goods_stock fg ON fg.id = t.fg_stock_id WHERE t.txn_date <= ? ${pf})`;
   const flowCols = `SUM(IF(x.cat = 'PROD', x.sq, 0)) AS produced, SUM(IF(x.cat = 'SALE', -x.sq, 0)) AS sold, SUM(IF(x.cat = 'RET', x.sq, 0)) AS returned,
-                    SUM(IF(x.cat = 'REPL', -x.sq, 0)) AS replaced, SUM(IF(x.cat = 'ADJ', x.sq, 0)) AS adjustment`;
+                    SUM(IF(x.cat = 'REPL', -x.sq, 0)) AS replaced, SUM(IF(x.cat = 'STALL', -x.sq, 0)) AS stall, SUM(IF(x.cat = 'ADJ', x.sq, 0)) AS adjustment`;
   const [flow] = await pool.query(
     `SELECT x.rid, SUM(IF(x.txn_date < ?, x.sq, 0)) AS opening, SUM(x.sq) AS closing,
             ${flowCols.replace(/x\.cat = /g, 'x.txn_date >= ? AND x.cat = ')}
-       FROM ${txn} x GROUP BY x.rid`, [from, from, from, from, from, from, to, ...pa]);
+       FROM ${txn} x GROUP BY x.rid`, [from, from, from, from, from, from, from, to, ...pa]);
   const [flowM] = await pool.query(
     `SELECT DATE_FORMAT(x.txn_date, '%Y-%m') AS m, ${flowCols} FROM ${txn} x WHERE x.txn_date >= ? GROUP BY m`, [to, ...pa, from]);
   const [[openAll]] = await pool.query(`SELECT COALESCE(SUM(x.sq), 0) AS v FROM ${txn} x WHERE x.txn_date < ?`, [to, ...pa, from]);
@@ -454,13 +455,13 @@ async function stockFlow(q = {}, user) {
     const gross = S.r2(gR.get(id)); const returns = S.r2(rR.get(id)); const net = S.r2(gross - returns);
     const cogs = S.r2(n(cR.get(id)) - n(rsR.get(id)) + n(rpR.get(id)));
     const o = { packing_rate_id: id, product_id: s.product_id, product_name: s.product_name, sku_code: s.sku_code, packing_size_label: s.packing_size_label, weight_grams: n(s.weight_grams),
-      opening: n(f.opening), produced: n(f.produced), sold: n(f.sold), returned: n(f.returned), replaced: n(f.replaced), adjustment: n(f.adjustment), closing: n(f.closing),
+      opening: n(f.opening), produced: n(f.produced), sold: n(f.sold), returned: n(f.returned), replaced: n(f.replaced), stall: n(f.stall), adjustment: n(f.adjustment), closing: n(f.closing),
       gross, returns, net, cogs, profit: S.r2(net - cogs), margin_percent: net > 0 ? S.r2(((net - cogs) / net) * 100) : null };
-    ['opening', 'produced', 'sold', 'returned', 'replaced', 'adjustment', 'closing'].forEach((k) => { o[`${k}_kg`] = kgOf(o[k], s); });
+    ['opening', 'produced', 'sold', 'returned', 'replaced', 'stall', 'adjustment', 'closing'].forEach((k) => { o[`${k}_kg`] = kgOf(o[k], s); });
     const sr = stRate.get(id); const ss = S.r2(sr && sr.sales); const sc = S.r2(sr && sr.cost);
     Object.assign(o, { stall_sales: ss, stall_cost: sc, stall_profit: S.r2(ss - sc), combined_profit: S.r2(o.profit + ss - sc) });
     return o;
-  }).filter((r) => r.opening || r.produced || r.sold || r.returned || r.replaced || r.adjustment || r.closing || r.gross || r.returns || r.stall_sales)
+  }).filter((r) => r.opening || r.produced || r.sold || r.returned || r.replaced || r.stall || r.adjustment || r.closing || r.gross || r.returns || r.stall_sales)
     .sort((a, b) => a.product_name.localeCompare(b.product_name) || a.weight_grams - b.weight_grams);
 
   // month-wise (all pack sizes of the filter together)
@@ -479,18 +480,18 @@ async function stockFlow(q = {}, user) {
   const monthRows = months.map((mm) => {
     const f = fM.get(mm) || {};
     const opening = running;
-    const closing = opening + n(f.produced) - n(f.sold) + n(f.returned) - n(f.replaced) + n(f.adjustment);
+    const closing = opening + n(f.produced) - n(f.sold) + n(f.returned) - n(f.replaced) - n(f.stall) + n(f.adjustment);
     running = closing;
     const gross = S.r2(gM.get(mm)); const returns = S.r2(rM.get(mm)); const net = S.r2(gross - returns);
     const cogs = S.r2(n(cM.get(mm)) - n(rsM.get(mm)) + n(rpM.get(mm)));
     const sm = stMonth.get(mm); const ss = S.r2(sm && sm.sales); const sc = S.r2(sm && sm.cost);
-    return { month: mm, opening, produced: n(f.produced), sold: n(f.sold), returned: n(f.returned), replaced: n(f.replaced), adjustment: n(f.adjustment), closing,
+    return { month: mm, opening, produced: n(f.produced), sold: n(f.sold), returned: n(f.returned), replaced: n(f.replaced), stall: n(f.stall), adjustment: n(f.adjustment), closing,
       gross, returns, net, cogs, profit: S.r2(net - cogs), margin_percent: net > 0 ? S.r2(((net - cogs) / net) * 100) : null,
       stall_sales: ss, stall_cost: sc, stall_profit: S.r2(ss - sc), combined_sales: S.r2(net + ss), combined_cost: S.r2(cogs + sc), combined_profit: S.r2((net - cogs) + (ss - sc)) };
   });
   const sum = (k) => rows.reduce((a, r) => a + r[k], 0);
   const totals = {
-    opening: sum('opening'), produced: sum('produced'), sold: sum('sold'), returned: sum('returned'), replaced: sum('replaced'), adjustment: sum('adjustment'), closing: sum('closing'),
+    opening: sum('opening'), produced: sum('produced'), sold: sum('sold'), returned: sum('returned'), replaced: sum('replaced'), stall: sum('stall'), adjustment: sum('adjustment'), closing: sum('closing'),
     opening_kg: S.r3(sum('opening_kg')), produced_kg: S.r3(sum('produced_kg')), sold_kg: S.r3(sum('sold_kg')), returned_kg: S.r3(sum('returned_kg')), closing_kg: S.r3(sum('closing_kg')),
     gross: S.r2(sum('gross')), returns: S.r2(sum('returns')), net: S.r2(sum('net')), cogs: S.r2(sum('cogs')), profit: S.r2(sum('profit')),
   };

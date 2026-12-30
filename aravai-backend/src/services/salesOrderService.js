@@ -62,6 +62,7 @@ async function loadLines(db, orderId) {
       WHERE d.order_id = ? ORDER BY d.id`, [orderId]);
   const del = await deliveredSplit(db, rows.map((r) => r.id));
   const stock = await fg.availableByRate(db, rows.map((r) => r.packing_rate_id));
+  const godown = await fg.godownByRate(db, rows.map((r) => r.packing_rate_id));   // bundled + still to be bundled
   // batches the packets of each line were delivered from
   const [batches] = rows.length ? await db.query(
     `SELECT x.order_detail_id AS id, ${codeSql('k.batch_id', 'x.packing_rate_id')} AS batch_no, SUM(k.quantity) AS q FROM sales_invoice_picks k JOIN sales_invoice_details x ON x.id = k.invoice_detail_id
@@ -70,6 +71,7 @@ async function loadLines(db, orderId) {
   const num = ['rate', 'disc_percent', 'gst_percent', 'gross_amount', 'discount_amount', 'taxable_amount', 'gst_amount', 'line_total', 'weight_grams', 'mrp'];
   // an older order can have a pack size twice (paid line, then its free line): the first line takes the stock first
   const left = new Map(stock);
+  const leftAll = new Map(godown);
   return rows.map((r) => {
     const o = { ...r, ...S.bagFields(r) };
     num.forEach((k) => { o[k] = Number(r[k]); });
@@ -86,7 +88,11 @@ async function loadLines(db, orderId) {
     o.stock_total = stock.get(r.packing_rate_id) || 0;       // whole stock of the pack size
     o.in_stock = left.get(r.packing_rate_id) || 0;           // what this line can still take
     left.set(r.packing_rate_id, Math.max(o.in_stock - o.pending_total, 0));
-    o.shortage = Math.max(o.pending_total - o.in_stock, 0);
+    o.in_godown = leftAll.get(r.packing_rate_id) || 0;       // bundled + not bundled
+    leftAll.set(r.packing_rate_id, Math.max(o.in_godown - o.pending_total, 0));
+    o.godown_total = godown.get(r.packing_rate_id) || 0;
+    o.shortage = Math.max(o.pending_total - o.in_godown, 0);                                  // has to be made
+    o.to_bundle = Math.max(o.pending_total - o.shortage - o.in_stock, 0);                     // packed already, only the bags are missing
     o.shortage_kg = S.r3(o.shortage * S.packKg(o.weight_grams));
     o.can_supply = Math.min(o.pending_qty, o.in_stock);
     o.can_supply_free = Math.min(o.pending_free, Math.max(o.in_stock - o.can_supply, 0));
@@ -110,6 +116,7 @@ async function getById(idRaw, db = pool) {
        FROM production_requests q JOIN product_master p ON p.id = q.product_id
        LEFT JOIN batch_master b ON b.id = q.batch_id LEFT JOIN indent_master im ON im.id = q.indent_id
       WHERE q.order_id = ? ORDER BY q.id`, [id]);
+  const stages = requests.length ? await require('./productionRequestService').stagesOf(db, requests.map((q) => q.id)) : new Map();   // lazy: avoids a circular import
   const open = S.ORDER_OPEN.includes(head.status);
   const pendingLines = lines.filter((l) => l.pending_total > 0);
   return {
@@ -117,12 +124,13 @@ async function getById(idRaw, db = pool) {
     lines,
     invoices: invoices.map((i) => ({ ...i, invoice_date: day(i.invoice_date), total_amount: Number(i.total_amount), received: Number(i.received), credited: Number(i.credited),
       outstanding: i.status === 'POSTED' ? S.r2(Number(i.total_amount) - Number(i.received) - Number(i.credited)) : 0 })),
-    production_requests: requests.map((q) => ({ ...q, request_date: day(q.request_date), planned_kg: Number(q.planned_kg) })),
+    production_requests: requests.map((q) => ({ ...q, stage: stages.get(q.id) || null, request_date: day(q.request_date), planned_kg: Number(q.planned_kg) })),
     // what can happen next (only for an accepted order)
     fulfilment: open ? {
       pending_lines: pendingLines.length,
       can_invoice: pendingLines.some((l) => l.can_supply + l.can_supply_free > 0),
-      all_in_stock: pendingLines.length > 0 && pendingLines.every((l) => l.shortage === 0),
+      all_in_stock: pendingLines.length > 0 && pendingLines.every((l) => l.shortage === 0 && l.to_bundle === 0),
+      to_bundle: pendingLines.reduce((a, l) => a + l.to_bundle, 0),   // packets to put in bags before the whole order can be invoiced
       short_lines: pendingLines.filter((l) => l.shortage > 0).length,
     } : null,
     outstanding: S.r2(head.invoiced_amount - head.received_amount - head.credited_amount),
@@ -153,7 +161,7 @@ async function list(q) {
     if (S.ORDER_OPEN.includes(h.status)) {
       const lines = await loadLines(pool, h.id);
       const pend = lines.filter((l) => l.pending_total > 0);
-      h.stock_state = !pend.length ? 'NONE' : pend.every((l) => l.shortage === 0) ? 'IN_STOCK' : pend.some((l) => l.can_supply + l.can_supply_free > 0) ? 'PART' : 'SHORT';
+      h.stock_state = !pend.length ? 'NONE' : pend.every((l) => l.shortage === 0 && l.to_bundle === 0) ? 'IN_STOCK' : pend.every((l) => l.shortage === 0) ? 'TO_BUNDLE' : pend.some((l) => l.can_supply + l.can_supply_free > 0) ? 'PART' : 'SHORT';
     }
     items.push(h);
   }
@@ -202,8 +210,14 @@ async function cleanInput(db, body) {
     const freeQty = v.intRange(l.free_qty ?? l.free_quantity, `${label}: free packets`, 0, 10000000, 0);
     if (freeQty) {
       // free packets are customer-wise: only a customer with a rule for this pack size may get them
-      const [[rule]] = await db.query('SELECT buy_qty FROM customer_free_rules WHERE customer_id = ? AND packing_rate_id = ?', [d.customer_id, rateId]);
+      const [[rule]] = await db.query(
+        "SELECT buy_qty, DATE_FORMAT(valid_from, '%Y-%m-%d') AS valid_from, DATE_FORMAT(valid_to, '%Y-%m-%d') AS valid_to FROM customer_free_rules WHERE customer_id = ? AND packing_rate_id = ?", [d.customer_id, rateId]);
       if (!rule) throw new AppError(`${label}: ${c.customer_name} has no free packet rule for ${r.product_name} ${r.sku_code}. Remove the free packets, or add the rule in Free pcs rules`);
+      // the offer counts by the ORDER date
+      if ((rule.valid_from && d.order_date < rule.valid_from) || (rule.valid_to && d.order_date > rule.valid_to)) {
+        const dmy = (x) => (x ? x.split('-').reverse().join('-') : '');
+        throw new AppError(`${label}: the free packet offer of ${r.product_name} ${r.sku_code} is from ${dmy(rule.valid_from)} to ${dmy(rule.valid_to)}. The order date ${dmy(d.order_date)} is outside it, so remove the free packets`);
+      }
     }
     const typed = l.free_value !== undefined && l.free_value !== null && String(l.free_value).trim() !== '';
     const freeValue = !freeQty ? 0 : typed ? v.num(l.free_value, `${label}: free value`, { max: 99999999, decimals: 2 }) : S.defaultFreeValue(freeQty, pcs);
@@ -303,7 +317,7 @@ async function batchNeed(productIdRaw) {
   const productId = v.toId(productIdRaw, 'product');
   const [packs] = await pool.query('SELECT id, packing_size_label, weight_grams FROM product_packing_rates WHERE product_id = ?', [productId]);
   const ids = packs.map((p) => p.id);
-  const stock = await fg.availableByRate(pool, ids);
+  const stock = await fg.godownByRate(pool, ids);   // packed packets that wait for bundling do not have to be made again
   const demand = await fg.demandByRate(pool, ids);
   const sizes = packs.map((p) => {
     const packets = Math.max((demand.get(p.id) || 0) - (stock.get(p.id) || 0), 0);
@@ -323,7 +337,7 @@ async function notifyAccepted(o) {
   const left = new Map(); // pack size -> packets this order can really take
   o.lines.forEach((l) => {
     const k = l.packing_rate_id;
-    if (!left.has(k)) left.set(k, Math.max(l.stock_total - (others.get(k) || 0), 0));
+    if (!left.has(k)) left.set(k, Math.max(l.godown_total - (others.get(k) || 0), 0));
     const packets = Math.max(l.pending_total - left.get(k), 0);
     left.set(k, Math.max(left.get(k) - l.pending_total, 0));
     if (!packets) return;
@@ -334,7 +348,7 @@ async function notifyAccepted(o) {
   const base = { screen: 'SalesOrderDetail', params: { id: o.id } };
   if (!short.size) {
     return notify({ ...base, type: 'ORDER_IN_STOCK', severity: 'success', module: 'sales_order',
-      title: `${o.order_no}: stock is ready`, message: 'Packets are in stock. Make the invoice.', dedupeKey: `so-stock-${o.id}` });
+      title: `${o.order_no}: stock is ready`, message: o.fulfilment && o.fulfilment.to_bundle ? `Packets are in stock. Bundle ${o.fulfilment.to_bundle} packets, then make the invoice.` : 'Packets are in stock. Make the invoice.', dedupeKey: `so-stock-${o.id}` });
   }
   const list = [...short].map(([name, x]) => `${name} ${x.kg} kg (${x.packets} packets)`).join(', ');
   return notify({ ...base, type: 'ORDER_NEEDS_BATCH', severity: 'danger', module: 'batching',

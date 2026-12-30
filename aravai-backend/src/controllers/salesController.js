@@ -62,6 +62,7 @@ exports.dispatch = {
   ...handlers(dispatch),
   pending: wrap((req) => dispatch.pendingInvoices(req.query)),
   status: wrap((req) => dispatch.setStatus(req.params.id, req.body, req.user.id, req.ip)),
+  receive: wrap((req) => dispatch.receiveProduct(req.params.id, req.body, req.user.id, req.ip)),
   eway: wrap((req) => dispatch.setEway(req.params.id, req.body, req.user.id, req.ip)),
   photo: wrap((req) => dispatch.setPhoto(req.params.id, req.params.kind, req.file, req.user.id, req.ip), 201),
   photoFile: async (req, res, next) => {

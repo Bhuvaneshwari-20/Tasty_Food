@@ -80,14 +80,19 @@ export function SmallBtn({ icon, label, color = COLORS.primary, onPress, inRow }
 }
 
 // Small label/value cell used in summaries
-export function Figure({ label, value, color }) {
+// onPress + action (optional): the whole box is a button, with the action written under the value
+export function Figure({ label, value, color, onPress, action }) {
   const tint = color || VIEW.main;
-  return (
-    <View style={[s.fig, { backgroundColor: `${tint}0F`, borderColor: `${tint}33` }]}>
+  const box = [s.fig, { backgroundColor: `${tint}0F`, borderColor: `${tint}33` }];
+  const inner = (
+    <>
       <Text style={s.figLabel}>{label}</Text>
       <Text style={[s.figValue, color && { color }]} numberOfLines={1}>{value}</Text>
-    </View>
+      {!!action && <Text style={{ fontSize: 12, fontWeight: '800', color: tint, marginTop: 4 }}>{action}</Text>}
+    </>
   );
+  if (onPress) return <Pressable onPress={onPress} accessibilityRole="button" style={({ hovered }) => [box, hovered && { backgroundColor: `${tint}22`, borderColor: tint }]}>{inner}</Pressable>;
+  return <View style={box}>{inner}</View>;
 }
 
 const s = StyleSheet.create({

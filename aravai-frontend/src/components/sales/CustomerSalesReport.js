@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { View, ScrollView, Platform, Pressable, StyleSheet } from 'react-native';
-import { Text, ActivityIndicator } from 'react-native-paper';
+import { Text } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import api, { errMsg } from '../../api';
 import { useUi } from '../../ui';
@@ -9,12 +9,17 @@ import DateField from '../DateField';
 import SelectField from '../SelectField';
 import FilterChips from '../FilterChips';
 import EmptyView from '../EmptyView';
-import OrdersFreeView from './OrdersFreeView';
+import LoadingView from '../LoadingView';
+import PageToolbar from '../PageToolbar';
+import StatCard from '../StatCard';
+import Badge from '../Badge';
+import DataTable from '../ui/DataTable';
 import { downloadXlsx } from '../../xlsx';
 import { salesStatusOf } from '../../sales';
 import { COLORS, FONT, money } from '../../theme';
 
-// Customer-wise sales (posted invoices). Every tab on the screen is one tab at the bottom of the Excel file: both come from buildTabs().
+// Customer sales report: five tabs (GROUPS), each with one or more views; every view is one tab at the bottom of the Excel file. Both come from buildTabs().
+// On the screen the customer / product subtotals are left out (choose or search a customer instead); the Excel file has them.
 const pad2 = (n) => String(n).padStart(2, '0');
 const ymd = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 const isDate = (t) => /^\d{4}-\d{2}-\d{2}$/.test(t || '');
@@ -120,7 +125,7 @@ export function buildTabs(d, withFree) {
   const orderCount = (l) => { const x = new Set(l.map((r) => r.order_id)).size; return `${x} order${x === 1 ? '' : 's'}`; };
   const orderRows = [];
   groupBy(ordered, (r) => r.customer_id).sort((a, b) => name(a[0].customer_id).localeCompare(name(b[0].customer_id))).forEach((l) => {
-    l.forEach((r) => orderRows.push({ c: [name(r.customer_id), r.order_no, dmy(r.order_date), r.product_name, sizeName(r.weight_grams), ...orderCells([r]), salesStatusOf('order', r.status).label] }));
+    l.forEach((r) => orderRows.push({ c: [name(r.customer_id), r.order_no, dmy(r.order_date), r.product_name, sizeName(r.weight_grams), ...orderCells([r]), salesStatusOf('order', r.status).label], tone: salesStatusOf('order', r.status).tone }));
     orderRows.push({ b: 1, c: [`${name(l[0].customer_id)} total`, orderCount(l), '', '', '', ...orderCells(l), ''] });
   });
   if (ordered.length) orderRows.push({ b: 1, c: ['Overall total', orderCount(ordered), '', '', '', ...orderCells(ordered), ''] });
@@ -140,37 +145,102 @@ export function buildTabs(d, withFree) {
   ];
 }
 
-const show = (v, k) => (typeof v !== 'number' ? v : k === 'money' ? money(v) : v === 0 ? '-' : v.toLocaleString('en-IN', { maximumFractionDigits: 3 }));
-const widthOf = (c) => (c.k ? (c.k === 'money' ? 126 : 96) : { Customer: 210, Product: 180, GSTIN: 164, Invoice: 140, SKU: 150, Rank: 64, Order: 150, Status: 140 }[c.t] || 104);
+// ---------- the screen ----------
+// tab -> its views ([key of buildTabs, name on the chip])
+const GROUPS = [
+  { key: 'orders', label: 'Orders', icon: 'clipboard-list-outline', views: [['orders', 'Orders']], desc: 'Every order taken in this period, also the ones not invoiced yet. Rejected and cancelled orders are left out.' },
+  { key: 'customers', label: 'Customers', icon: 'account-group-outline', views: [['cust', 'All customers'], ['top', 'Top customers']], desc: 'What every customer bought, from the invoices. Returned kg is only shown, it is not taken off the sales.' },
+  { key: 'products', label: 'Products', icon: 'package-variant-closed', views: [['sku', 'Product wise'], ['size', 'Pack size wise'], ['pcs', 'Customer wise packets'], ['kg', 'Customer wise kg']], desc: 'Which products and pack sizes were sold, from the invoices.' },
+  { key: 'invoices', label: 'Invoices', icon: 'file-document-outline', views: [['b2b', 'With GST number (B2B)'], ['b2c', 'No GST number (B2C)']], desc: 'Every invoice of this period with its GST.' },
+  { key: 'free', label: 'Free packets', icon: 'gift-outline', views: [['free', 'Product wise'], ['freecust', 'Customer wise']], desc: 'Free packets given on invoices.' },
+];
+// names on the screen (the Excel file keeps its own)
+const TITLE = { 'Ordered pcs': 'Ordered', 'Sold pcs': 'Sold', 'Free pcs': 'Free', 'Total pcs': 'Total', 'Pack': 'Pack Size', 'Taxable': 'Without GST', 'Share %': 'Share', 'Kg': 'Total kg' };
+const NOUN = { orders: 'order line', cust: 'customer', top: 'customer', sku: 'product', size: 'pack size', pcs: 'product', kg: 'product', b2b: 'invoice', b2c: 'invoice', free: 'product', freecust: 'customer' };
+const WIDE = { Customer: 1.7, Product: 2, SKU: 1.2, Order: 1.5, Invoice: 1.5, GSTIN: 1.6, Status: 1.4, Place: 1.1 };
+const nf = (x) => Number(x || 0).toLocaleString('en-IN', { maximumFractionDigits: 3 });
+const colorOf = (t) => (/^Free to give/.test(t) ? COLORS.warn : /^Free/.test(t) ? COLORS.ok : COLORS.text);
+const text = (x, c) => (typeof x !== 'number' ? x : c.k === 'money' ? money(x) : c.t === 'Share %' ? `${x}%` : x === 0 ? '-' : c.k === 'kg' ? `${nf(x)} kg` : nf(x));
 
-function Table({ tab }) {
-  const cell = (c, i, v, head, bold) => (
-    <View key={i} style={{ width: widthOf(c), flexGrow: c.k ? 0 : 1, paddingHorizontal: 10, justifyContent: 'center' }}>
-      <Text style={[head ? s.th : s.td, bold && s.bold, { textAlign: c.k ? 'right' : 'left' }]} numberOfLines={2}>{v}</Text>
-    </View>
-  );
-  return (
-    <ScrollView horizontal style={s.table} contentContainerStyle={{ flexGrow: 1 }}>
-      <View style={{ flexGrow: 1, minWidth: tab.cols.reduce((a, c) => a + widthOf(c), 0) }}>
-        <View style={[s.tr, s.head]}>{tab.cols.map((c, i) => cell(c, i, c.t, true))}</View>
-        {tab.rows.map((r, j) => (
-          <View key={j} style={[s.tr, j % 2 === 1 && s.alt, r.b && s.total]}>{tab.cols.map((c, i) => cell(c, i, show(r.c[i], c.k), false, r.b))}</View>
-        ))}
-        {!tab.rows.length && <Text style={s.none}>Nothing in this period</Text>}
-      </View>
-    </ScrollView>
-  );
+// the columns of one view as DataTable columns. A row is { c: [cells], b: total row }
+function columnsOf(view) {
+  const cols = view.cols.map((c, i) => {
+    const base = { key: `${i}`, title: TITLE[c.t] || c.t, exportText: (r) => String(r.c[i] ?? ''), sort: (r) => (c.t === 'Date' ? dmy(r.c[i]) : r.c[i]) };
+    if (c.k) return { ...base, flex: c.k === 'money' ? 1.15 : 0.9, align: 'right', render: (r) => <Text style={[s.num, { color: r.c[i] ? colorOf(c.t) : COLORS.greyLight }, (r.b || /^(Total|Bill)/.test(c.t)) && s.big]} numberOfLines={1}>{text(r.c[i], c)}</Text> };
+    if (c.t === 'Pack') return { ...base, width: 104, align: 'center', sort: false, render: (r) => (r.c[i] ? <View style={!r.b && s.pack}><Text style={r.b ? s.big : s.packT}>{r.c[i]}</Text></View> : ' ') };
+    if (c.t === 'Status') return { ...base, flex: WIDE.Status, render: (r) => (r.b ? ' ' : <Badge tone={r.tone} text={r.c[i]} />) };
+    if (c.t === 'Rank') return { ...base, width: 64, align: 'center', render: (r) => (r.b ? ' ' : <Text style={s.sno}>{r.c[i]}</Text>) };
+    const main = ['Customer', 'Product', 'Order', 'Invoice'].includes(c.t);
+    return { ...base, ...(c.t === 'Date' ? { width: 108 } : { flex: WIDE[c.t] || 1 }), render: (r) => (r.c[i] ? <Text style={[main ? s.name : s.soft, r.b && s.big]} numberOfLines={2}>{r.c[i]}</Text> : r.b ? ' ' : '') };
+  });
+  if (view.cols[0].t === 'Rank') return cols;
+  return [{ key: 'sno', title: 'S.No', width: 62, align: 'center', sort: false, render: (r, i) => (r.b ? ' ' : <Text style={s.sno}>{i + 1}</Text>), exportText: (r, i) => (r.b ? '' : String(i + 1)) }, ...cols];
 }
+// phone: one card per row. First name = title, the other words below it, the last total on the right, the other numbers as lines
+function cardOf(view) {
+  return (r) => {
+    const words = view.cols.map((c, i) => [c, r.c[i]]).filter(([c, x]) => !c.k && x && !['Rank', 'Status'].includes(c.t)).map((x) => x[1]);
+    const nums = view.cols.map((c, i) => [c, r.c[i]]).filter(([c]) => c.k);
+    const big = nums.find(([c]) => c.t === 'Bill amount') || nums.find(([c]) => c.t === 'Taxable') || nums.find(([c]) => c.t === 'Total pcs' || c.t === 'Total kg') || nums[0];
+    const st = view.cols.findIndex((c) => c.t === 'Status');
+    return { title: words[0], subtitle: words.slice(1).join(' · '), right: text(big[1], big[0]), rightSub: TITLE[big[0].t] || big[0].t,
+      meta: [nums.filter((x) => x !== big && x[1]).map(([c, x]) => `${TITLE[c.t] || c.t} ${text(x, c)}`).join('  ·  ')].filter(Boolean).map((x) => ({ text: x, lines: 4 })), badges: st >= 0 ? [<Badge key="s" tone={r.tone} text={r.c[st]} />] : [] };
+  };
+}
+
+// the five numbers on top, for the open tab
+function cardsOf(group, view, d) {
+  const plural = (x, w) => `${nf(x)} ${w}${x === 1 ? '' : 's'}`;
+  if (group === 'orders') {
+    const l = d.orders; const left = sum(l, (r) => (r.status === 'CLOSED' ? 0 : Math.max(r.free_pcs - r.free_given, 0)));
+    return [['clipboard-list-outline', COLORS.info, nf(new Set(l.map((r) => r.order_id)).size), 'Orders', `from ${plural(new Set(l.map((r) => r.customer_id)).size, 'customer')}`],
+      ['package-variant-closed', COLORS.primary, nf(sum(l, (r) => r.paid_pcs)), 'Packets ordered', 'without free packets'],
+      ['gift-outline', COLORS.ok, nf(sum(l, (r) => r.free_pcs)), 'Free packets', `${nf(sum(l, (r) => r.free_given))} given`],
+      ['clock-outline', COLORS.warn, nf(left), 'Free still to give', 'not invoiced yet']];
+  }
+  const inv = group === 'invoices' ? d.invoices.filter((i) => !!(d.customers.find((c) => c.id === i.customer_id) || {}).gstin === (view === 'b2b')) : d.invoices;
+  const without = sum(inv, (i) => i.sub_total); const bill = sum(inv, (i) => i.total_amount);
+  if (group === 'invoices') {
+    return [['file-document-outline', COLORS.info, nf(inv.length), 'Invoices', `to ${plural(new Set(inv.map((i) => i.customer_id)).size, 'customer')}`], ['cash', COLORS.textSoft, money(without), 'Without GST', 'taxable value'],
+      ['percent-outline', COLORS.warn, money(sum(inv, (i) => i.cgst_amount + i.sgst_amount + i.igst_amount)), 'GST', 'CGST + SGST + IGST'], ['cash-check', COLORS.ok, money(bill), 'Bill amount', 'with GST']];
+  }
+  const l = d.rows; const free = sum(l, (r) => r.free_pcs);
+  return [['account-group-outline', COLORS.info, nf(new Set(l.map((r) => r.customer_id)).size), 'Customers', 'bought in this period'], ['package-variant-closed', COLORS.primary, nf(sum(l, (r) => r.paid_pcs)), 'Packets sold', 'without free packets'],
+    ['gift-outline', COLORS.ok, nf(free), 'Free packets', `worth ${money(sum(l, (r) => r.free_value))}`], ['scale', COLORS.warn, `${nf(r3(sum(l, (r) => kg(r.paid_pcs + r.free_pcs, r.weight_grams))))} kg`, 'Weight', 'sold + free'],
+    group === 'free' ? null : ['cash', COLORS.ok, money(sum(l, (r) => r.taxable)), 'Sales', 'without GST']].filter(Boolean);
+}
+
+// search: orders and products look at every name, the customer and invoice lists at the customer (and the invoice number)
+function narrow(d, q, group) {
+  const orders = d.orders || [];
+  const t = q.trim().toLowerCase();
+  if (!t) return { ...d, orders };
+  const C = new Map(d.customers.map((c) => [c.id, c.customer_name]));
+  const hit = (...x) => x.some((y) => String(y || '').toLowerCase().includes(t));
+  const byName = group === 'customers' || group === 'invoices';
+  return { ...d, customers: d.customers.map((c) => (hit(c.customer_name) ? c : { ...c, returned_pcs: 0, returned_kg: 0 })),
+    orders: orders.filter((r) => hit(C.get(r.customer_id), r.order_no, r.product_name, r.sku_code)),
+    rows: d.rows.filter((r) => hit(C.get(r.customer_id), ...(byName ? [] : [r.product_name, r.sku_code]))),
+    invoices: d.invoices.filter((i) => hit(C.get(i.customer_id), group === 'invoices' && i.invoice_no)) };
+}
+
+const periods = () => {
+  const x = new Date(); const y = x.getFullYear(); const m = x.getMonth(); const fy = m >= 3 ? y : y - 1;
+  return [['Today', ymd(x), ymd(x)], ['This month', ymd(new Date(y, m, 1)), ymd(x)], ['Last month', ymd(new Date(y, m - 1, 1)), ymd(new Date(y, m, 0))], ['This year', `${fy}-04-01`, ymd(x)]];   // year = April to March
+};
 
 export default function CustomerSalesReport() {
   const { toast } = useUi();
-  const { pad, isWide } = useLayout();
-  const now = new Date();
-  const [from, setFrom] = useState(ymd(new Date(now.getFullYear(), now.getMonth(), 1)));
-  const [to, setTo] = useState(ymd(now));
+  const { isPhone, isWide, contentWidth, width, pad } = useLayout();
+  const roomy = (isWide ? contentWidth : width) >= 1000;
+  const quick = periods();
+  const [from, setFrom] = useState(quick[1][1]);
+  const [to, setTo] = useState(quick[1][2]);
   const [customerId, setCustomerId] = useState('');
-  const [tab, setTab] = useState('orders');
+  const [group, setGroup] = useState('orders');
+  const [picked, setPicked] = useState({});        // open view of every tab
   const [withFree, setWithFree] = useState(false);
+  const [search, setSearch] = useState('');
   const [d, setD] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -187,54 +257,103 @@ export default function CustomerSalesReport() {
     return () => { live = false; };
   }, [from, to, customerId, tick]);
 
-  const tabs = useMemo(() => (d ? buildTabs(d, withFree) : []), [d, withFree]);
-  const now2 = tabs.find((t) => t.key === tab);
+  const G = GROUPS.find((g) => g.key === group);
+  const key = picked[group] || G.views[0][0];
+  const shown = useMemo(() => (d ? narrow(d, search, group) : null), [d, search, group]);
+  const view = useMemo(() => (shown ? buildTabs(shown, withFree).find((t) => t.key === key) : null), [shown, withFree, key]);
+  const rows = useMemo(() => (view ? view.rows.filter((r) => !r.b).map((r, i) => ({ ...r, id: i })) : []), [view]);
+  const last = view && view.rows[view.rows.length - 1];
+  const columns = useMemo(() => (view ? columnsOf(view) : []), [view]);
   const customers = [{ value: '', label: 'All customers' }, ...((d && d.customers) || []).map((c) => ({ value: c.id, label: c.customer_name }))];
-  const web = Platform.OS === 'web';
 
   const excel = () => {
-    if (!d || !tabs.some((t) => t.rows.length)) { toast('Nothing to download in this period'); return; }
+    const tabs = d ? buildTabs(d, withFree) : [];
+    if (!tabs.some((t) => t.rows.length)) { toast('Nothing to download in this period'); return; }
     downloadXlsx(`Customer sales ${dmy(d.from)} to ${dmy(d.to)}`, tabs.map((t) => ({
       name: t.label, head: t.cols.map((c) => (c.k === 'money' ? `${c.t} (Rs)` : c.t)), rows: t.rows.map((r) => r.c), boldRows: t.rows.map((r) => !!r.b), fit: true,
     })));
   };
 
-  return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ padding: pad, paddingBottom: 48 }}>
-      <View style={[s.filters, isWide && { flexDirection: 'row', alignItems: 'flex-start' }]}>
-        <View style={isWide ? s.f1 : null}><DateField floating label="From" value={from} onChangeText={setFrom} /></View>
-        <View style={isWide ? s.f1 : null}><DateField floating label="To" value={to} onChangeText={setTo} min={from || undefined} /></View>
-        <View style={isWide ? [s.f1, { flex: 1.8 }] : null}><SelectField label="Customer" value={customerId} options={customers} onChange={setCustomerId} /></View>
-        {web && (
-          <Pressable onPress={excel} accessibilityRole="button" accessibilityLabel="Download Excel" style={({ hovered }) => [s.btn, hovered && { opacity: 0.9 }]}>
-            <MCI name="file-excel-outline" size={20} color="#fff" /><Text style={s.btnT}>Excel (all tabs)</Text>
-          </Pressable>
-        )}
-      </View>
-      <FilterChips value={tab} onChange={setTab} options={(tabs.length ? tabs : [{ key: 'orders', label: 'Orders + free' }]).map((t) => ({ value: t.key, label: t.label }))} />
-      {tab === 'kg' && (
-        <FilterChips value={withFree} onChange={setWithFree} options={[{ value: false, label: 'Sold only' }, { value: true, label: 'Sold + free' }]} />
+  const field = (label, node, w) => <View key={label} style={roomy ? { width: w } : { flexGrow: 1, flexBasis: label === 'Customer' ? '100%' : 130 }}><Text style={s.label}>{label}</Text><View style={s.field}>{node}</View></View>;
+  const filters = (
+    <View style={s.filters}>
+      {field('From', <DateField label="" value={from} onChangeText={setFrom} max={to || undefined} />, 170)}
+      {field('To', <DateField label="" value={to} onChangeText={setTo} min={from || undefined} />, 170)}
+      {field('Customer', <SelectField label="" value={customerId} options={customers} onChange={setCustomerId} />, 260)}
+      <FilterChips style={{ flexShrink: 1, marginBottom: roomy ? 2 : 0 }} value={(quick.find((x) => x[1] === from && x[2] === to) || [])[0]} onChange={(v) => { const x = quick.find((y) => y[0] === v); setFrom(x[1]); setTo(x[2]); }} options={quick.map((x) => ({ value: x[0], label: x[0] }))} />
+    </View>
+  );
+  const header = !shown ? null : (
+    <View>
+      {isPhone && filters}
+      <ScrollView horizontal={!roomy} showsHorizontalScrollIndicator={false} contentContainerStyle={roomy && { flex: 1 }} style={{ flexGrow: 0, marginBottom: 14 }}>
+        <View style={{ flexDirection: 'row', gap: 12, flex: roomy ? 1 : undefined }}>
+          {cardsOf(group, key, shown).map(([icon, color, value, label, hint]) => <View key={label} style={roomy ? { flex: 1 } : { width: 172 }}><StatCard compact={!roomy} icon={icon} color={color} value={value} label={label} hint={hint} /></View>)}
+        </View>
+      </ScrollView>
+    </View>
+  );
+  const bar = (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' }}>
+      {G.views.length > 1 && <FilterChips value={key} onChange={(v) => setPicked((p) => ({ ...p, [group]: v }))} options={G.views.map(([value, label]) => ({ value, label, count: group === 'invoices' && shown ? shown.invoices.filter((i) => !!(shown.customers.find((c) => c.id === i.customer_id) || {}).gstin === (value === 'b2b')).length : undefined }))} />}
+      {key === 'kg' && (
+        <Pressable onPress={() => setWithFree(!withFree)} accessibilityRole="checkbox" accessibilityState={{ checked: withFree }} style={s.check}>
+          <MCI name={withFree ? 'checkbox-marked' : 'checkbox-blank-outline'} size={20} color={withFree ? COLORS.primary : COLORS.grey} /><Text style={s.checkT}>Add free packets</Text>
+        </Pressable>
       )}
-      {loading && <ActivityIndicator color={COLORS.primary} style={{ margin: 12 }} />}
-      {error ? <EmptyView error={error} onRetry={() => setTick((x) => x + 1)} /> : now2 && tab === 'orders' ? <OrdersFreeView orders={d.orders || []} customers={d.customers} /> : now2 ? <Table tab={now2} /> : null}
-      {!!d && <Text style={s.note}>{tab === 'orders' ? 'By order date, also orders not invoiced yet. Rejected and cancelled orders are left out. Free given = already invoiced.' : tab === 'b2b' ? 'Customers with a GSTIN.' : tab === 'b2c' ? 'Customers without a GSTIN.' : tab === 'cust' ? 'From posted invoices. Returned kg is shown separately and is not taken off the sales.' : 'From posted invoices. Stall sales are in Stall Reports.'}</Text>}
-    </ScrollView>
+    </View>
+  );
+
+  return (
+    <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
+      <PageToolbar icon="chart-box-outline" title="Customer Sales" desc={G.desc} search={search} onSearch={setSearch} placeholder={group === 'customers' ? 'Search customer' : group === 'invoices' ? 'Search customer / invoice' : 'Search customer / product'}
+        actions={Platform.OS === 'web' ? (
+          <Pressable onPress={excel} accessibilityRole="button" accessibilityLabel="Download full Excel" style={({ hovered }) => [s.btn, hovered && { opacity: 0.9 }]}>
+            <MCI name="file-excel-outline" size={18} color="#fff" /><Text style={s.btnT}>{isPhone ? 'Excel' : 'Full report Excel'}</Text>
+          </Pressable>
+        ) : null}>
+        {!isPhone && <View style={{ marginTop: 16 }}>{filters}</View>}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={s.tabs} contentContainerStyle={{ flexGrow: 1 }}>
+          {GROUPS.map((g) => {
+            const on = g.key === group;
+            return (
+              <Pressable key={g.key} onPress={() => setGroup(g.key)} accessibilityRole="tab" accessibilityState={{ selected: on }} style={({ hovered }) => [s.tab, on && s.tabOn, hovered && !on && { backgroundColor: COLORS.surface2 }]}>
+                <MCI name={g.icon} size={17} color={on ? COLORS.primary : COLORS.grey} /><Text style={[s.tabT, on && { color: COLORS.primary }]}>{g.label}</Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      </PageToolbar>
+
+      {!view && isPhone && <View style={{ paddingHorizontal: pad, paddingTop: 12 }}>{filters}</View>}
+      {error ? <EmptyView error={error} onRetry={() => setTick((x) => x + 1)} /> : !view ? <LoadingView /> : (
+        <View style={{ flex: 1, opacity: loading ? 0.55 : 1 }}>
+          <DataTable key={key} paginate grid pageScroll header={header} barLeft={bar} columns={columns} data={rows} totalRow={last && last.b ? last : null} noun={NOUN[key]} card={cardOf(view)}
+            exportTitle={`${G.label} ${dmy(d.from)} to ${dmy(d.to)}`} onRefresh={() => setTick((x) => x + 1)} refreshing={false}
+            emptyIcon={G.icon} emptyTitle={search ? 'Nothing found' : group === 'orders' ? 'No orders in this period' : 'No sales in this period'} emptyMessage={search ? 'Try another name.' : 'Choose other dates above.'} />
+        </View>
+      )}
+    </View>
   );
 }
 
 const s = StyleSheet.create({
-  filters: { backgroundColor: COLORS.surface, borderRadius: 14, borderWidth: 1, borderColor: COLORS.border, padding: 14, marginBottom: 8 },
-  f1: { flex: 1, marginRight: 12, fontFamily: FONT.body },
-  btn: { height: 50, marginTop: 6, paddingHorizontal: 18, borderRadius: 10, backgroundColor: COLORS.ok, flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
-  btnT: { color: '#fff', fontWeight: '800', marginLeft: 8 },
-  table: { marginTop: 8, borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, backgroundColor: COLORS.surface, flexGrow: 0 },
-  tr: { flexDirection: 'row', minHeight: 42, borderBottomWidth: 1, borderBottomColor: COLORS.line },
-  head: { backgroundColor: COLORS.ink2 },
-  alt: { backgroundColor: COLORS.surface2 },
-  total: { backgroundColor: COLORS.primarySoft },
-  th: { color: COLORS.inkText, fontWeight: '700', fontSize: 12.5 },
-  td: { color: COLORS.text, fontWeight: '600', fontSize: 13.5, fontVariant: ['tabular-nums'] },
-  bold: { fontWeight: '800' },
-  none: { padding: 24, textAlign: 'center', color: COLORS.grey, fontWeight: '600' },
-  note: { marginTop: 10, fontSize: 12.5, fontWeight: '600', color: COLORS.grey },
+  filters: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: 12, marginBottom: 4 },
+  label: { fontSize: 12.5, fontWeight: '700', color: COLORS.grey, marginBottom: 4 },
+  field: { height: 58, overflow: 'hidden', justifyContent: 'flex-start' },
+  btn: { height: 40, paddingHorizontal: 15, marginLeft: 10, borderRadius: 10, backgroundColor: COLORS.ok, flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
+  btnT: { color: '#fff', fontWeight: '800', fontSize: 13.5, marginLeft: 7 },
+  tabs: { marginTop: 10, borderBottomWidth: 1, borderBottomColor: COLORS.border, flexGrow: 0 },
+  tab: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 15, height: 42, borderBottomWidth: 2.5, borderBottomColor: 'transparent' },
+  tabOn: { borderBottomColor: COLORS.primary },
+  tabT: { marginLeft: 7, fontSize: 14, fontWeight: '700', color: COLORS.grey },
+  name: { fontSize: 14, fontWeight: '700', color: COLORS.text },
+  soft: { fontSize: 13.5, fontWeight: '600', color: COLORS.textSoft, fontVariant: ['tabular-nums'] },
+  sno: { fontSize: 13.5, fontWeight: '600', color: COLORS.grey, fontVariant: ['tabular-nums'] },
+  num: { fontSize: 14.5, fontWeight: '700', textAlign: 'right', fontVariant: ['tabular-nums'] },
+  big: { fontSize: 15, fontWeight: '800', color: COLORS.text },
+  pack: { backgroundColor: COLORS.greyBg, borderRadius: 7, paddingHorizontal: 10, paddingVertical: 4 },
+  packT: { fontSize: 12.5, fontWeight: '800', color: COLORS.textSoft },
+  check: { flexDirection: 'row', alignItems: 'center', height: 34, marginLeft: 6 },
+  checkT: { marginLeft: 6, fontSize: 13, fontWeight: '700', color: COLORS.textSoft },
 });

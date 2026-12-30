@@ -11,7 +11,7 @@ import ProductSearch from './ProductSearch';
 import DateField from '../DateField';
 import { ErrorBox, ModalFooter, InfoBox, todayStr } from '../FormBits';
 import { totals, num } from '../../purchase';
-import { useSalesLookups, rateFromMrp, packLabel, taxLabel, kgText, kgOf, priceSaleLine, FREE_VALUE_DEFAULT } from '../../sales';
+import { useSalesLookups, rateFromMrp, packLabel, taxLabel, kgText, kgOf, priceSaleLine, FREE_VALUE_DEFAULT, ruleOn, dmy } from '../../sales';
 import useLayout from '../../hooks/useLayout';
 import { COLORS, FONT, money } from '../../theme';
 
@@ -100,7 +100,17 @@ export default function SalesOrderFormModal({ visible, id, customerId, onDismiss
   const packOf = (rid) => packs.find((p) => p.packing_rate_id === rid);
   const customerOpts = useMemo(() => (lk?.customers || []).map((c) => ({ value: c.id, label: `${c.customer_name}${c.city ? ` · ${c.city}` : ''}` })), [lk]);
   const customer = (lk?.customers || []).find((c) => c.id === f.customer_id);
-  const ruleOf = (rid) => (lk?.free_rules || []).find((x) => x.customer_id === f.customer_id && x.packing_rate_id === rid) || null;
+  const anyRuleOf = (rid) => (lk?.free_rules || []).find((x) => x.customer_id === f.customer_id && x.packing_rate_id === rid) || null;
+  // the rule counts only when the ORDER date is inside the offer (from - to)
+  const ruleOf = (rid, date = f.order_date) => { const r = anyRuleOf(rid); return ruleOn(r, date) ? r : null; };
+  // another order date can start or end the offer: free packets of those lines are worked out again
+  const pickDate = (date) => {
+    const auto = (l) => (!!ruleOf(l.packing_rate_id) !== !!ruleOf(l.packing_rate_id, date) ? { ...l, free: null, free_rate: null } : l);
+    setLines((ls) => ls.map(auto)); setGrid((g) => g.map(auto));
+    set('order_date')(date);
+  };
+  const myRules = (lk?.free_rules || []).filter((x) => x.customer_id === f.customer_id);
+  const running = myRules.filter((x) => ruleOn(x, f.order_date));
   // another customer = another free rule: typed free packets are dropped and worked out again
   const pickCustomer = (cid) => {
     if (cid !== f.customer_id) {
@@ -212,7 +222,7 @@ export default function SalesOrderFormModal({ visible, id, customerId, onDismiss
             <SelectField label="Customer *" value={f.customer_id} options={customerOpts} onChange={pickCustomer} error={errors.customer} disabled={!!customerId && !id} />
           </View>
           <View style={[s.dates, isWide && { flex: 1, marginRight: 10 }]}>
-            <DateField floating label="Order date *" value={f.order_date} onChangeText={set('order_date')} />
+            <DateField floating label="Order date *" value={f.order_date} onChangeText={pickDate} />
           </View>
           <View style={[s.dates, isWide && { flex: 1, marginRight: 10 }]}>
             <DateField floating label="Delivery by" value={f.delivery_date} onChangeText={set('delivery_date')} error={errors.delivery_date} min={f.order_date} />
@@ -227,8 +237,9 @@ export default function SalesOrderFormModal({ visible, id, customerId, onDismiss
         {!!lk && !customerOpts.length && <InfoBox text="No customer yet. Add the customer first in Customers." />}
 
         {!!lk && !packs.length && <InfoBox text="No product has a pack size with MRP yet. Add it in Product & MRP." />}
-        {!!lk && !!f.customer_id && <InfoBox tone="ok" text={(lk.free_rules || []).some((x) => x.customer_id === f.customer_id) ? 'This customer has a free packet rule. Free packets are filled by themselves.' : 'This customer has no free packet rule, so no free packets.'} />}
-        {lostFree > 0 && <InfoBox text={`${lostFree} item(s) of this order had free packets, but this customer has no rule for them. They are removed when you save.`} />}
+        {!!lk && !!f.customer_id && <InfoBox tone={myRules.length && !running.length ? undefined : 'ok'} text={running.length ? 'This customer has a free packet rule. Free packets are filled by themselves.'
+          : myRules.length ? `No free packet offer is running on ${dmy(f.order_date)}, so no free packets for this order.` : 'This customer has no free packet rule, so no free packets.'} />}
+        {lostFree > 0 && <InfoBox text={`${lostFree} item(s) of this order had free packets, but this customer has no free offer for them on this order date. They are removed when you save.`} />}
         {/* ---------- a product: all its grams together ---------- */}
         <View style={[s.entry, inOrder && { borderColor: COLORS.warn, backgroundColor: COLORS.warnBg }]}>
           <View style={{ marginRight: 10, marginBottom: 12 }}>
@@ -266,7 +277,7 @@ export default function SalesOrderFormModal({ visible, id, customerId, onDismiss
                     <Box label={`Packets ${packLabel(c.p)}`} value={l.qty} onChange={setCell(rid, 'qty')} digits onEnter={addGrid} red={b.qty} focus={fresh === rid} />,
                     <View>
                       <Box label={`Free packets ${packLabel(c.p)}`} value={c.rule ? (l.free ?? str(c.free)) : ''} onChange={setCell(rid, 'free')} digits onEnter={addGrid} off={!c.rule} />
-                      <Text style={s.rule} numberOfLines={1}>{c.rule ? `Buy ${c.rule.buy_qty}, free ${c.rule.free_qty}` : 'No free rule'}</Text>
+                      <Text style={s.rule} numberOfLines={1}>{c.rule ? `Buy ${c.rule.buy_qty}, free ${c.rule.free_qty}` : anyRuleOf(rid) ? 'Offer not on' : 'No free rule'}</Text>
                     </View>,
                     <View>
                       <Box label={`Free amount ${packLabel(c.p)}`} value={c.free ? (l.free_rate ?? String(c.freeRate)) : ''} onChange={setCell(rid, 'free_rate')} onEnter={addGrid} off={!c.free} />

@@ -133,6 +133,7 @@ router.get('/dispatches', authorize('sales_dispatch', 'view'), c.dispatch.list);
 router.post('/dispatches', authorize('sales_dispatch', 'create'), c.dispatch.create);
 router.get('/dispatches/:id', authorize('sales_dispatch', 'view'), c.dispatch.get);
 router.patch('/dispatches/:id/status', authorize('sales_dispatch', 'edit'), c.dispatch.status);
+router.patch('/dispatches/:id/receive', authorize('sales_dispatch', 'edit'), c.dispatch.receive);       // received product: date + time (photo kind = receive)
 router.patch('/dispatches/:id/eway', authorize('sales_dispatch', 'edit'), c.dispatch.eway);                  // e-Way Bill number, date, valid until
 router.post('/dispatches/:id/photo/:kind', authorize('sales_dispatch', 'edit'), takeImage, c.dispatch.photo);   // kind = eway | pod (signed copy)
 

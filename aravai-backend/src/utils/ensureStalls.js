@@ -170,6 +170,9 @@ module.exports = async function ensureStalls(pool, log = console) {
       CONSTRAINT fk_ssale_user  FOREIGN KEY (created_by)    REFERENCES users (id)
     ) ${TAIL}`);
 
+  // rupees taken off a sales entry: total_amount = sold_qty x selling_price - discount_amount
+  await addCol('stall_sales_entries', 'discount_amount', 'DECIMAL(14,2) NOT NULL DEFAULT 0.00 AFTER selling_price');
+
   /* ---------- stall returns (packets brought back) ---------- */
   await create('stall_returns', `
     CREATE TABLE stall_returns (

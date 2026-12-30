@@ -19,10 +19,10 @@ export default function AppHeader({ navigation, route, options, back }) {
   const insets = useSafeAreaInsets();
   const { user, logout } = useAuth();
   const [menu, setMenu] = useState(false);
-  const { group, item } = whereIs(route.name);
+  const { group, item } = whereIs(route.name, route.params?.tab);
   // renamed pages take their name from menu.js
   const renamed = ['PreBatchList', 'PostGrindingLabTestList'].includes(route.name);
-  const title = (renamed && item?.label) || options.title || route.name;
+  const title = ((renamed || item?.sub) && item?.label) || options.title || route.name;
   const canBack = !!back || navigation.canGoBack();
   const goBack = () => (navigation.canGoBack() ? navigation.goBack() : navigation.navigate('Home'));
 
@@ -58,7 +58,7 @@ export default function AppHeader({ navigation, route, options, back }) {
         {!!item && route.name !== item.screen && item.label !== title && (
           <>
             <MCI name="chevron-right" size={16} color={COLORS.greyLight} />
-            <Pressable onPress={() => item.screen && navigation.navigate(item.screen)}>
+            <Pressable onPress={() => item.screen && navigation.navigate(item.screen, item.params)}>
               {({ hovered }) => <Text style={[s.crumb, hovered && { color: COLORS.primary }]}>{item.label}</Text>}
             </Pressable>
           </>

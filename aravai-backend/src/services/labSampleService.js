@@ -36,11 +36,15 @@ async function requiredBlendTests(db, productId, batchId = null, { raw = false }
 }
 /* ---------------- sample collection ---------------- */
 async function createSample(body, userId, ip) {
+  return withTransaction((conn) => createSampleIn(conn, body, userId, ip));
+}
+// inside the caller's transaction (one sample, or every material of a batch together)
+async function createSampleIn(conn, body, userId, ip) {
   const stage = P.enumOf(body.stage, STAGES, 'Stage');
   const qty = v.positive(body.sample_qty_g, 'Sample quantity (grams)', { max: 100000 });
   const when = dtStr(body.collected_at) || v.date(null) + ' 00:00:00';
   const remarks = v.optStr(body.remarks, 'Remarks', 255);
-  return withTransaction(async (conn) => {
+  {
     const ref = { grn_detail_id: null, batching_detail_id: null, blending_id: null, batch_id: null, material_id: null, product_id: null };
     if (stage === 'PURCHASE') {
       const [[l]] = await conn.query(
@@ -80,6 +84,119 @@ async function createSample(body, userId, ip) {
       [no, stage, ref.grn_detail_id, ref.batching_detail_id, ref.blending_id, ref.batch_id, ref.material_id, ref.product_id, qty, userId, when, remarks]);
     await audit({ userId, action: 'CREATE', table: 'lab_samples', recordId: r.insertId, newValues: { sample_no: no, stage, qty_g: qty, ...ref }, ip }, conn);
     return { id: r.insertId, sample_no: no };
+  }
+}
+
+// POST /lab-samples/:id/add { add_g } : more powder for an after-blending sample that is too small for its tests.
+// Nothing leaves the stock here: every test takes what it uses when it is saved, the rest goes back to blending.
+async function addPowder(sampleIdRaw, body, userId, ip) {
+  const id = v.toId(sampleIdRaw, 'sample');
+  const add = v.positive(body && body.add_g, 'Powder to add (grams)', { max: 100000 });
+  return withTransaction(async (conn) => {
+    const [[s]] = await conn.query('SELECT * FROM lab_samples WHERE id = ? FOR UPDATE', [id]);
+    if (!s) throw new AppError('Sample not found', 404);
+    if (s.stage !== 'POST_BLEND') throw new AppError('Powder can be added only to an after-blending sample', 409);
+    const [[b]] = await conn.query('SELECT batch_no, status, current_stage, current_output_kg FROM batch_master WHERE id = ? FOR UPDATE', [s.batch_id]);
+    if (b.status !== 'IN_PROGRESS' || b.current_stage !== 'LAB_TESTING') throw new AppError(`Batch ${b.batch_no} is not in lab testing now`, 409);
+    const [[u]] = await conn.query('SELECT COALESCE(SUM(sample_g), 0) AS g FROM lab_sample_consumption WHERE sample_id = ?', [id]);
+    const total = r3(Number(s.sample_qty_g) + add);
+    if (total - Number(u.g) > Number(b.current_output_kg) * 1000 + EPS) throw new AppError(`Batch ${b.batch_no} has only ${r3(b.current_output_kg)} kg`, 409);
+    await conn.query('UPDATE lab_samples SET sample_qty_g = ? WHERE id = ?', [total, id]);
+    await audit({ userId, action: 'UPDATE', table: 'lab_samples', recordId: id, oldValues: { qty_g: Number(s.sample_qty_g) }, newValues: { qty_g: total, added_g: add }, ip }, conn);
+    return { id, sample_no: s.sample_no, sample_qty_g: total, left_g: r3(total - Number(u.g)) };
+  });
+}
+
+/* ---------------- Moisture Test, batch by batch ---------------- */
+const POST_BATCH_NEEDED = `((b.lab_snapshot IS NOT NULL AND JSON_VALUE(b.lab_snapshot, '$.POST_BATCH_MOISTURE') = 1)
+        OR (b.lab_snapshot IS NULL AND EXISTS (SELECT 1 FROM lab_test_requirements r WHERE r.stage = 'RAW_MATERIAL' AND r.ref_id = d.material_id AND r.test_type = 'POST_BATCH_MOISTURE' AND r.is_required = 1)))`;
+// state of one material: its LATEST sample and that sample's current moisture test (the same rule as assertPostBatchApproved)
+function moistureState(x) {
+  if (!x.sample_id) return 'NOT_COLLECTED';
+  if (!x.result || x.result === 'PENDING') return 'TO_TEST';
+  if (x.approved_at) return Number(x.qc_approved_qty) > 0 ? 'APPROVED' : 'REJECTED';
+  if (x.result === 'FAIL') return 'FAILED';
+  if (x.result === 'HOLD') return 'HOLD';
+  return x.submit_state === 'DRAFT' ? 'NOT_SENT' : 'WAITING_APPROVAL';
+}
+// GET /lab-samples/moisture-batches?search&view=open|all&page&limit  -> one row per batch with every material that needs the post-batch moisture test
+async function moistureBatches(q = {}) {
+  const { page, limit, offset } = v.paging(q);
+  const args = [];
+  const s = v.clean(q.search);
+  const like = s ? 'AND (b.batch_no LIKE ? OR p.product_name LIKE ?)' : '';
+  if (s) args.push(`%${s}%`, `%${s}%`);
+  const one = q.batch_id ? v.toId(q.batch_id, 'batch') : null;   // one batch, opened on the page: the saved readings too
+  if (one) args.push(one);
+  const [rows] = await pool.query(
+    `SELECT b.id AS batch_id, b.batch_no, DATE_FORMAT(b.production_date, '%Y-%m-%d') AS production_date, b.status AS batch_status, b.current_stage, b.planned_qty_kg, b.product_id, p.product_name,
+            r.recipe_no, r.version_no, DATE_FORMAT(b.created_at, '%Y-%m-%d %H:%i') AS created_at, u.full_name AS created_by_name,
+            d.id AS batching_detail_id, d.material_id, m.material_name, m.material_code, d.weighed_qty,
+            EXISTS (SELECT 1 FROM process_sessions x WHERE x.batch_id = b.id AND x.material_id = d.material_id AND x.status <> 'CANCELLED') AS started,
+            (SELECT MAX(z.id) FROM lab_samples z WHERE z.stage = 'POST_BATCH' AND z.batch_id = b.id AND z.material_id = d.material_id) AS sample_id
+       FROM batch_master b JOIN product_master p ON p.id = b.product_id JOIN batching_details d ON d.batch_id = b.id JOIN materials m ON m.id = d.material_id
+            LEFT JOIN recipe_master r ON r.id = b.recipe_id LEFT JOIN users u ON u.id = b.created_by
+      WHERE b.status <> 'CANCELLED' AND b.current_stage <> 'BATCHING' AND ${POST_BATCH_NEEDED} ${like} ${one ? 'AND b.id = ?' : ''}
+        AND b.id >= COALESCE((SELECT MIN(t.id) FROM (SELECT id FROM batch_master ORDER BY id DESC LIMIT 500) t), 0)
+      ORDER BY b.id DESC, d.id`, args);
+  const ids = rows.map((r) => r.sample_id).filter(Boolean);
+  const [smp] = ids.length ? await pool.query(
+    `SELECT s.id, s.sample_no, s.sample_qty_g, t.result, t.moisture_pct, t.approved_at, t.qc_approved_qty, t.submit_state, t.attempt_no,
+            t.id AS test_id, t.inputs_json, t.observations, t.qc_remarks, DATE_FORMAT(t.started_at, '%Y-%m-%d %H:%i') AS started_at, DATE_FORMAT(t.ended_at, '%Y-%m-%d %H:%i') AS ended_at
+       FROM lab_samples s LEFT JOIN lab_tests t ON t.sample_id = s.id AND t.test_type = 'MOISTURE' AND t.is_current = 1 WHERE s.id IN (?)`, [ids]) : [[]];
+  const byId = new Map(smp.map((x) => [x.id, x]));
+  const map = new Map();
+  for (const r of rows) {
+    if (!map.has(r.batch_id)) {
+      map.set(r.batch_id, { batch_id: r.batch_id, batch_no: r.batch_no, production_date: r.production_date, status: r.batch_status, current_stage: r.current_stage,
+        qty_kg: Number(r.planned_qty_kg), product_id: r.product_id, product_name: r.product_name,
+        recipe_no: r.recipe_no, version_no: r.version_no, created_at: r.created_at, created_by_name: r.created_by_name, materials: [] });
+    }
+    const same = map.get(r.batch_id).materials.find((y) => y.material_id === r.material_id);   // one sample per material, also when it was weighed in two lines
+    if (same) { same.weighed_kg = r3(same.weighed_kg + Number(r.weighed_qty)); continue; }
+    const x = byId.get(r.sample_id) || {};
+    const m = { batching_detail_id: r.batching_detail_id, material_id: r.material_id, material_name: r.material_name, material_code: r.material_code, weighed_kg: Number(r.weighed_qty),
+      sample_id: r.sample_id || null, sample_no: x.sample_no || null, sample_qty_g: x.sample_qty_g == null ? null : Number(x.sample_qty_g),
+      moisture_pct: x.moisture_pct == null ? null : Number(x.moisture_pct), attempt_no: Number(x.attempt_no) || 1, started: Number(r.started) === 1 };
+    m.state = moistureState({ sample_id: r.sample_id, ...x });
+    m.can_collect = r.batch_status === 'IN_PROGRESS' || r.batch_status === 'ON_HOLD' ? !m.started && !r.sample_id : false;
+    if (one) {
+      Object.assign(m, { test_id: x.test_id || null, result: x.result || 'PENDING', inputs: typeof x.inputs_json === 'string' ? JSON.parse(x.inputs_json) : x.inputs_json || null,
+        observations: x.observations || '', qc_remarks: x.qc_remarks || '', started_at: x.started_at || null, ended_at: x.ended_at || null });
+    }
+    map.get(r.batch_id).materials.push(m);
+  }
+  const all = [...map.values()].map((b) => ({ ...b, total: b.materials.length, approved: b.materials.filter((m) => m.state === 'APPROVED').length }))
+    // a finished batch that was never sampled is history, not work
+    .filter((b) => b.materials.some((m) => m.sample_id || m.can_collect));
+  const isOpen = (b) => b.approved < b.total && b.materials.some((m) => m.can_collect || (m.sample_id && m.state !== 'APPROVED'));
+  const open = all.filter(isOpen);
+  const list = String(q.view || '') === 'open' ? open : all;
+  if (one) {
+    if (!all.length) throw new AppError('This batch has no moisture test', 404);
+    return all[0];
+  }
+  return { items: list.slice(offset, offset + limit).map((b) => ({ ...b, open: isOpen(b) })), page, limit, total: list.length, total_pages: Math.max(Math.ceil(list.length / limit), 1), summary: { open: open.length, all: all.length } };
+}
+// POST /lab-samples/moisture-batches/:batchId/collect  { items: [{ batching_detail_id, sample_qty_g }] }  -> all or nothing
+async function collectBatch(batchIdRaw, body, userId, ip) {
+  const batchId = v.toId(batchIdRaw, 'batch');
+  const items = Array.isArray(body && body.items) ? body.items : [];
+  if (!items.length || items.length > 100) throw new AppError('Enter the sample grams for at least one material');
+  return withTransaction(async (conn) => {
+    const [[b]] = await conn.query('SELECT id, batch_no, status FROM batch_master WHERE id = ? FOR UPDATE', [batchId]);   // two people cannot collect the same batch twice
+    if (!b) throw new AppError('Batch not found', 404);
+    if (!['IN_PROGRESS', 'ON_HOLD'].includes(b.status)) throw new AppError(`Batch ${b.batch_no} is ${String(b.status).toLowerCase().replace(/_/g, ' ')}`, 409);
+    const out = [];
+    for (const x of items) {
+      const did = v.toId(x && x.batching_detail_id, 'material');
+      const [[d]] = await conn.query('SELECT d.batch_id, d.material_id, m.material_name FROM batching_details d JOIN materials m ON m.id = d.material_id WHERE d.id = ?', [did]);
+      if (!d || d.batch_id !== batchId) throw new AppError('A material does not belong to this batch');
+      const [[old]] = await conn.query("SELECT sample_no FROM lab_samples WHERE stage = 'POST_BATCH' AND batch_id = ? AND material_id = ? LIMIT 1", [batchId, d.material_id]);
+      if (old) throw new AppError(`${d.material_name}: sample ${old.sample_no} is already collected. Refresh the page`, 409);
+      out.push(await createSampleIn(conn, { stage: 'POST_BATCH', batching_detail_id: did, sample_qty_g: x.sample_qty_g }, userId, ip));
+    }
+    return { batch_id: batchId, batch_no: b.batch_no, samples: out };
   });
 }
 
@@ -147,8 +264,31 @@ async function currentTest(conn, sample, type) {
   return (await conn.query('SELECT * FROM lab_tests WHERE id = ?', [r.insertId]))[0][0];
 }
 
+// result PENDING = the readings so far (e.g. the weights before drying): kept for later. Nothing is decided and no sample is consumed yet.
+async function saveMoistureDraft(sampleId, body, userId, ip, user) {
+  const input = {};
+  for (const k of ['tare_g', 'raw_g', 'dried_g']) {
+    if (body[k] === undefined || body[k] === null || String(body[k]).trim() === '') continue;
+    input[k] = v.positive(body[k], 'Weight (grams)', { max: 100000 });
+  }
+  const started = dtStr(body.started_at); const ended = dtStr(body.ended_at);
+  const temp = Number(body.temperature_c) > 0 ? Number(body.temperature_c) : F.DEFAULTS.moisture_temp_c;
+  return withTransaction(async (conn) => {
+    const [[sample]] = await conn.query('SELECT * FROM lab_samples WHERE id = ? FOR UPDATE', [sampleId]);
+    if (!sample) throw new AppError('Sample not found', 404);
+    const t = await currentTest(conn, sample, 'MOISTURE');
+    if (t.result !== 'PENDING' || t.approved_at) throw new AppError('This test already has a result. Choose Pass or Fail', 409);
+    await approvals().assertCanSave(user, await labMods.loadTest(conn, t.id, true));
+    if (input.raw_g > Number(sample.sample_qty_g) + EPS) throw new AppError(`The tested portion (${input.raw_g} g) is more than the sample collected (${sample.sample_qty_g} g)`, 409);
+    await conn.query('UPDATE lab_tests SET inputs_json = ?, temperature_c = ?, started_at = ?, ended_at = ? WHERE id = ?', [JSON.stringify({ ...input, temperature_c: temp }), temp, started, ended, t.id]);
+    await audit({ userId, action: 'UPDATE', table: 'lab_tests', recordId: t.id, oldValues: { inputs: t.inputs_json }, newValues: { type: 'MOISTURE', ...input, result: 'PENDING' }, ip }, conn);
+    return { test_id: t.id, test_no: t.test_no, result: 'PENDING' };
+  });
+}
+
 async function saveMoisture(sampleIdRaw, body, userId, ip, user = null) {
   const sampleId = v.toId(sampleIdRaw, 'sample');
+  if (body && body.result === 'PENDING') return saveMoistureDraft(sampleId, body, userId, ip, user);
   // standard form: Tare weight (dish + sample), Raw material weight, After-drying tare weight. Old app builds send empty dish / tar / moisture.
   const input = F.moistureInput(body);
   let calc;
@@ -445,4 +585,4 @@ async function required(idRaw) {
   if (!s) throw new AppError('Sample not found', 404);
   return s.stage === 'POST_BLEND' ? requiredBlendTests(pool, s.product_id, s.batch_id) : ['MOISTURE'];
 }
-module.exports = { createSample, saveMoisture, listSamples, STAGES ,saveMeasure, sieveDefaults,assertBlendTestsDone,sources,tests,assertPostBatchApproved,applicableTests,assertPostBatchForMaterial,assertPostBatchForBatch, requiredBlendTests,required, measureCalc};
+module.exports = { createSample, addPowder, moistureBatches, collectBatch, saveMoisture, listSamples, STAGES ,saveMeasure, sieveDefaults,assertBlendTestsDone,sources,tests,assertPostBatchApproved,applicableTests,assertPostBatchForMaterial,assertPostBatchForBatch, requiredBlendTests,required, measureCalc};

@@ -85,7 +85,7 @@ export default function ProductionRequestDetailScreen({ route, navigation }) {
       btn: can('batching', 'create') && { icon: 'scale-balance', label: 'Start Batch', onPress: () => setModal({ kind: 'batch' }) } },
     IN_PRODUCTION: { icon: 'pot-steam-outline', color: COLORS.primary, title: `Everything is batched · ${q.active_batches} batch${q.active_batches === 1 ? '' : 'es'} running`,
       text: `When packing is finished the packets go into finished goods stock.${q.packed_packets ? ` Packed so far: ${q.packed_packets} packets.` : ''}` },
-    COMPLETED: { icon: 'package-variant-closed-check', color: COLORS.ok, title: `Done · ${q.packed_packets} packets (${kgText(q.packed_kg)}) packed`,
+    COMPLETED: { icon: 'package-variant-closed-check', color: COLORS.ok, title: q.batch_count ? `Done · ${q.packed_packets} packets (${kgText(q.packed_kg)}) packed` : 'Nothing to make, the stock is enough for this order',
       text: q.order_id ? 'The packets are in finished goods stock. Make the invoice from the order.' : 'The packets are in finished goods stock.',
       btn: q.order_id && can('sales_order', 'view') && { icon: 'receipt-text-outline', label: `Open Order ${q.order_no}`, onPress: () => navigation.navigate('SalesOrderDetail', { id: q.order_id }) } },
     CANCELLED: { icon: 'cancel', color: COLORS.grey, title: 'Cancelled', text: q.cancel_reason || '' },

@@ -73,7 +73,7 @@ export default function TableExport({ columns, rows, source, hasMore, noun, plur
 
   if (Platform.OS !== 'web' || !defs.length) return null;
 
-  const menu = route ? whereIs(route.name).item?.label : '';
+  const menu = route ? whereIs(route.name, route.params?.tab).item?.label : '';
   const title = exportTitle || (menu && menu.toLowerCase() !== plural.toLowerCase() ? `${menu} - ${cap(plural)}` : menu || cap(plural));
   const shownCount = defs.filter((c) => !hidden.includes(c.title)).length;
 

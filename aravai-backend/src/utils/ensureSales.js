@@ -435,6 +435,9 @@ module.exports = async function ensureSales(pool, log = console) {
       updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
       PRIMARY KEY (customer_id, packing_rate_id)
     ) ${TAIL}`);
+  // offer period: free packets only for orders with an order date from valid_from to valid_to (both empty = always)
+  await addCol('customer_free_rules', 'valid_from', 'DATE NULL');
+  await addCol('customer_free_rules', 'valid_to', 'DATE NULL');
   await addCol('sales_dispatches', 'eway_no', 'VARCHAR(12) NULL');
   await addCol('sales_dispatches', 'eway_date', 'DATE NULL');
   await addCol('sales_dispatches', 'eway_valid_until', 'DATE NULL');
@@ -442,6 +445,8 @@ module.exports = async function ensureSales(pool, log = console) {
   await addCol('sales_dispatches', 'pod_file', 'VARCHAR(255) NULL');
   await addCol('sales_dispatches', 'pod_condition', "ENUM('GOOD','SHORT','DAMAGED','INTERCHANGED') NULL");
   await addCol('sales_dispatches', 'received_qty', 'INT UNSIGNED NULL');
+  await addCol('sales_dispatches', 'product_received_at', 'DATETIME NULL');
+  await addCol('sales_dispatches', 'product_received_file', 'VARCHAR(255) NULL');
 
   /* ---------- production request: several batches, and the indents raised per material ---------- */
   if (!(await hasTable('production_request_batches'))) {
@@ -520,4 +525,6 @@ module.exports = async function ensureSales(pool, log = console) {
       await q('INSERT IGNORE INTO role_permissions (role_id, module, can_view, can_create, can_edit, can_delete, can_approve) VALUES (?,?,?,?,?,?,?)', [r.id, module, ...f]);
     }
   }
+  /* ---------- batches started from the Batching page: link them to the Product Preparation they were made for ---------- */
+  await require('../services/productionRequestService').linkOldBatches(log);
 };

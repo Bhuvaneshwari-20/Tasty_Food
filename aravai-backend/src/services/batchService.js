@@ -366,7 +366,8 @@ const [recFlags] = await pool.query('SELECT material_id, needs_filtering, proces
           if (BATCH_LAB_REQUIRED) await conn.query('UPDATE batch_master SET lab_gate = 1 WHERE id = ?', [id]);
     await conn.query('UPDATE batch_master SET lab_snapshot = ? WHERE id = ?', [JSON.stringify(labSnap), id]);
     // linked before the materials are issued: when anything fails after this, the whole save is rolled back
-    const requestNo = requestId ? await productionRequests.linkBatch(conn, requestId, { id, product_id: productId, planned_kg: total }, userId) : null;
+    const forRequest = requestId || await productionRequests.openRequestFor(conn, productId);   // not chosen: the oldest open request of this product
+    const requestNo = forRequest ? await productionRequests.linkBatch(conn, forRequest, { id, product_id: productId, planned_kg: total }, userId) : null;
     const alerts = [];
     for (const i of items) {
       // raw stock goes down here, in the same transaction as the batch.
