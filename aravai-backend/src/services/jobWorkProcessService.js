@@ -331,11 +331,14 @@ async function linkSave(productType, body, userId, ip) {
   const perUnit = v.positive(body.packs_per_unit, 'Packs per unit', { max: 1000000 });
   return withTransaction(async (conn) => {
     await packOk(conn, rateId, productType);
-    const [[mat]] = await conn.query('SELECT material_name FROM materials WHERE id = ?', [materialId]);
+    const [[mat]] = await conn.query('SELECT material_name, current_stock FROM materials WHERE id = ?', [materialId]);
     if (!mat) throw new AppError('Material not found', 404);
     // an empty cover is stock that goes to the vendor, never a finished packet
     if (/cover/i.test(mat.material_name)) throw new AppError(`${mat.material_name} is a cover. Link the filled product material, not the cover`, 409);
-    const [[used]] = await conn.query(
+    // Asafoetida: a material with no stock cannot be linked
+    if (productType === 'BOUGHT_OUT' && !(Number(mat.current_stock) > 0.0005)) {
+      throw new AppError(`${mat.material_name}: stock is zero. Raise an indent first`, 409);
+    }    const [[used]] = await conn.query(
       'SELECT COUNT(*) AS n FROM jw_asa_label l JOIN grn_details d ON d.id = l.grn_detail_id WHERE d.material_id = ?', [materialId]);
     const [[old]] = await conn.query('SELECT * FROM jw_asa_material WHERE material_id = ? FOR UPDATE', [materialId]);
     if (old && Number(used.n) && (old.packing_rate_id !== rateId || Number(old.packs_per_unit) !== perUnit)) {
@@ -353,7 +356,8 @@ async function linkSave(productType, body, userId, ip) {
 async function asaReceiptList() {
   const [rows] = await pool.query(
     `SELECT d.id, g.grn_no AS receipt_no, g.grn_date AS receipt_date, po.po_number, vn.vendor_name, p.product_name, r.packing_size_label,
-            d.accepted_qty, m.packs_per_unit, s.remaining_qty, l.done, l.rej, l.used, l.label_name
+            d.accepted_qty, m.packs_per_unit, s.remaining_qty, l.done, l.rej, l.used, l.label_name,
+            (SELECT mt.current_stock FROM materials mt WHERE mt.id = d.material_id) AS material_stock
        FROM grn_details d
        JOIN grn_master g ON g.id = d.grn_id AND g.status = 'POSTED'
        JOIN jw_asa_material m ON m.material_id = d.material_id
@@ -371,8 +375,11 @@ async function asaReceiptList() {
     let pending = Math.max(received - done - rej, 0);
     // stock of this GRN may have been issued or adjusted elsewhere
     if (x.remaining_qty != null) pending = Math.min(pending, Math.floor(Number(x.remaining_qty) * per + 0.001));
-    return { ...x, received_qty: received, completed_qty: done, rejected_qty: rej, pending_qty: pending,
-      label_status: pending <= 0 ? 'COMPLETED' : (done + rej > 0 ? 'IN_PROGRESS' : 'PENDING') };
+    // the material has no stock left: nothing can be labelled
+    if (Number(x.material_stock) <= 0.0005) pending = 0;
+    const status = pending > 0 ? (done + rej > 0 ? 'IN_PROGRESS' : 'PENDING')
+      : done + rej < received ? 'NO_STOCK' : 'COMPLETED';
+    return { ...x, received_qty: received, completed_qty: done, rejected_qty: rej, pending_qty: pending, label_status: status };
   }) };
 }
 
@@ -389,8 +396,11 @@ async function asaLabelCreate(idRaw, body, userId, ip) {
   return once(async (conn) => {
     await noDuplicate(conn, 'jw_asa_label', ref);
     const [[a]] = await conn.query(
-      `SELECT d.material_id, d.accepted_qty, d.stock_txn_id, g.grn_no, g.status, m.packing_rate_id, m.packs_per_unit
-         FROM grn_details d JOIN grn_master g ON g.id = d.grn_id JOIN jw_asa_material m ON m.material_id = d.material_id
+      `SELECT d.material_id, d.accepted_qty, d.stock_txn_id, g.grn_no, g.status, m.packing_rate_id, m.packs_per_unit,
+              (pd.line_total - COALESCE(pd.gst_amount, 0)) / NULLIF(pd.ordered_qty, 0) AS unit_rate
+         FROM grn_details d JOIN grn_master g ON g.id = d.grn_id
+         JOIN purchase_order_details pd ON pd.id = d.po_detail_id
+         JOIN jw_asa_material m ON m.material_id = d.material_id
         WHERE d.id = ? FOR UPDATE`, [lineId]);
     if (!a || a.status !== 'POSTED' || !a.stock_txn_id) throw new AppError('This GRN item is not in stock', 409);
     const per = Number(a.packs_per_unit);
@@ -408,7 +418,7 @@ async function asaLabelCreate(idRaw, body, userId, ip) {
         purpose: `Asafoetida labelling (${a.grn_no})`, grn_no: a.grn_no, grn_detail_id: lineId, entered_by: userId, remarks });
     }
     let fgId = null;
-    if (done > 0) fgId = await postFinishedGoods(conn, { rateId: a.packing_rate_id, qty: done, date, reference: a.grn_no, userId, remarks: 'Asafoetida labelled', unitCost: null });
+    if (done > 0) fgId = await postFinishedGoods(conn, { rateId: a.packing_rate_id, qty: done, date, reference: a.grn_no, userId, remarks: 'Asafoetida labelled', unitCost: r4(Number(a.unit_rate || 0) / per) || null });
     const [r] = await conn.query(
       `INSERT INTO jw_asa_label (grn_detail_id, entry_date, completed_qty, rejected_qty, material_qty, label_name, remarks, fg_stock_id, client_ref, user_id)
        VALUES (?,?,?,?,?,?,?,?,?,?)`, [lineId, date, done, rej, matQty, labelName, remarks, fgId, ref, userId]);

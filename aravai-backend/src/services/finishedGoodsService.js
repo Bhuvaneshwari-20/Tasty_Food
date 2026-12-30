@@ -225,8 +225,8 @@ async function list(q = {}) {
     `SELECT r.id AS packing_rate_id, r.sku_code, r.packing_size_label, r.weight_grams, r.mrp, r.pcs_per_bundle, p.id AS product_id, p.product_name, p.product_code,
             (p.product_type = 'BOUGHT_OUT' OR r.id IN (SELECT packing_rate_id FROM jw_asa_material UNION SELECT packing_rate_id FROM jw_asa_receipt)) AS is_asafoetida,
             p.product_type = 'JOB_WORK' AS is_semiya,
-            COALESCE(SUM(fg.available_qty), 0) AS available, COALESCE(SUM(fg.stock_inward), 0) AS produced,
-            COALESCE(SUM(fg.stock_outward - COALESCE(sx.net, 0)), 0) AS sold, COALESCE(SUM(sx.net), 0) AS at_stalls
+            COALESCE(SUM(CASE WHEN fg.batch_id IS NOT NULL THEN fg.stock_inward ELSE 0 END), 0) AS packed_in,
+            COALESCE(SUM(fg.available_qty), 0) AS available, COALESCE(SUM(fg.stock_inward), 0) AS produced,            COALESCE(SUM(fg.stock_outward - COALESCE(sx.net, 0)), 0) AS sold, COALESCE(SUM(sx.net), 0) AS at_stalls
        FROM product_packing_rates r JOIN product_master p ON p.id = r.product_id
             LEFT JOIN finished_goods_stock fg ON fg.packing_rate_id = r.id AND ${QC_FG}
             LEFT JOIN ${STALL_NET} sx ON sx.fg_stock_id = fg.id

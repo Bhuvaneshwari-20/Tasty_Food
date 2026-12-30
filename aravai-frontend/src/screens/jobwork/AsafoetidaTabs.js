@@ -22,7 +22,11 @@ const API = JW_API.asafoetida;
 const hint = { color: COLORS.grey, fontSize: 12.5, marginBottom: 6 };
 const warnHint = { color: COLORS.warn, fontSize: 12.5, fontWeight: '600', marginBottom: 6 };
 
-const statusBadge = (r) => { const s = labelStatusOf(r.label_status); return <Badge tone={s.tone} text={s.label} />; };
+const statusBadge = (r) => {
+  if (r.label_status === 'NO_STOCK') return <Badge tone="danger" text="No stock" />;
+  const s = labelStatusOf(r.label_status);
+  return <Badge tone={s.tone} text={s.label} />;
+};
 
 // the same four numbers everywhere: received / pending label / completed / rejected
 const totals = (items) => {
@@ -69,7 +73,7 @@ function LabelModal({ row, onDismiss, onSaved }) {
     run(async () => {
       const r = await api.post(`${API}/receipts/${row.id}/labels`, { ...f, label_name: f.label_name.trim(), client_ref: ref.current });
       const d = r.data.data;
-      onSaved(`${fmt(d.completed_qty)} labelled packs added to Finished Goods${d.rejected_qty ? ` · ${fmt(d.rejected_qty)} rejected` : ''}`);
+      onSaved(`${fmt(d.completed_qty)} labelled boxes added to Finished Goods${d.rejected_qty ? ` · ${fmt(d.rejected_qty)} rejected` : ''}`);
     });
   };
   return (
@@ -107,7 +111,8 @@ export function LabelStatusTab({ canAdd, onToast }) {
   const [row, setRow] = useState(null);
   const [link, setLink] = useState(false);
   const all = data.items || [];
-  const base = filter === 'open' ? all.filter((r) => n0(r.pending_qty) > 0) : all;
+  // "open" also keeps the No stock rows visible
+  const base = filter === 'open' ? all.filter((r) => r.label_status !== 'COMPLETED') : all;
   const { search, setSearch, shown } = useSearch(base, (r) => `${r.receipt_no} ${r.po_number} ${r.vendor_name} ${r.product_name} ${r.packing_size_label} ${r.label_name || ''}`);
   const act = (r) => (canAdd && n0(r.pending_qty) > 0 ? <ActBtn icon="label-percent-outline" label="Update labelling" onPress={() => setRow(r)} /> : null);
   const columns = [
@@ -133,14 +138,14 @@ export function LabelStatusTab({ canAdd, onToast }) {
   );
   return (
     <View style={{ flex: 1 }}>
-      <PageToolbar icon="label-outline" title="Label Status" desc="Older GRN stock still waiting for a label. A GRN of a linked material now goes straight to Finished Goods"
+      <PageToolbar icon="label-outline" title="Label Status" desc="GRN stock waiting for a label. After labelling it goes to Finished Goods"
         search={search} onSearch={setSearch} placeholder="Search GRN / PO / vendor" addLabel="Link Material" onAdd={canAdd ? () => setLink(true) : null}>
         <KpiRow cards={kpis(totals(all))} />
         {chips}
       </PageToolbar>
       <DataTable columns={columns} data={shown} noun="GRN" loading={loading} error={err} onRetry={reload}
         emptyIcon="label-outline" emptyTitle={search ? 'No match' : filter === 'open' ? 'No packs waiting for a label' : 'Nothing received yet'}
-        emptyMessage={search ? 'Try another name.' : 'Press "Link Material" once. After that, a GRN of that material goes straight to Finished Goods.'}
+        emptyMessage={search ? 'Try another name.' : 'Press "Link Material" once. After that, label each new GRN here.'}
         card={(r) => ({ icon: 'label-outline', title: `${r.product_name} · ${r.packing_size_label}`, subtitle: `${r.receipt_no} · ${r.vendor_name}`,
           right: `${fmt(r.pending_qty)} pending`, rightSub: `${fmt(r.received_qty)} received`,
           meta: [...rowMeta(r), act(r)], badges: [statusBadge(r)] })} />
@@ -154,7 +159,7 @@ export function LabelStatusTab({ canAdd, onToast }) {
 export function AsafoetidaFgTab() {
   return (
     <ProcessFgTab path={`${API}/finished-goods`} title="Asafoetida Finished Goods" receivedTitle="Added"
-      intro="Asafoetida packs from GRN and labelling. This stock is available in Sales Orders, Invoices and Dispatch."
+      intro="Asafoetida boxes from GRN and labelling. This stock is available in Sales Orders, Invoices and Dispatch."
       extra={[{ key: 'pending_label', title: 'Pending label', field: 'pending_label', tone: 'warn' }, { key: 'rejected', title: 'Rejected', field: 'rejected', tone: 'danger' }]}
       extraCards={[{ icon: 'label-outline', tone: 'warn', field: 'pending_label', label: 'Pending label' }, { icon: 'close-circle-outline', tone: 'danger', field: 'rejected', label: 'Rejected' }]} />
   );

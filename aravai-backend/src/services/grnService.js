@@ -214,6 +214,7 @@ async function create(body, userId, ip) {
     for (const l of lines) {
       l.lab = null; l.test = null;
       l.link = links.get(l.pl.material_id) || null;
+               if (l.link && l.link.product_type === 'BOUGHT_OUT') l.link = null;
       if (l.link && l.accepted > 0) {
         // PO in boxes: pcs in one box (as typed on this GRN). PO in pcs / other: the saved "packs in 1 unit".
         const per = directFg.isBoxUnit(l.pl.unit) && l.perBox ? l.perBox : l.link.packs_per_unit;
