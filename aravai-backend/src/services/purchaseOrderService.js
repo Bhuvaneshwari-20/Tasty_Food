@@ -270,6 +270,12 @@ async function insertLines(conn, poId, lines) {
 async function create(body, userId, ip) {
   const out = await withTransaction(async (conn) => {
     const { d, ind } = await cleanInput(conn, body);
+
+          if (!d.quotation_id) {
+  const [[q]] = await conn.query("SELECT COUNT(*) AS n FROM quotation_master WHERE indent_id = ? AND status <> 'CANCELLED'", [d.indent_id]);
+  if (Number(q.n)) throw new AppError('This indent has a quotation. Create the PO from the quotation');
+}
+
     const no = await nextNumber(conn, 'PO');
     const [r] = await conn.query(
       `INSERT INTO purchase_order_master (po_number, po_date, subject, po_type, purchase_type, advance_amount, indent_id, quotation_id, vendor_id,

@@ -34,6 +34,7 @@ export default function PurchaseOrderFormModal({ visible, indentId, quotationId,
     { open: 'true' },
     (i) => ({
       value: i.id,
+      quotations: i.quotation_count,
       label: `${i.indent_no} · ${i.department} · ${i.items_text || ''}`.slice(0, 90)
     }),
     visible && !indentId && !id
@@ -580,7 +581,7 @@ const ro = fromQuote ? LOCK : {};   // rate, discount and GST of an approved quo
         <Label>PO SOURCE</Label>
 
         <Segmented
-          options={SOURCES}
+      options={indentId && indent ? SOURCES.filter((o) => (o.value === 'QUOTATION') === !!cmp?.quotations?.some((q) => q.status !== 'CANCELLED')) : SOURCES}
           value={f.source}
           onChange={changeSource}
           disabled={!!id || !!quotationId}
@@ -604,7 +605,7 @@ const ro = fromQuote ? LOCK : {};   // rate, discount and GST of an approved quo
           <SelectField
             label="Indent *"
             value={f.indent_id}
-            options={indents}
+            options={indents.filter((o) => !o.quotations)}
             onChange={pickIndent}
             error={errors.indent}
           />

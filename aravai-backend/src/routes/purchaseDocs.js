@@ -3,17 +3,23 @@ const router = require('express').Router();
 const multer = require('multer');
 const fs = require('fs/promises');
 const path = require('path');
-const crypto = require('crypto');
 const { pool } = require('../config/db');
 const AppError = require('../utils/AppError');
 const { authenticate, authorize } = require('../middleware/auth');
 const { authenticateImage } = require('../middleware/weighingAuth');
 
+// noSql finds the document number used in the saved file name
 const TYPES = {
-  quotation: { table: 'quotation_master', can: authorize('quotation', 'create') },
-  po_proof: { table: 'purchase_order_master', can: authorize('purchase_order', 'edit') },
-    grn_invoice: { table: 'grn_master', can: authorize('grn', 'create') },
-  grn_item: { table: 'grn_details', can: authorize('grn', 'create') },
+  quotation: { noSql: 'SELECT quotation_no AS no FROM quotation_master WHERE id = ?', can: authorize('quotation', 'create') },
+  po_proof: { noSql: 'SELECT po_number AS no FROM purchase_order_master WHERE id = ?', can: authorize('purchase_order', 'edit') },
+  grn_invoice: { noSql: 'SELECT grn_no AS no FROM grn_master WHERE id = ?', can: authorize('grn', 'create') },
+  grn_item: { noSql: 'SELECT g.grn_no AS no FROM grn_details d JOIN grn_master g ON g.id = d.grn_id WHERE d.id = ?', can: authorize('grn', 'create') },
+};
+
+// e.g. PO-2026-27-0010_30-12-2026_10-45-12 (India time)
+const stampedName = (no) => {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(new Date()).map((x) => [x.type, x.value]));
+  return `${String(no).replace(/[^A-Za-z0-9-]/g, '-')}_${p.day}-${p.month}-${p.year}_${p.hour}-${p.minute}-${p.second}`;
 };
 
 const ready = pool.query(`CREATE TABLE IF NOT EXISTS purchase_documents (
@@ -53,22 +59,43 @@ router.post('/:type/:id', authenticate, typeOf, takeFile, async (req, res, next)
     const { type, id } = req.params;
     const ext = req.file && extOf(req.file.buffer);
     if (!ext) throw new AppError('Upload a PDF, JPG or PNG file');
-    const [found] = await pool.query(`SELECT id FROM ${TYPES[type].table} WHERE id = ?`, [id]);
+    const [found] = await pool.query(TYPES[type].noSql, [id]);
     if (!found.length) throw new AppError('Record not found', 404);
-    const rel = `${type}/${crypto.randomUUID()}.${ext}`;
-    const abs = path.join(process.cwd(), 'uploads', 'purchase-docs', rel);
-    await fs.mkdir(path.dirname(abs), { recursive: true });
-    await fs.writeFile(abs, req.file.buffer, { flag: 'wx' });
+    if (type === 'po_proof') {
+      const [old] = await pool.query("SELECT id FROM purchase_documents WHERE doc_type = 'po_proof' AND ref_id = ?", [id]);
+      if (old.length) throw new AppError('This PO is already sent');
+    }
+    await fs.mkdir(path.join(ROOT(), type), { recursive: true });
+    const base = stampedName(found[0].no);
+    let fileName = `${base}.${ext}`;
+    // a second file in the same second gets _2, _3 ... instead of replacing the first
+    for (let n = 2; ; n += 1) {
+      try { await fs.writeFile(path.join(ROOT(), type, fileName), req.file.buffer, { flag: 'wx' }); break; }
+      catch (e) { if (e.code !== 'EEXIST') throw e; fileName = `${base}_${n}.${ext}`; }
+    }
+    const rel = `${type}/${fileName}`;
     const sendVia = ['MAIL', 'WHATSAPP'].includes(req.body.send_via) ? req.body.send_via : null;
     await pool.query(
       'INSERT INTO purchase_documents (doc_type, ref_id, send_via, file_path, original_name, created_by) VALUES (?, ?, ?, ?, ?, ?)',
-      [type, id, sendVia, rel, String(req.file.originalname || '').slice(0, 255), req.user?.id || null]);
+      [type, id, sendVia, rel, fileName, req.user?.id || null]);
     res.status(201).json({ success: true });
   } catch (e) { next(e); }
 });
 
-const VIEW = {  grn_invoice: authorize('grn', 'view'), grn_item: authorize('grn', 'view'), quotation: authorize('quotation', 'view'), po_proof: authorize('purchase_order', 'view') };
+const VIEW = { quotation: authorize('quotation', 'view'), po_proof: authorize('purchase_order', 'view'),
+  grn_invoice: authorize('grn', 'view'), grn_item: authorize('grn', 'view') };
 const ROOT = () => path.join(process.cwd(), 'uploads', 'purchase-docs');
+
+router.get('/po-pdf/:id', authenticateImage, authorize('purchase_order', 'view'), async (req, res, next) => {
+  try {
+    const { loadPo } = require('../services/purchaseEmailService');
+    const d = await loadPo(Number(req.params.id));
+   const both = req.query.copy === 'both';
+const [[u]] = await pool.query('SELECT full_name FROM users WHERE id = ?', [d.p.created_by]);
+const pdf = await require('../utils/poPdf').purchaseOrderPdf(d, require('../utils/company').company(), both ? ['Office Copy', 'Supplier Copy'] : ['Supplier Copy'], u?.full_name || '');
+res.type('pdf').set('Content-Disposition', `${both ? 'inline' : 'attachment'}; filename="${d.p.po_number}.pdf"`).send(pdf);
+  } catch (e) { next(e); }
+});
 
 // open one file (the ?token= in the link signs the user in, because a new tab sends no header)
 router.get('/file/:docId', authenticateImage, async (req, res, next) => {
@@ -76,12 +103,21 @@ router.get('/file/:docId', authenticateImage, async (req, res, next) => {
     await ready;
     const [rows] = await pool.query('SELECT doc_type, file_path FROM purchase_documents WHERE id = ?', [req.params.docId]);
     const doc = rows[0];
-    if (!doc || !VIEW[doc.doc_type] || !/^[a-z_]+\/[0-9a-f-]{36}\.(pdf|jpg|png)$/.test(doc.file_path)) throw new AppError('File not found', 404);
+    if (!doc || !VIEW[doc.doc_type] || !/^[a-z_]+\/[A-Za-z0-9_-]+\.(pdf|jpg|png)$/.test(doc.file_path)) throw new AppError('File not found', 404);
     VIEW[doc.doc_type](req, res, (err) => (err ? next(err) : res.sendFile(path.join(ROOT(), doc.file_path), (e) => e && next(new AppError('File not found', 404)))));
   } catch (e) { next(e); }
 });
 
-// files of one quotation / PO, newest first
+// ids of the POs that are already sent (proof saved). Must stay above '/:type/:id'
+router.get('/sent/po', authenticate, authorize('purchase_order', 'view'), async (req, res, next) => {
+  try {
+    await ready;
+    const [rows] = await pool.query("SELECT DISTINCT ref_id FROM purchase_documents WHERE doc_type = 'po_proof'");
+    res.json({ success: true, data: rows.map((r) => r.ref_id) });
+  } catch (e) { next(e); }
+});
+
+// files of one record, newest first
 router.get('/:type/:id', authenticate, (req, res, next) => (VIEW[req.params.type] || ((q, r, n) => n(new AppError('Unknown document type', 404))))(req, res, next), async (req, res, next) => {
   try {
     await ready;

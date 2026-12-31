@@ -23,7 +23,7 @@ function transport() {
 }
 
 // 3 attempts; a wrong user / password stops at once (retrying cannot help)
-async function sendMail({ to, subject, html, text }) {
+async function sendMail({ to, subject, html, text, attachments }) {
   let lastErr;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {

@@ -165,7 +165,7 @@ async function sendPurchaseOrder(idRaw) {
   try {
     const to = recipient(d.p.vendor_name, d.p.vendor_email);
     const { subject, html } = poHtml(d);
-    await sendMail({ to, subject, html });
+      await sendMail({ to, subject, html, attachments: [{ filename: `${d.p.po_number}_Supplier_Copy.pdf`, content: await require('../utils/poPdf').supplierCopy(d, company()) }] });
     sent = true; status = `Sent to ${to}`;
   } catch (e) {
     status = `Not sent: ${e.message}`;
@@ -193,3 +193,4 @@ async function sendQuotationReceived(idRaw) {
   return { quotation_id: id, vendor_name: vendor, sent, message: status.slice(0, 255) };
 }
 module.exports = { sendQuotationAward, sendQuotationReceived, sendPurchaseOrder, quotationHtml, poHtml };
+module.exports.loadPo = loadPo;

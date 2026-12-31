@@ -1,9 +1,9 @@
 import React, { useCallback, useState } from 'react';
-import { View, ScrollView, Pressable, Platform, StyleSheet } from 'react-native';
+import { View, ScrollView, Pressable, Platform, StyleSheet, Linking } from 'react-native';
 import { Text } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
-import api, { errMsg } from '../../api';
+import api, { errMsg, getToken } from '../../api';
 import { useAuth } from '../../AuthContext';
 import { useUi } from '../../ui';
 import useLayout from '../../hooks/useLayout';
@@ -20,6 +20,8 @@ import GrnFormModal from '../../components/purchase/GrnFormModal';
 import PaymentFormModal from '../../components/purchase/PaymentFormModal';
 
 import { typeLabel, statusOf, qtyText, modeLabel, emailState, loadCompany, LONG } from '../../purchase';
+import PoSendModal, { useSentPos } from '../../components/purchase/PoSendModal';
+
 import { printPurchaseOrder } from '../../printDoc';
 import { COLORS, money } from '../../theme';
 
@@ -42,6 +44,9 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
   const [p, setP] = useState(null);
   const [error, setError] = useState('');
   const [modal, setModal] = useState(null);
+    const [sentIds, reloadSent] = useSentPos();
+const sent = !!p && sentIds.includes(p.id);
+
 
   const load = useCallback(async () => {
     try { setP((await api.get(`/purchase/orders/${id}`)).data.data); setError(''); } catch (e) { setError(errMsg(e)); }
@@ -66,7 +71,8 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
     icon: approve ? 'check-decagram' : 'close-octagon', run: (t) => api.patch(`/purchase/orders/${id}/decision`, { approve, remarks: t }), msg: approve ? 'PO approved' : 'PO rejected',
   });
 
-  const print = async () => { if (!printPurchaseOrder(p, await loadCompany())) toast('Printing works in the web app'); };
+const print = () => Linking.openURL(`${API_URL}/purchase-docs/po-pdf/${p.id}?copy=both&token=${encodeURIComponent(getToken() || '')}`);
+  
   const mailPo = async () => {
     try {
       const r = (await api.post(`/purchase/orders/${id}/email`, {}, LONG)).data.data;
@@ -119,10 +125,11 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
           actions={actions} />
 
         <Block title="AMOUNTS" right={(
-          <>
+        <>
             {Platform.OS === 'web' && <SmallBtn icon="printer-outline" color={COLORS.textSoft} label="Print / PDF" onPress={print} />}
-            {MAILABLE.includes(p.status) && can('purchase_order', 'edit') && <SmallBtn icon="email-outline" color={COLORS.info} label={p.email_status ? 'Resend PO email' : 'Email PO'} onPress={mailPo} />}
+         {MAILABLE.includes(p.status) && (sent || can('purchase_order', 'edit')) && <SmallBtn icon={sent ? 'eye-outline' : 'send'} color={COLORS.info} label={sent ? 'View' : 'Send'} onPress={() => setModal({ kind: 'send' })} />}
           </>
+
         )}>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -4 }}>
             <Figure label="PO amount" value={money(p.total_amount)} />
@@ -205,10 +212,14 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
           })}
         </Block>
       </ScrollView>
-
-      <PurchaseOrderFormModal visible={modal?.kind === 'edit'} id={id} onDismiss={close} onSaved={() => done('PO saved and sent for approval')} />
+  <PurchaseOrderFormModal visible={modal?.kind === 'edit'} id={id} onDismiss={close} onSaved={() => done('PO saved and sent for approval')} />
       <GrnFormModal visible={modal?.kind === 'grn'} poId={id} onDismiss={close}
-      onSaved={(g) => done(g.low_stock_alerts?.length ? g.low_stock_alerts[0] : `${g.grn_no} saved${g.stock_updated ? ', stock updated' : ''}${g.qc_pending ? '. Next: Quality Check' : ''}`)} />
+        onSaved={(g) => done(g.low_stock_alerts?.length ? g.low_stock_alerts[0] : `${g.grn_no} saved${g.stock_updated ? ', stock updated' : ''}${g.qc_pending ? ', tested material waits for final QC' : ''}`)} />
+      <RawTestRequestModal visible={modal?.kind === 'lab'} poNumber={p.po_number} line={modal?.line} onDismiss={close}
+        onSaved={(t) => { done(`Lab test ${t.test_no} created`); navigation.navigate('RawLabTestList'); }} />
+               <PoSendModal visible={modal?.kind === 'send'} po={p} sent={sent} onDismiss={close} onSaved={() => { reloadSent(); done('Proof saved'); }} />
+
+
 
       <PaymentFormModal visible={modal?.kind === 'pay'} poId={id} onDismiss={close} onSaved={(x) => done(`${x.payment_no} saved. Approval 1 is next`)} />
       <ReasonDialog visible={modal?.kind === 'reason'} title={modal?.title} message={modal?.message} label={modal?.label} required={modal?.required}

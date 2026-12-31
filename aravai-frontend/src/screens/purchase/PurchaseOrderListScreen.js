@@ -1,7 +1,8 @@
 import React, { useCallback, useRef, useState } from 'react';
-import { View, Platform } from 'react-native';
+import { View, Platform, Linking } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
-import api, { errMsg } from '../../api';
+import api, { errMsg, getToken } from '../../api';
+import { API_URL } from '../../config';
 import { SmallBtn } from '../../components/purchase/FormParts';
 import { printPurchaseOrder } from '../../printDoc';
 import { loadCompany } from '../../purchase';
@@ -18,7 +19,7 @@ import StatusFilter from '../../components/purchase/StatusFilter';
 import PurchaseOrderFormModal from '../../components/purchase/PurchaseOrderFormModal';
 import { statusOf } from '../../purchase';
 import { COLORS, colorFor, money } from '../../theme';
-import PoSendModal from '../../components/purchase/PoSendModal';
+import PoSendModal, { useSentPos } from '../../components/purchase/PoSendModal';
 
 const GROUPS = [
   { value: '', label: 'All' }, { value: 'PENDING_APPROVAL', label: 'Pending approval' },
@@ -36,12 +37,20 @@ export default function PurchaseOrderListScreen({ navigation }) {
   const [status, setStatus] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [sendPo, setSendPo] = useState(null);
-const canSend = (it) => ['APPROVED', 'ISSUED', 'PARTIALLY_RECEIVED', 'COMPLETED'].includes(it.status) && can('purchase_order', 'edit');
-const openSend = async (it) => {
-  try { setSendPo((await api.get(`/purchase/orders/${it.id}`)).data.data); } catch (x) { toast(errMsg(x)); }
-};
-const sendBtn = (it) => (canSend(it) ? <SmallBtn key="send" inRow icon="send" label="Send" color={COLORS.info} onPress={() => openSend(it)} /> : null);
-  const dSearch = useDebounce(search, 400);
+  
+  
+  const [sentIds, reloadSent] = useSentPos();
+  const canSend = (it) => ['APPROVED', 'ISSUED', 'PARTIALLY_RECEIVED', 'COMPLETED'].includes(it.status)
+    && (sentIds.includes(it.id) || can('purchase_order', 'edit'));
+  const openSend = async (it) => {
+    try { setSendPo((await api.get(`/purchase/orders/${it.id}`)).data.data); } catch (x) { toast(errMsg(x)); }
+  };
+  const sendBtn = (it) => (canSend(it) ? (
+    <SmallBtn key="send" inRow color={COLORS.info} onPress={() => openSend(it)}
+      icon={sentIds.includes(it.id) ? 'eye-outline' : 'send'}
+      label={sentIds.includes(it.id) ? 'View' : 'Send'} />
+  ) : null);
+    const dSearch = useDebounce(search, 400);
   const list = usePagedList('/purchase/orders', { search: dSearch || undefined, status: status || undefined });
 
   const first = useRef(true);
@@ -56,12 +65,7 @@ const sendBtn = (it) => (canSend(it) ? <SmallBtn key="send" inRow icon="send" la
   const dates = (it) => `${it.po_date}${it.delivery_date ? ` · delivery ${it.delivery_date}` : ''}`;
   const owed = (it) => (isLive(it) ? money(it.outstanding) : '');
 
-const print = async (it, copy) => {
-  try {
-    const d = (await api.get(`/purchase/orders/${it.id}`)).data.data;
-    if (!printPurchaseOrder(d, await loadCompany(), copy)) toast('Printing works in the web app');
-  } catch (x) { toast(errMsg(x)); }
-};
+const print = (it) => Linking.openURL(`${API_URL}/purchase-docs/po-pdf/${it.id}?copy=both&token=${encodeURIComponent(getToken() || '')}`);
 const printBtn = (it) => (Platform.OS === 'web'
   ? <SmallBtn key="print" inRow icon="printer-outline" label="Print" color={COLORS.textSoft} onPress={() => print(it)} />
   : null);
@@ -97,7 +101,7 @@ const printBtn = (it) => (Platform.OS === 'web'
           badges: [statusBadge(it), payBadge(it), srcBadge(it), sendBtn(it), printBtn(it)],
         })} />
 
-<PoSendModal visible={!!sendPo} po={sendPo} onDismiss={() => setSendPo(null)} onSaved={() => { setSendPo(null); toast('Proof saved'); }} />
+<PoSendModal visible={!!sendPo} po={sendPo} sent={sentIds.includes(sendPo?.id)} onDismiss={() => setSendPo(null)} onSaved={() => { setSendPo(null); reloadSent(); toast('Proof saved'); }} />
       <PurchaseOrderFormModal visible={showForm} onDismiss={() => setShowForm(false)}
         onSaved={(po) => { setShowForm(false); list.reload(); toast(`PO ${po.po_number} created, waiting for approval`); navigation.navigate('PurchaseOrderDetail', { id: po.id }); }} />
     </View>

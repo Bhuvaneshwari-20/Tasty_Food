@@ -42,13 +42,14 @@ export default function QuotationListScreen({ navigation }) {
   }, [list.silentReload]));
 
   const [viewKey, setViewKey] = useState(0);
-  const close = () => setModal(null);
+  const close = () => setModal((m) => m?.back || null);
+const openOver = (next) => setModal((m) => ({ ...next, back: m?.kind === 'group' ? m : m?.back }));
   const done = (msg) => { close(); list.reload(); if (msg) toast(msg); };
   // q = one vendor quotation (from the group screen) or { indent_id } for "Create PO" of the whole quotation
   const onAction = async (kind, q) => {
     if (kind === 'indent') { close(); navigation.navigate('IndentDetail', { id: q.indent_id }); return; }
-    if (kind === 'view') { setModal({ kind: 'view', id: q.id }); return; }
-    if (kind === 'edit') { setModal({ kind: 'form', id: q.id }); return; }
+ if (kind === 'view') { openOver({ kind: 'view', id: q.id }); return; }
+if (kind === 'edit') { openOver({ kind: 'form', id: q.id }); return; }
     if (kind === 'po') { setModal({ kind: 'po', indentId: q.indent_id, quotationId: q.id || undefined }); return; }
     if (kind === 'email') {
       try {
