@@ -53,6 +53,18 @@ const shapeHead = (r) => {
   return { ...o, ...money(o) };
 };
 
+// The stage of one received item, the most urgent first (several GRNs of one PO item: the most urgent one is shown)
+const CHECKS = ['QC_PENDING', 'LAB_FAILED', 'LAB_PENDING', 'LAB_APPROVAL', 'QC_REJECTED', 'LAB_PASSED', 'QC_DONE'];
+function checkOf(x) {
+  if (x.raw_qc_status === 'REJECTED' || x.approval_status === 'REJECTED') return 'QC_REJECTED';
+  if (x.approval_status !== 'APPROVED') return 'QC_PENDING';
+  if (!Number(x.lab_required)) return 'QC_DONE';
+  if (x.result === 'FAIL') return 'LAB_FAILED';
+  if (x.result !== 'PASS') return 'LAB_PENDING';
+  if (x.submit_state == null) return 'LAB_PASSED';
+  if (!x.approved_at) return 'LAB_APPROVAL';
+  return Number(x.qc_approved_qty) > 0 ? 'LAB_PASSED' : 'LAB_FAILED';
+}
 async function loadLines(db, poId) {
   const [rows] = await db.query(
     `SELECT d.*, idd.required_qty AS indent_required_qty, idd.specification, idd.machine_name, idd.machine_model, idd.machine_ref,
@@ -64,7 +76,7 @@ async function loadLines(db, poId) {
        LEFT JOIN (SELECT gd.po_detail_id, SUM(gd.received_qty) AS received, SUM(gd.accepted_qty) AS accepted, SUM(gd.rejected_qty) AS rejected
                     FROM grn_details gd JOIN grn_master gm ON gm.id = gd.grn_id AND gm.status = 'POSTED' GROUP BY gd.po_detail_id) g ON g.po_detail_id = d.id
       WHERE d.po_id = ? ORDER BY d.id`, [poId]);
-  const [[ph]] = await db.query('SELECT i.indent_type FROM purchase_order_master p JOIN indent_master i ON i.id = p.indent_id WHERE p.id = ?', [poId]);   // every raw material PO line needs a lab test before GRN
+  const [[ph]] = await db.query('SELECT i.indent_type FROM purchase_order_master p JOIN indent_master i ON i.id = p.indent_id WHERE p.id = ?', [poId]);   // raw material: GRN -> Quality Check -> lab test (only materials that have one configured)
   const needLab = !!ph && ph.indent_type === 'RAW_MATERIAL';
   const [lt] = await db.query(
     `SELECT po_detail_id, SUM(IF(result = 'PASS', tested_qty - consumed_qty, 0)) AS passed_free,
@@ -72,6 +84,14 @@ async function loadLines(db, poId) {
             SUBSTRING_INDEX(GROUP_CONCAT(IF(result = 'PASS' AND (submit_state IS NULL OR approved_at IS NOT NULL), moisture_pct, NULL) ORDER BY id DESC), ',', 1) AS moisture_pct
        FROM lab_tests WHERE po_id = ? AND stage = 'RAW_MATERIAL' AND is_current = 1 GROUP BY po_detail_id`, [poId]);
   const labBy = new Map(lt.map((x) => [x.po_detail_id, x]));
+  // where the RECEIVED goods of every item are now. Nothing received = no entry, so the PO asks for no test
+  const [recv] = await db.query(
+    `SELECT d.po_detail_id, d.physical_status, d.approval_status, d.raw_qc_status, d.lab_required, x.result, x.submit_state, x.approved_at, x.qc_approved_qty
+       FROM grn_details d JOIN grn_master g ON g.id = d.grn_id AND g.status = 'POSTED'
+       LEFT JOIN lab_tests x ON x.grn_detail_id = d.id AND x.stage = 'RAW_MATERIAL' AND x.is_current = 1
+      WHERE g.po_id = ? AND d.physical_status IS NOT NULL`, [poId]);
+  const checkBy = new Map();
+  recv.forEach((x) => { const c = checkOf(x); const o = checkBy.get(x.po_detail_id); if (o === undefined || CHECKS.indexOf(c) < CHECKS.indexOf(o)) checkBy.set(x.po_detail_id, c); });
   const [comps] = await db.query(
   `SELECT t.po_detail_id, c.test_code, c.results_json FROM lab_tests t JOIN lab_test_components c ON c.test_id = t.id
     WHERE c.result = 'PASS' AND t.id IN (SELECT MAX(id) FROM lab_tests WHERE po_id = ? AND stage = 'RAW_MATERIAL' AND is_current = 1
@@ -92,6 +112,7 @@ const SHOW = { MOISTURE: ['Moisture %', 'moisture_pct'], SIEVE: ['Sieve (BD)', '
     o.lab_required = !!(r.material_id && needLab && !free.has(r.material_id) && !covers.has(r.material_id));
         o.direct_fg = links.get(r.material_id) || null;
     o.is_cover = String(r.material_type || '').toUpperCase() === 'COVER';
+    o.check_status = checkBy.get(r.id) || null;
     o.lab_passed_free = lx ? P.r3(lx.passed_free) : 0;
     o.lab_open_tests = lx ? Number(lx.open_tests) : 0;
     o.lab_failed_tests = lx ? Number(lx.failed_tests) : 0;
@@ -137,17 +158,8 @@ async function list(q) {
   if (q.vendor_id) { where.push('p.vendor_id = ?'); args.push(v.toId(q.vendor_id, 'vendor id')); }
   if (q.indent_id) { where.push('p.indent_id = ?'); args.push(v.toId(q.indent_id, 'indent id')); }
  if (q.receivable === 'true') {
+  // GRN comes first: every approved PO with goods still to come. Quality Check and the lab test are done on the received goods.
   where.push('p.status IN (?)'); args.push(P.PO_RECEIVABLE);
-  // raw material PO: show in GRN only when the lab test is finished and passed
-  where.push(`(i.indent_type <> 'RAW_MATERIAL' OR (
-    NOT EXISTS (SELECT 1 FROM lab_tests lt WHERE lt.po_id = p.id AND lt.stage = 'RAW_MATERIAL' AND lt.is_current = 1
-                AND lt.result IN ('PENDING','HOLD','RETEST_REQUIRED'))
-    AND (
-      EXISTS (SELECT 1 FROM lab_tests lt WHERE lt.po_id = p.id AND lt.stage = 'RAW_MATERIAL' AND lt.is_current = 1
-              AND lt.result = 'PASS' AND lt.tested_qty - lt.consumed_qty > 0)
-      OR NOT EXISTS (SELECT 1 FROM lab_tests lt WHERE lt.po_id = p.id AND lt.stage = 'RAW_MATERIAL' AND lt.is_current = 1)
-    )
-  ))`);
 }
   if (q.payable === 'true') { where.push('p.status IN (?)'); args.push(P.PO_PAYABLE); }
   const w = where.length ? `WHERE ${where.join(' AND ')}` : '';

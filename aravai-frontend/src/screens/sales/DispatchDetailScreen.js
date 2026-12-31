@@ -8,11 +8,9 @@ import { useAuth } from '../../AuthContext';
 import { useUi } from '../../ui';
 import LoadingView from '../../components/LoadingView';
 import EmptyView from '../../components/EmptyView';
-import { DetailHeader, InfoCard, ActionBtn, Pill } from '../../components/DetailLayout';
-import Block from '../../components/purchase/Block';
-import LinesTable from '../../components/purchase/LinesTable';
+import useLayout from '../../hooks/useLayout';
+import { ActionBtn, Pill } from '../../components/DetailLayout';
 import ReasonDialog from '../../components/purchase/ReasonDialog';
-import { Figure } from '../../components/purchase/FormParts';
 import ModalShell from '../../components/ModalShell';
 import FormField from '../../components/FormField';
 import FormRow from '../../components/FormRow';
@@ -23,7 +21,7 @@ import DateField from '../../components/DateField';
 import TimeField from '../../components/TimeField';
 import DocPhotoField from '../../components/DocPhotoField';
 import EwayBillModal from '../../components/sales/EwayBillModal';
-import { salesStatusOf, transportLabel, kgText, lineName, bagText, POD_CONDITIONS, conditionLabel, uploadDispatchPhoto, dispatchPhotoUri } from '../../sales';
+import { salesStatusOf, transportLabel, kgText, bagText, POD_CONDITIONS, conditionLabel, uploadDispatchPhoto, dispatchPhotoUri } from '../../sales';
 import { printChallan, printPod } from '../../salesPrint';
 import { COLORS, money, fmt } from '../../theme';
 
@@ -34,6 +32,8 @@ export default function DispatchDetailScreen({ route, navigation }) {
   const { id } = route.params;
   const { can } = useAuth();
   const { toast } = useUi();
+  const { isPhone, isWide, contentWidth, width, pad } = useLayout();
+  const wide = (isWide ? contentWidth : width) >= 1000;   // customer / vehicle beside the goods; smaller screens: below
   const [d, setD] = useState(null);
   const [error, setError] = useState('');
   const [modal, setModal] = useState(null);
@@ -50,87 +50,152 @@ export default function DispatchDetailScreen({ route, navigation }) {
   if (!d) return <LoadingView />;
   const open = d.status === 'DISPATCHED';
 
-  const actions = (
-    <>
-      {Platform.OS === 'web' && <ActionBtn outline icon="printer" label="Print challan" onPress={() => printChallan(d)} />}
-      {Platform.OS === 'web' && d.status !== 'CANCELLED' && <ActionBtn outline icon="clipboard-check-outline" label="Print POD" onPress={() => printPod(d)} />}
-      {d.status !== 'CANCELLED' && can('sales_dispatch', 'edit') && <ActionBtn outline icon="file-certificate-outline" color={COLORS.info} label={d.eway_no ? 'Edit e-Way Bill' : 'Add e-Way Bill'} onPress={() => setModal('eway')} />}
-      {d.status === 'DELIVERED' && can('sales_dispatch', 'edit') && <ActionBtn outline icon="camera" color={COLORS.ok} label={d.has_pod_photo ? 'Replace POD photo' : 'Add POD photo'} onPress={() => setModal('pod')} />}
-      {d.status === 'DELIVERED' && can('sales_dispatch', 'edit') && <ActionBtn icon="package-variant-closed-check" color={COLORS.ok} label={d.product_received_at ? 'Edit received' : 'Receive product'} onPress={() => setModal('receive')} />}
-      {open && can('sales_dispatch', 'edit') && <ActionBtn icon="check-decagram" color={COLORS.ok} label="Mark delivered" onPress={() => setModal('deliver')} />}
-      {open && can('sales_dispatch', 'edit') && <ActionBtn outline icon="cancel" color={COLORS.danger} label="Cancel" onPress={() => setModal('cancel')} />}
-    </>
+  const edit = can('sales_dispatch', 'edit');
+  const cancelled = d.status === 'CANCELLED'; const delivered = d.status === 'DELIVERED';
+  const web = Platform.OS === 'web';
+  const at = (x) => { const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}:\d{2}))?/.exec(String(x || '')); return m ? `${m[3]}-${m[2]}-${m[1]}${m[4] ? `, ${m[4]}` : ''}` : ''; };
+
+  // the way of the goods: sent -> delivered -> product received
+  const steps = [
+    { icon: 'truck-fast-outline', name: 'Sent', done: true, text: at(d.dispatch_date) },
+    { icon: 'account-check-outline', name: 'Delivered', done: delivered, text: delivered ? at(d.delivered_at) : 'Not yet' },
+    { icon: 'package-variant-closed-check', name: 'Product received', done: !!d.product_received_at, text: d.product_received_at ? at(d.product_received_at) : 'Not yet' },
+  ];
+  const now = steps.findIndex((x) => !x.done);
+  // one sentence + the one button that comes next
+  const say = cancelled ? { bg: COLORS.dangerBg, fg: COLORS.danger, icon: 'cancel', title: 'This challan is cancelled', text: [d.cancelled_by_name, d.cancel_reason].filter(Boolean).join(' · ') }
+    : open ? { bg: COLORS.infoBg, fg: COLORS.info, icon: 'truck-delivery-outline', title: 'Goods are on the way', text: 'When the customer gets the goods, press Mark delivered.', btn: edit && ['Mark delivered', 'check-decagram', 'deliver'] }
+      : !d.product_received_at ? { bg: COLORS.warnBg, fg: COLORS.warn, icon: 'camera-outline', title: 'Delivered. Product photo is left', text: 'Add the photo of the received product.', btn: edit && ['Receive product', 'package-variant-closed-check', 'receive'] }
+        : { bg: COLORS.okBg, fg: COLORS.ok, icon: 'check-circle-outline', title: 'Everything is finished', text: `Received by ${d.received_by || '-'}` };
+
+  const packetsText = (l) => (l.free_qty && l.quantity === l.invoiced_qty ? `${fmt(l.quantity - l.free_qty)} + ${fmt(l.free_qty)} free` : l.quantity !== l.invoiced_qty ? `of ${fmt(l.invoiced_qty)} in the invoice` : '');
+  const goods = (
+    <View style={s.card}>
+      <View style={s.cardH}><Text style={s.cardT}>Goods sent</Text><Text style={s.sub}>{`${d.lines.length} item${d.lines.length === 1 ? '' : 's'}`}</Text></View>
+      {d.lines.map((l) => (
+        <View key={l.id} style={[s.line, isPhone && { flexDirection: 'column', alignItems: 'stretch' }]}>
+          <View style={isPhone ? { marginBottom: 8 } : { flex: 1, minWidth: 0 }}>
+            <Text style={s.name}>{l.product_name}{l.is_free ? ' (Free)' : ''}</Text>
+            <Text style={s.pack}>{`${l.packing_size_label} packet`}{!!l.hsn_code && <Text style={s.sub}>{`   HSN ${l.hsn_code}`}</Text>}</Text>
+          </View>
+          <View style={{ flexDirection: 'row' }}>
+          <View style={[s.col, isPhone ? { flex: 1.3, alignItems: 'flex-start' } : { width: 150 }]}><Text style={s.big}>{fmt(l.quantity)}<Text style={s.unit}> packets</Text></Text>{!!packetsText(l) && <Text style={s.sub}>{packetsText(l)}</Text>}</View>
+          <View style={[s.col, isPhone ? { flex: 1, alignItems: 'flex-start' } : { width: 125 }]}><Text style={s.mid}>{l.pcs_per_bundle ? bagText(l.quantity, l.pcs_per_bundle) : 'Bag size not set'}</Text><Text style={s.sub}>{kgText(l.kg)}</Text></View>
+          <View style={[s.col, isPhone ? { flex: 1 } : { width: 115, justifyContent: 'center' }]}><Text style={s.mid}>{money(l.value)}</Text></View>
+          </View>
+        </View>
+      ))}
+      <View style={s.totalR}>
+        {[['Total packets', fmt(d.total_qty)], ['Total weight', kgText(d.total_kg)], ['Goods value', money(d.dispatch_value)]].map(([k, v], i) => (
+          <View key={k} style={[{ flex: isPhone && i === 2 ? 1.5 : 1, minWidth: 0 }, i > 0 && s.totalLine]}><Text style={s.sub}>{k}</Text><Text style={[s.totalV, isPhone && { fontSize: 15.5 }]} numberOfLines={1} adjustsFontSizeToFit>{v}</Text></View>
+        ))}
+      </View>
+    </View>
   );
 
-  const cols = [
-    { key: 'p', label: 'Product', flex: 2, width: 170, render: (l) => <View><Text style={s.item}>{lineName(l)}</Text><Text style={s.sub}>{`${l.sku_code}${l.hsn_code ? ` · HSN ${l.hsn_code}` : ''}${l.free_qty ? ` · invoice has ${l.free_qty} free` : ''}`}</Text></View> },
-    { key: 'invoiced_qty', label: 'Invoiced', flex: 0.8, width: 80, align: 'right' },
-    { key: 'quantity', label: 'Sent now', flex: 0.8, width: 80, align: 'right', bold: true },
-    { key: 'bags', label: 'Bags', flex: 1.2, width: 130, align: 'right', render: (l) => (l.pcs_per_bundle ? bagText(l.quantity, l.pcs_per_bundle) : 'Bag size not set') },
-    { key: 'kg', label: 'Weight', flex: 0.9, width: 90, align: 'right', render: (l) => kgText(l.kg) },
-    { key: 'value', label: 'Value', flex: 1, width: 100, align: 'right', render: (l) => money(l.value) },
-  ];
+  const Info = (icon, label, value, add) => (
+    <View key={label} style={s.info}>
+      <View style={s.infoI}><MCI name={icon} size={18} color={value ? COLORS.info : COLORS.greyLight} /></View>
+      <View style={{ flex: 1, minWidth: 0 }}><Text style={s.sub}>{label}</Text><Text style={[s.infoV, !value && { color: COLORS.grey, fontWeight: '600' }]}>{value || 'Not added'}</Text></View>
+      {!!add && <Pressable onPress={add[1]} accessibilityRole="button" accessibilityLabel={add[2]} style={({ hovered }) => [s.add, hovered && { borderColor: COLORS.primary }]}><Text style={s.addT}>{add[0]}</Text></Pressable>}
+    </View>
+  );
+  const showIf = (icon, label, value) => (value ? Info(icon, label, value) : null);   // shown only when there is something
+  const result = delivered && (
+        <View style={s.card}>
+          <Text style={[s.cardT, { marginBottom: 6 }]}>Delivery result</Text>
+          {Info('account-check-outline', 'Received by', d.received_by)}
+          {Info('clipboard-check-outline', 'Condition', conditionLabel(d.pod_condition))}
+          {Info('package-variant-closed', 'Packets received', d.received_qty === null ? '' : `${fmt(d.received_qty)} of ${fmt(d.total_qty)}`)}
+          {Info('cash', 'Payment at delivery', d.receipt_no ? `${money(d.receipt_amount)} · ${modeLabel(d.receipt_mode)}\n${d.receipt_no}${d.receipt_status === 'CANCELLED' ? ' (cancelled)' : ''}` : 'No payment taken')}
+          {Info('camera-outline', 'Signed copy (POD)', d.has_pod_photo ? 'Photo saved' : '', edit ? [d.has_pod_photo ? 'Replace' : 'Add', () => setModal('pod'), 'POD photo'] : null)}
+        </View>
+  );
+  const side = (
+    <View style={wide ? { width: 350 } : null}>
+      <View style={s.card}>
+        <Text style={[s.cardT, { marginBottom: 6 }]}>Where and how</Text>
+        {Info('map-marker-outline', 'Deliver to', [d.customer_name, d.delivery_address].filter(Boolean).join('\n'))}
+        {Info('truck-outline', `Vehicle (${transportLabel(d.transport_mode)})`, d.vehicle_no)}
+        {Info('account-outline', 'Driver', [d.driver_name, d.driver_mobile].filter(Boolean).join(' · '))}
+        {showIf('ticket-outline', 'LR / docket no', d.lr_no)}
+        {Info('file-certificate-outline', 'e-Way Bill', d.eway_no ? `${d.eway_no}\nValid until ${at(d.eway_valid_until)}` : '', !cancelled && edit ? [d.eway_no ? 'Edit' : 'Add', () => setModal('eway'), `${d.eway_no ? 'Edit' : 'Add'} e-Way Bill`] : null)}
+        {Info('file-document-outline', 'Invoice', d.invoice_no, can('sales_invoice', 'view') ? ['Open', () => navigation.navigate('InvoiceDetail', { id: d.invoice_id }), `Open invoice ${d.invoice_no}`] : null)}
+        {showIf('note-text-outline', 'Remarks', d.remarks)}
+        <Text style={[s.sub, { marginTop: 10 }]}>{`Made by ${d.created_by_name}, ${at(d.created_at)}`}</Text>
+      </View>
+    </View>
+  );
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
-      <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
-        <DetailHeader color={COLORS.info} tile={<MCI name="truck-delivery-outline" size={30} color={COLORS.info} />}
-          title={d.dispatch_no} subtitle={`${d.customer_name} · ${d.dispatch_date} · invoice ${d.invoice_no}`}
-          pills={<>{pill(salesStatusOf('dispatch', d.status))}<Pill text={transportLabel(d.transport_mode)} color={COLORS.grey} bg={`${COLORS.grey}1A`} /></>}
-          actions={actions} />
+      <ScrollView contentContainerStyle={{ padding: pad, paddingBottom: 40 }}>
+        <View style={s.page}>
+          {/* number, state, print */}
+          <View style={[s.head, isPhone && { flexDirection: 'column', alignItems: 'stretch' }]}>
+            <View style={{ flex: isPhone ? undefined : 1, minWidth: 0 }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}><Text style={[s.no, isPhone && { fontSize: 22 }]}>{d.dispatch_no}</Text>{pill(salesStatusOf('dispatch', d.status))}</View>
+              <Text style={s.who}>{d.customer_name}</Text>
+            </View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: isPhone ? 12 : 0 }}>
+              {web && <ActionBtn outline icon="printer" label="Print challan" onPress={() => printChallan(d)} />}
+              {web && !cancelled && <ActionBtn outline icon="clipboard-check-outline" label="Print POD" onPress={() => printPod(d)} />}
+              {delivered && !!d.product_received_at && edit && <ActionBtn outline icon="package-variant-closed-check" color={COLORS.ok} label="Edit received" onPress={() => setModal('receive')} />}
+              {open && edit && <ActionBtn outline icon="cancel" color={COLORS.danger} label="Cancel" onPress={() => setModal('cancel')} />}
+            </View>
+          </View>
 
-        {d.eway_expired && (
-          <Block title="E-WAY BILL EXPIRED">
+          {d.eway_expired && (
             <View style={s.expired}>
               <MCI name="alert-circle" size={18} color={COLORS.danger} />
-              <Text style={s.expiredText}>{`e-Way Bill ${d.eway_no} was valid until ${d.eway_valid_until} and the goods are not marked delivered.`}</Text>
+              <Text style={s.expiredText}>{`e-Way Bill ${d.eway_no} was valid until ${at(d.eway_valid_until)} and the goods are not marked delivered.`}</Text>
             </View>
-          </Block>
-        )}
-        <Block title="THIS CHALLAN">
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -4 }}>
-            <Figure label="Packets" value={fmt(d.total_qty)} />
-            <Figure label="Weight" value={kgText(d.total_kg)} />
-            <Figure label="Goods value" value={money(d.dispatch_value)} />
-            {d.receipt_no && <Figure label="Collected at delivery" value={money(d.receipt_amount)} color={COLORS.ok} />}
-          </View>
-        </Block>
+          )}
 
-        <Block title={`GOODS (${d.lines.length})`}>
-          <LinesTable columns={cols} rows={d.lines} />
-        </Block>
-
-        <InfoCard title="DELIVERY" rows={[
-          { label: 'Deliver to', value: d.delivery_address },
-          { label: 'Vehicle', value: d.vehicle_no },
-          { label: 'Driver', value: [d.driver_name, d.driver_mobile].filter(Boolean).join(' · ') },
-          { label: 'LR / docket no', value: d.lr_no },
-          { label: 'Delivered', value: d.status === 'DELIVERED' ? `${String(d.delivered_at || '').slice(0, 16)} · received by ${d.received_by || '-'}` : null },
-          { label: 'Product received', value: d.product_received_at ? String(d.product_received_at).slice(0, 16) : null },
-          { label: 'Condition', value: conditionLabel(d.pod_condition) },
-          { label: 'Packets received', value: d.received_qty === null ? null : `${fmt(d.received_qty)} of ${fmt(d.total_qty)}` },
-          { label: 'e-Way Bill', value: d.eway_no ? `${d.eway_no} · ${d.eway_date} · valid until ${d.eway_valid_until}` : null },
-          { label: 'Payment at delivery', value: d.receipt_no ? `${d.receipt_no} · ${money(d.receipt_amount)} · ${modeLabel(d.receipt_mode)}${d.receipt_status === 'CANCELLED' ? ' (cancelled)' : ''}` : null },
-          { label: 'Remarks', value: d.remarks },
-          { label: 'Created by', value: `${d.created_by_name} · ${String(d.created_at).slice(0, 16)}` },
-          { label: 'Cancelled', value: d.status === 'CANCELLED' ? `${d.cancelled_by_name || ''} · ${d.cancel_reason || ''}` : null },
-        ]} />
-        {(d.has_pod_photo || d.has_eway_photo || d.has_receive_photo) && (
-          <Block title="DOCUMENTS">
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
-              {d.has_pod_photo && <DocPhoto label="Signed proof of delivery" uri={dispatchPhotoUri(d.id, 'pod', ver)} />}
-              {d.has_receive_photo && <DocPhoto label="Received product" uri={dispatchPhotoUri(d.id, 'receive', ver)} />}
-              {d.has_eway_photo && <DocPhoto label="e-Way Bill" uri={dispatchPhotoUri(d.id, 'eway', ver)} />}
+          {/* where the goods are now, and what to do next */}
+          <View style={s.card}>
+            {!cancelled && (
+              <View style={s.track}>
+                {steps.map((x, i) => {
+                  const color = x.done ? COLORS.ok : i === now ? COLORS.info : COLORS.greyLight;
+                  return (
+                    <React.Fragment key={x.name}>
+                      {i > 0 && <View style={[s.road, x.done && { backgroundColor: COLORS.ok }]} />}
+                      <View style={[s.step, isPhone && { width: 92 }]}>
+                        <View style={[s.dot, { borderColor: color }, x.done && { backgroundColor: color }]}><MCI name={x.done ? 'check' : x.icon} size={22} color={x.done ? '#fff' : color} /></View>
+                        <Text style={[s.stepN, !x.done && i !== now && { color: COLORS.grey }]} numberOfLines={2}>{x.name}</Text>
+                        <Text style={[s.sub, { textAlign: 'center' }]}>{x.text}</Text>
+                      </View>
+                    </React.Fragment>
+                  );
+                })}
+              </View>
+            )}
+            <View style={[s.say, { backgroundColor: say.bg }]}>
+              <MCI name={say.icon} size={26} color={say.fg} />
+              <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 200 }}><Text style={[s.sayT, { color: say.fg }]}>{say.title}</Text>{!!say.text && <Text style={s.sayS}>{say.text}</Text>}</View>
+              {!!say.btn && <ActionBtn icon={say.btn[1]} color={COLORS.ok} label={say.btn[0]} onPress={() => setModal(say.btn[2])} />}
             </View>
-          </Block>
-        )}
-        {can('sales_invoice', 'view') && (
-          <View style={{ alignItems: 'center', marginBottom: 12 }}>
-            <Pressable onPress={() => navigation.navigate('InvoiceDetail', { id: d.invoice_id })} style={s.link}>
-              <MCI name="file-document-outline" size={16} color={COLORS.primary} /><Text style={s.linkText}>Open invoice {d.invoice_no}</Text>
-            </Pressable>
           </View>
-        )}
+
+          <View style={wide && { flexDirection: 'row', gap: 16, alignItems: 'flex-start' }}>
+            <View style={wide && { flex: 1, minWidth: 0 }}>
+              {goods}
+              {result}
+              {(d.has_pod_photo || d.has_eway_photo || d.has_receive_photo) && (
+                <View style={s.card}>
+                  <Text style={[s.cardT, { marginBottom: 12 }]}>Photos</Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+                    {d.has_pod_photo && <DocPhoto label="Signed proof of delivery" uri={dispatchPhotoUri(d.id, 'pod', ver)} />}
+                    {d.has_receive_photo && <DocPhoto label="Received product" uri={dispatchPhotoUri(d.id, 'receive', ver)} />}
+                    {d.has_eway_photo && <DocPhoto label="e-Way Bill" uri={dispatchPhotoUri(d.id, 'eway', ver)} />}
+                  </View>
+                </View>
+              )}
+            </View>
+            {side}
+          </View>
+        </View>
       </ScrollView>
 
       <DeliverModal visible={modal === 'deliver'} d={d} canCollect={can('customer_receipt', 'create')} onDismiss={close}
@@ -293,10 +358,37 @@ function DeliverModal({ visible, d, canCollect, onDismiss, onSaved }) {
 }
 
 const s = StyleSheet.create({
-  expired: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.dangerBg, borderRadius: 12, padding: 12 },
+  expired: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.dangerBg, borderRadius: 12, padding: 12, marginBottom: 16 },
   expiredText: { flex: 1, marginLeft: 8, color: COLORS.danger, fontWeight: '700' },
-  item: { fontSize: 13.5, fontWeight: '800', color: COLORS.text },
-  sub: { fontSize: 12, color: COLORS.grey, fontWeight: '600', marginTop: 1 },
-  link: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 10, backgroundColor: COLORS.primarySoft },
-  linkText: { color: COLORS.primary, fontWeight: '800', marginLeft: 6 },
+  page: { width: '100%' },
+  head: { flexDirection: 'row', alignItems: 'center', marginBottom: 16, gap: 12 },
+  no: { fontSize: 26, fontWeight: '900', color: COLORS.text, letterSpacing: -0.4 },
+  who: { fontSize: 15, fontWeight: '700', color: COLORS.textSoft, marginTop: 3 },
+  card: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 16, backgroundColor: '#fff', padding: 18, marginBottom: 16 },
+  cardH: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 },
+  cardT: { fontSize: 16.5, fontWeight: '800', color: COLORS.text },
+  sub: { fontSize: 12.5, color: COLORS.grey, fontWeight: '600', marginTop: 1 },
+  track: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'center', marginTop: 4, marginBottom: 18 },
+  step: { width: 140, alignItems: 'center' },
+  stepN: { fontSize: 14, fontWeight: '800', color: COLORS.text, marginTop: 7, textAlign: 'center' },
+  dot: { width: 46, height: 46, borderRadius: 23, borderWidth: 2, alignItems: 'center', justifyContent: 'center', backgroundColor: '#fff' },
+  road: { flex: 1, maxWidth: 240, height: 3, borderRadius: 2, backgroundColor: COLORS.border, marginTop: 22, marginHorizontal: -26 },
+  say: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12, borderRadius: 13, paddingHorizontal: 16, paddingVertical: 13 },
+  sayT: { fontSize: 16, fontWeight: '800' },
+  sayS: { fontSize: 13.5, fontWeight: '600', color: COLORS.textSoft, marginTop: 1 },
+  line: { flexDirection: 'row', alignItems: 'center', paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: COLORS.line },
+  name: { fontSize: 15.5, fontWeight: '800', color: COLORS.text },
+  pack: { fontSize: 13.5, fontWeight: '800', color: COLORS.primary, marginTop: 2 },
+  col: { alignItems: 'flex-end' },
+  big: { fontSize: 18, fontWeight: '900', color: COLORS.text, fontVariant: ['tabular-nums'] },
+  mid: { fontSize: 14.5, fontWeight: '800', color: COLORS.text, fontVariant: ['tabular-nums'] },
+  unit: { fontSize: 12.5, fontWeight: '600', color: COLORS.grey },
+  totalR: { flexDirection: 'row', backgroundColor: COLORS.surface2, borderRadius: 13, paddingVertical: 13, paddingHorizontal: 16, marginTop: 16 },
+  totalLine: { borderLeftWidth: 1, borderLeftColor: COLORS.border, paddingLeft: 14, marginLeft: 8 },
+  totalV: { fontSize: 20, fontWeight: '900', color: COLORS.text, marginTop: 2, fontVariant: ['tabular-nums'] },
+  info: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: COLORS.line },
+  infoI: { width: 34, height: 34, borderRadius: 10, backgroundColor: COLORS.surface2, alignItems: 'center', justifyContent: 'center', marginRight: 12 },
+  infoV: { fontSize: 14.5, fontWeight: '800', color: COLORS.text, marginTop: 1 },
+  add: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 9, paddingHorizontal: 13, paddingVertical: 7, marginLeft: 8 },
+  addT: { fontSize: 13, fontWeight: '800', color: COLORS.primary },
 });

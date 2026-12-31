@@ -27,6 +27,11 @@ const RECEIVABLE = ['APPROVED', 'ISSUED', 'PARTIALLY_RECEIVED'];
 const PAYABLE = [...RECEIVABLE, 'COMPLETED', 'CLOSED'];
 const MAILABLE = ['APPROVED', 'ISSUED', 'PARTIALLY_RECEIVED', 'COMPLETED'];
 const TONE_COLOR = { ok: COLORS.ok, warn: COLORS.warn, danger: COLORS.danger, green: COLORS.green, primary: COLORS.primary, grey: COLORS.grey, info: COLORS.info };
+const CHECK = {
+  QC_PENDING: ['warn', 'Quality check'], QC_REJECTED: ['danger', 'QC rejected'], QC_DONE: ['ok', 'QC done'],
+  LAB_PENDING: ['info', 'Lab test'], LAB_APPROVAL: ['info', 'Lab approval'], LAB_PASSED: ['ok', 'Lab passed'], LAB_FAILED: ['danger', 'Lab failed'],
+};
+
 const pill = (st) => <Pill key={st.label} text={st.label} color={TONE_COLOR[st.tone]} bg={`${TONE_COLOR[st.tone]}1A`} />;
 
 export default function PurchaseOrderDetailScreen({ route, navigation }) {
@@ -77,6 +82,7 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
       {p.status === 'PENDING_APPROVAL' && can('purchase_order', 'approve') && <ActionBtn outline icon="close-octagon" color={COLORS.danger} label="Reject" onPress={() => decide(false)} />}
       {p.status === 'PENDING_APPROVAL' && can('purchase_order', 'approve') && <ActionBtn icon="check-decagram" color={COLORS.ok} label="Approve" onPress={() => decide(true)} />}
     {RECEIVABLE.includes(p.status) && can('grn', 'create') && <ActionBtn icon="truck-check-outline" color={COLORS.green} label={isPhone ? 'Receive' : 'Receive Goods'} onPress={() => setModal({ kind: 'grn' })} />}
+
       {live && p.outstanding > 0 && can('vendor_payment', 'create') && <ActionBtn outline icon="cash-plus" color={COLORS.green} label={isPhone ? 'Pay' : 'Record Payment'} onPress={() => setModal({ kind: 'pay' })} />}
       {RECEIVABLE.includes(p.status) && can('purchase_order', 'edit') && (
         <ActionBtn outline icon="lock-check" color={COLORS.grey} label={isPhone ? 'Close' : 'Close (short)'} onPress={() => ask({ title: 'Close this PO?', message: 'Use this when the rest will not be delivered. The quantity not received goes back to the indent, and only the accepted goods are payable.', required: true, label: 'Reason', confirmText: 'Close PO', color: COLORS.grey, icon: 'lock-check', run: (t) => api.patch(`/purchase/orders/${id}/close`, { reason: t }), msg: 'PO closed' })} />
@@ -96,10 +102,13 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
     { key: 'accepted_qty', label: 'Accepted', flex: 1, width: 85, align: 'right', render: (l) => qtyText(l.accepted_qty), color: (l) => (l.accepted_qty > 0 ? COLORS.ok : COLORS.text) },
     { key: 'rejected_qty', label: 'Rejected', flex: 1, width: 85, align: 'right', render: (l) => qtyText(l.rejected_qty), color: (l) => (l.rejected_qty > 0 ? COLORS.danger : COLORS.text) },
     { key: 'pending_qty', label: 'Pending', flex: 1, width: 85, align: 'right', bold: true, render: (l) => qtyText(l.pending_qty), color: (l) => (l.pending_qty > 0 ? COLORS.warn : COLORS.ok) },
+      // empty until goods are received: GRN first, then Quality Check, then the lab test
+    p.lines.some((l) => l.check_status) && { key: 'check', label: 'Quality / Lab', flex: 1.6, width: 160, render: (l) => (CHECK[l.check_status] ? <Badge tone={CHECK[l.check_status][0]} text={CHECK[l.check_status][1]} /> : '-') },
+
     { key: 'rate', label: 'Rate', flex: 1, width: 90, align: 'right', render: (l) => money(l.rate) },
     { key: 'tax', label: 'Disc / GST', flex: 1, width: 90, align: 'right', render: (l) => `${l.discount_percent ? `${l.discount_percent}% / ` : ''}${l.gst_percent}%` },
     { key: 'line_total', label: 'Total', flex: 1.2, width: 110, align: 'right', bold: true, render: (l) => money(l.line_total) },
-  ];
+  ].filter(Boolean);
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bg }}>
@@ -199,7 +208,8 @@ export default function PurchaseOrderDetailScreen({ route, navigation }) {
 
       <PurchaseOrderFormModal visible={modal?.kind === 'edit'} id={id} onDismiss={close} onSaved={() => done('PO saved and sent for approval')} />
       <GrnFormModal visible={modal?.kind === 'grn'} poId={id} onDismiss={close}
-        onSaved={(g) => done(g.low_stock_alerts?.length ? g.low_stock_alerts[0] : `${g.grn_no} saved${g.stock_updated ? ', stock updated' : ''}${g.qc_pending ? ', tested material waits for final QC' : ''}`)} />
+      onSaved={(g) => done(g.low_stock_alerts?.length ? g.low_stock_alerts[0] : `${g.grn_no} saved${g.stock_updated ? ', stock updated' : ''}${g.qc_pending ? '. Next: Quality Check' : ''}`)} />
+
       <PaymentFormModal visible={modal?.kind === 'pay'} poId={id} onDismiss={close} onSaved={(x) => done(`${x.payment_no} saved. Approval 1 is next`)} />
       <ReasonDialog visible={modal?.kind === 'reason'} title={modal?.title} message={modal?.message} label={modal?.label} required={modal?.required}
         confirmText={modal?.confirmText} color={modal?.color} icon={modal?.icon} onDismiss={close}

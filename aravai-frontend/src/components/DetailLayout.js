@@ -7,7 +7,8 @@ import Container from './Container';
 import useLayout from '../hooks/useLayout';
 import { COLORS, FONT, SHADOW, VIEW } from '../theme';
 
-export const DETAIL_W = 1100; // detail pages: same width for the header and every section
+// Detail pages use the whole width, like the list pages. For a limit on every detail page put a smaller number here (it was 1100)
+export const DETAIL_W = 4000;
 
 export const Pill = ({ text, color, bg }) => (
   <View style={{ backgroundColor: bg, borderRadius: 7, paddingHorizontal: 9, paddingVertical: 3, marginRight: 6, marginBottom: 4, borderWidth: 1, borderColor: `${color}26` }}>
@@ -54,7 +55,7 @@ export function DetailHeader({ color = COLORS.primary, tile, title, subtitle, pi
 // Card of label/value rows (2-3 columns on wide screens)
 export function InfoCard({ title, rows }) {
   const { isWide, width, pad } = useLayout();
-  const cols = width >= 1300 ? 3 : isWide ? 2 : 1;
+  const cols = width >= 1700 ? 4 : width >= 1300 ? 3 : isWide ? 2 : 1;
   return (
     <Container maxWidth={DETAIL_W}>
       <FadeIn delay={80} style={[s.info, SHADOW.sm, { marginHorizontal: pad }]}>

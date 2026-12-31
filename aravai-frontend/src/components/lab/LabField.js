@@ -4,7 +4,7 @@ import { Text } from 'react-native-paper';
 import { COLORS } from '../../theme';
 
 // One reading of a lab test: name on top, a big box to type in, the unit inside the box. numeric = digits and one dot only (same rule as FormField).
-export default function LabField({ label, hint, unit, value, onChangeText, editable = true, numeric, style, ...rest }) {
+export default function LabField({ label, hint, unit, value, onChangeText, editable = true, numeric, style, compact, ...rest }) {
   const [focus, setFocus] = useState(false);
   const handle = (t) => {
     if (!numeric) return onChangeText(t);
@@ -15,13 +15,13 @@ export default function LabField({ label, hint, unit, value, onChangeText, edita
   };
   return (
     <View style={[s.wrap, style]}>
-      <Text style={s.label}>{label}</Text>
-      <View style={[s.box, !editable && { backgroundColor: COLORS.surface2 }, focus && editable && { borderColor: COLORS.primary }]}>
+      <Text style={[s.label, compact && { fontSize: 12, marginBottom: 4 }]}>{label}</Text>
+      <View style={[s.box, compact && { height: 42 }, !editable && { backgroundColor: COLORS.surface2 }, focus && editable && { borderColor: COLORS.primary }]}>
         <TextInput value={value} onChangeText={handle} onFocus={() => setFocus(true)} onBlur={() => setFocus(false)} editable={editable} keyboardType={numeric ? 'decimal-pad' : 'default'} accessibilityLabel={label}
-          placeholder={numeric && editable ? '0' : undefined} placeholderTextColor={COLORS.greyLight} selectTextOnFocus={!!numeric} style={[s.input, rest.multiline && s.text]} {...rest} />
-        {!!unit && <Text style={s.unit}>{unit}</Text>}
+          placeholder={numeric && editable ? '0' : undefined} placeholderTextColor={COLORS.greyLight} selectTextOnFocus={!!numeric} style={[s.input, rest.multiline && s.text, compact && { fontSize: rest.multiline ? 13 : 14.5 }, compact && rest.multiline && { paddingTop: 11 }]} {...rest} />
+        {!!unit && <Text style={[s.unit, compact && { fontSize: 12 }]}>{unit}</Text>}
       </View>
-      {!!hint && <Text style={s.hint}>{hint}</Text>}
+      {!!hint && <Text style={[s.hint, compact && { fontSize: 11 }]}>{hint}</Text>}
     </View>
   );
 }

@@ -11,7 +11,7 @@ import { FIELD } from '../components/FormField';
 import { COLORS, FONT, SHADOW } from '../theme';
 
 const BG = require('../../assets/login-bg.jpg');
-const LOGO = require('../../assets/chilli-logo.png');
+const LOGO = require('../../assets/aravai-logo.png');
 
 const POINTS = [
   ['cart-outline', 'Purchase to payment', 'Indent, quotation, PO, GRN and vendor payments in one flow'],
@@ -42,9 +42,9 @@ export default function LoginScreen() {
     <View style={{ width: '100%', maxWidth: 400, alignSelf: 'center' }}>
       {wide && (
         <View style={s.brandRow}>
-          <LinearGradient colors={['#F4B740', '#D8461B']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.logo}>
-            <Image source={LOGO} style={{ width: 28, height: 28 }} resizeMode="contain" />
-          </LinearGradient>
+          <View style={s.logo}>
+            <Image source={LOGO} style={{ width: 64, height: 41 }} resizeMode="contain" />
+          </View>
           <View>
             <Text style={s.brandName}>Aravai Masala</Text>
             <Text style={s.brandSub}>Manufacturing Suite</Text>
@@ -133,9 +133,9 @@ export default function LoginScreen() {
         <Image source={BG} resizeMode="cover" style={StyleSheet.absoluteFill} />
         <LinearGradient colors={['rgba(23,17,14,0.2)', 'rgba(23,17,14,0.85)']} style={StyleSheet.absoluteFill} />
         <View style={s.mBrand}>
-          <LinearGradient colors={['#F4B740', '#D8461B']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={[s.logo, { width: 52, height: 52, borderRadius: 16 }]}>
-            <Image source={LOGO} style={{ width: 34, height: 34 }} resizeMode="contain" />
-          </LinearGradient>
+          <View style={[s.logo, { width: 110, height: 72, borderRadius: 16, marginRight: 0 }]}>
+            <Image source={LOGO} style={{ width: 96, height: 61 }} resizeMode="contain" />
+          </View>
           <Text style={[s.brandName, { color: '#fff', fontSize: 24, marginTop: 12 }]}>Aravai Masala</Text>
           <Text style={[s.brandSub, { color: 'rgba(255,255,255,0.8)', fontSize: 13 }]}>Manufacturing Suite</Text>
         </View>
@@ -164,7 +164,7 @@ const s = StyleSheet.create({
   panel: { flex: 1, backgroundColor: '#fff', maxWidth: 620 },
   copy: { textAlign: 'center', color: COLORS.greyLight, fontSize: 12, paddingBottom: 20 },
   brandRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 40 },
-  logo: { width: 44, height: 44, borderRadius: 13, alignItems: 'center', justifyContent: 'center', marginRight: 12 },
+  logo: { width: 72, height: 48, borderRadius: 10, backgroundColor: '#fff', borderWidth: 1, borderColor: COLORS.border, alignItems: 'center', justifyContent: 'center', marginRight: 12 },
   brandName: { fontFamily: FONT.display, fontSize: 18, fontWeight: '800', color: COLORS.text, letterSpacing: -0.3 },
   brandSub: { fontSize: 12.5, color: COLORS.grey, fontWeight: '500' },
   h1: { fontFamily: FONT.display, fontSize: 30, fontWeight: '800', color: COLORS.text, letterSpacing: -0.8 },

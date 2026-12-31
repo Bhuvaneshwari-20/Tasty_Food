@@ -10,7 +10,7 @@ import { ICON } from '../icons';
 import { SIDEBAR_W } from '../hooks/useLayout';
 import { COLORS, FONT, GRADIENT_INK } from '../theme';
 
-const LOGO = require('../../assets/chilli-logo.png');
+const LOGO = require('../../assets/aravai-logo.png');
 const SAFFRON = COLORS.accent;
 
 // Desktop navigation: warm-ink panel, brand, quick filter, collapsible groups (the one holding the open page
@@ -62,9 +62,9 @@ export default function Sidebar({ navRef, current }) {
       <View pointerEvents="none" style={s.glow} />
 
       <View style={s.brand}>
-        <LinearGradient colors={['#F4B740', '#D8461B']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.logo}>
-          <Image source={LOGO} style={{ width: 26, height: 26 }} resizeMode="contain" />
-        </LinearGradient>
+        <View style={s.logo}>
+          <Image source={LOGO} style={{ width: 50, height: 32 }} resizeMode="contain" />
+        </View>
         <View style={{ flex: 1 }}>
           <Text style={s.brandName}>Aravai Masala</Text>
           <Text style={s.brandSub}>Manufacturing Suite</Text>
@@ -134,7 +134,7 @@ const s = StyleSheet.create({
   wrap: { width: SIDEBAR_W, overflow: 'hidden', borderRightWidth: 1, borderRightColor: '#000' },
   glow: { position: 'absolute', top: -120, left: -60, width: 260, height: 260, borderRadius: 130, backgroundColor: 'rgba(233,162,31,0.10)' },
   brand: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingTop: 20, paddingBottom: 16 },
-  logo: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginRight: 12 },
+  logo: { width: 58, height: 40, borderRadius: 10, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', marginRight: 12 },
   brandName: { fontFamily: FONT.display, color: '#fff', fontWeight: '800', fontSize: 16, letterSpacing: -0.2 },
   brandSub: { color: COLORS.inkMute, fontSize: 11.5, fontWeight: '600', marginTop: 1 },
   search: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 14, marginBottom: 8, height: 38, borderRadius: 10, paddingHorizontal: 11,

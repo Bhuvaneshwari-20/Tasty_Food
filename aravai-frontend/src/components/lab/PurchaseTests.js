@@ -4,7 +4,7 @@
 //   Sieve tab = the Sieve Analysis worksheet with ONE extra column "BD (Bulk Density)": one value typed by the lab and
 //   saved with the Sieve Test. There is no separate Bulk Density form or tab any more (older Bulk Density records are still shown, read-only).
 //   With Moisture configured, the Sieve tab opens when the Moisture Test is complete (PASS / FAIL).
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { View, Pressable, StyleSheet } from 'react-native';
 import { Text, Button } from 'react-native-paper';
 import { MaterialCommunityIcons as MCI } from '@expo/vector-icons';
@@ -101,7 +101,7 @@ export default function PurchaseTests({ t, editable, onUpdated, onTemplate, onUp
   const [matCode, setMatCode] = useState('');   // the Material Code typed by the lab (one for the whole test record)
   const [res, setRes] = useState({});
   const [obs, setObs] = useState({});
-  const [tab, setTab] = useState(null);
+  const justSaved = useRef(null);   // the section just saved; typed values of the other sections are kept
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState('');
   const [base, setBase] = useState({});   // what each step looked like when it was last saved: an unchanged finished step is not saved again
@@ -128,33 +128,37 @@ export default function PurchaseTests({ t, editable, onUpdated, onTemplate, onUp
       res: Object.fromEntries(ORDER.map((c) => [c, stateOf(c)])),
       obs: Object.fromEntries(ORDER.map((c) => [c, (saved[c] && saved[c].observations) || ''])),
     };
-    setMoist(now.moist); setSpecial(now.special); setSieve(now.sieve); setBdVal(now.bdVal); setMatCode(now.matCode); setRes(now.res); setObs(now.obs);
+    const same = base.id === t.id;
+    const pick = (code, cur, old, server) => (same && justSaved.current !== code && differs(cur, old) ? cur : server);
+    const each = (cur, old, server) => Object.fromEntries(ORDER.map((c) => [c, pick(c, cur[c], (old || {})[c], server[c])]));
+    setMoist((p) => pick('MOISTURE', p, base.moist, now.moist));
+    setSpecial((p) => Object.fromEntries(SPECIAL.map((c) => [c, pick(c, p[c], (base.special || {})[c], now.special[c])])));
+    setSieve((p) => pick('SIEVE', p, base.sieve, now.sieve));
+    setBdVal((p) => pick('SIEVE', p, base.bdVal, now.bdVal));
+    setMatCode((p) => pick('CODE', p, base.matCode, now.matCode));
+    setRes((p) => each(p, base.res, now.res));
+    setObs((p) => each(p, base.obs, now.obs));
+    justSaved.current = null;
     setBase(now);
     setErr('');
-    // opened: the first test still to do, or the final approval when nothing is left to do (also after a retest, which is a new attempt)
-    setTab((cur) => (cur && base.id === t.id && (cur === 'FINAL' || active.includes(cur)) ? cur : active.find((c) => stateOf(c) === 'PENDING') || 'FINAL'));
   }, [t.id, t.components, t.selected_tests, t.actual_material_code]); // eslint-disable-line
 
-  const run = async (key, fn) => { setBusy(key); setErr(''); let x = null; try { x = (await fn()).data.data; onUpdated(x); } catch (e) { setErr(errMsg(e)); } setBusy(''); return x; };
+  const run = async (key, fn) => { setBusy(key); setErr(''); justSaved.current = key; let x = null; try { x = (await fn()).data.data; onUpdated(x); } catch (e) { justSaved.current = null; setErr(errMsg(e)); } setBusy(''); return x; };
   const put = (code, payload) => api.put(`/lab-tests/${t.id}/results`, { material_code: matCode.trim(), components: { [code]: payload } });
   const saveCode = () => run('CODE', () => api.put(`/lab-tests/${t.id}/results`, { material_code: matCode.trim() }));
   const differs = (a, b) => JSON.stringify(a) !== JSON.stringify(b);
   const sheetChanged = differs([sieve, bdVal], [base.sieve, base.bdVal]);
   const changed = (code) => differs([res[code], obs[code], matCode], [(base.res || {})[code], (base.obs || {})[code], base.matCode])
     || (code === 'MOISTURE' ? differs(moist, base.moist) : code === 'SIEVE' ? sheetChanged : differs(special[code], (base.special || {})[code]));
-  const after = (code) => active[active.indexOf(code) + 1] || 'FINAL';
-  // Save of the open step. PASS = go on to the next step; a failed material goes to the last step (Retest is there); not finished = stay here.
+  // Save of one section
   const saveTab = async (code) => {
-    const x = await run(code, async () => {
+    await run(code, async () => {
       const result = { result: res[code], observations: obs[code] || undefined };
       if (code === 'MOISTURE') return put(code, { inputs: moist, ...result });
       if (code !== 'SIEVE') return put(code, { inputs: special[code], ...result });
       const sheet = sheetChanged ? await put(code, { section: 'SIEVE', inputs: { sieve, bd: bdVal } }) : null;   // worksheet + BD column first, then the result
       return sheet && res[code] === 'PENDING' && !differs([res[code], obs[code]], [base.res[code], base.obs[code]]) ? sheet : put(code, { ...result, inputs: {} });
     });
-    if (!x) return;
-    if (['FAIL', 'RETEST_REQUIRED'].includes(x.result)) setTab('FINAL');
-    else if (res[code] === 'PASS') setTab(after(code));
   };
 
   // live moisture preview (the server recalculates on Save)
@@ -201,21 +205,9 @@ export default function PurchaseTests({ t, editable, onUpdated, onTemplate, onUp
   const stepLocked = (c) => c === 'SIEVE' && !sieveOpen;
   const todo = active.filter((c) => stateOf(c) === 'PENDING');
   const overall = t.computed_result || t.result || 'PENDING';
-  const finalText = t.approved_at ? (Number(t.qc_approved_qty) === 0 ? 'Rejected' : 'Approved') : overall === 'FAIL' ? 'Failed, use Retest' : todo.length ? 'After all tests' : t.submit_state === 'SUBMITTED' ? 'Waiting for approval' : 'Ready to submit';
-  const finalState = t.approved_at ? (Number(t.qc_approved_qty) === 0 ? 'FAIL' : 'PASS') : 'PENDING';
-
-  const steps = (
-    <View style={split ? null : s.stWrap} accessibilityRole="tablist">
-      {active.map((c, i) => (
-        <StepRow key={c} no={i + 1} name={LABEL[c]} small={!split} on={tab === c} state={stateOf(c)} locked={stepLocked(c)} onPress={() => { setErr(''); setTab(c); }}
-          text={stepLocked(c) ? 'Do Moisture first' : [WORD[stateOf(c)], stateOf(c) !== 'PENDING' && split ? valueOf(c) : null].filter(Boolean).join('  ·  ')} />
-      ))}
-      <StepRow no={active.length + 1} name="Final approval" small={!split} on={tab === 'FINAL'} state={finalState} text={finalText} onPress={() => { setErr(''); setTab('FINAL'); }} />
-    </View>
-  );
   const codeChanged = String(matCode).trim() !== String(base.matCode ?? '').trim();
   const codeBox = (
-    <View style={split ? s.side2 : { marginTop: 4 }}>
+    <View style={{ maxWidth: 360, marginBottom: 12 }}>
       <LabField label="Material code used today *" value={matCode} onChangeText={setMatCode} editable={!locked} maxLength={30} autoCapitalize="characters" style={{ marginBottom: 6 }}
         hint={t.default_material_code && String(matCode).trim() !== String(t.default_material_code) ? `Code in Material Master: ${t.default_material_code}` : undefined} />
       {editable && codeChanged && <Button mode="outlined" loading={busy === 'CODE'} disabled={!!busy} onPress={saveCode} style={s.codeBtn}>Save code</Button>}
@@ -223,44 +215,29 @@ export default function PurchaseTests({ t, editable, onUpdated, onTemplate, onUp
     </View>
   );
 
-  const code = tab === 'FINAL' ? null : tab;
-  const idx = code ? active.indexOf(code) : active.length;
-  const next = code ? after(code) : null;
-  const nextName = next === 'FINAL' ? 'Final approval' : LABEL[next];
-  const mustSave = !!code && editable && (stateOf(code) === 'PENDING' || changed(code));   // a finished, unchanged step is only turned over
+  const saveBtn = (c) => (editable && (stateOf(c) === 'PENDING' || changed(c)) ? (
+    <Button mode="contained" icon="content-save-check-outline" buttonColor={COLORS.primary} loading={busy === c} disabled={!!busy} onPress={() => saveTab(c)}
+      style={[s.save, { alignSelf: 'flex-end', marginBottom: 16 }]} contentStyle={{ height: 44 }} labelStyle={s.saveT}>{`Save ${LABEL[c]}`}</Button>
+  ) : null);
   const footer = (
     <View style={{ flex: 1 }}>
       {!!(err || error) && <ErrorBox text={err || error} />}
       <View style={s.foot}>
-        {!isPhone && <Text style={s.footT}>{`${active.length - todo.length} of ${active.length} tests finished`}</Text>}
+        <Text style={s.footT}>{`${active.length - todo.length} of ${active.length} tests finished`}</Text>
         <View style={{ flex: 1 }} />
-        {idx > 0 && <Button mode="outlined" icon="arrow-left" disabled={!!busy} onPress={() => { setErr(''); setTab(active[idx - 1]); }} style={s.back} contentStyle={{ height: 44 }}>Back</Button>}
-        {mustSave && (
-          <Button mode="contained" icon="content-save-check-outline" buttonColor={COLORS.primary} loading={busy === code} disabled={!!busy} onPress={() => saveTab(code)} style={s.save} contentStyle={{ height: 44 }} labelStyle={s.saveT}>
-            {res[code] === 'PASS' ? `Save, next: ${nextName}` : `Save ${LABEL[code]}`}
-          </Button>
-        )}
-        {!!code && !mustSave && (
-          <Button mode="contained" icon="arrow-right" buttonColor={COLORS.primary} disabled={!!busy || stepLocked(next)} onPress={() => setTab(next)} style={s.save} contentStyle={{ height: 44, flexDirection: 'row-reverse' }} labelStyle={s.saveT}>{`Next: ${nextName}`}</Button>
-        )}
-        {!code && <Button mode="outlined" onPress={onClose} style={s.back} contentStyle={{ height: 44 }}>Close</Button>}
+        <Button mode="outlined" onPress={onClose} style={s.back} contentStyle={{ height: 44 }}>Close</Button>
       </View>
     </View>
   );
   const takeOut = moist.ended_at || '';
 
   return wrap(
-    <View style={split && { flexDirection: 'row', alignItems: 'flex-start' }}>
-      <View style={split ? s.side : null}>
-        {split && <Text style={s.sideT}>Lab tests</Text>}
-        {steps}
-        {split && codeBox}
-      </View>
-      <View style={split ? { flex: 1, minWidth: 0, marginLeft: 18 } : null}>
-      <Text style={s.title}>{code ? `${idx + 1}. ${LABEL[code]}` : `${idx + 1}. Final approval`}</Text>
+    <View>
+      {codeBox}
       {sampleBox}
 
-      {tab === 'MOISTURE' && (
+      {active.includes('MOISTURE') && <Text style={s.title}>{LABEL.MOISTURE}</Text>}
+      {active.includes('MOISTURE') && (
         <View style={s.card}>
           <Line no={1} title="Weigh before drying" isPhone={isPhone}>
             <LabField label="Dish + raw material *" unit="g" hint="Tare weight, before drying" numeric value={String(moist.tare_g ?? '')} onChangeText={setM('tare_g')} editable={!locked} style={s.f1} />
@@ -296,7 +273,11 @@ export default function PurchaseTests({ t, editable, onUpdated, onTemplate, onUp
         </View>
       )}
 
-      {tab === 'SIEVE' && (
+      {active.includes('MOISTURE') && saveBtn('MOISTURE')}
+
+      {active.includes('SIEVE') && <Text style={s.title}>{LABEL.SIEVE}</Text>}
+      {active.includes('SIEVE') && !sieveOpen && <InfoBox text="Do Moisture first" />}
+      {active.includes('SIEVE') && sieveOpen && (
         <View>
           <Section title="Sieve analysis" sub="Type the grams left on each mesh, then the BD value. Arrow Down goes to the next mesh."
             right={<Badge tone={sheetState(sieve, false).tone} text={sheetState(sieve, false).text} />}>
@@ -314,35 +295,22 @@ export default function PurchaseTests({ t, editable, onUpdated, onTemplate, onUp
         </View>
       )}
 
-      {SPECIAL.includes(tab) && (
-        <View style={[s.card, { paddingTop: 16 }]}>
-          <SpecialTests plain types={[tab]} value={special} onChange={setSpecial} editable={!locked} />
-          {resultBlock(tab, LABEL[tab])}
-        </View>
-      )}
+      {active.includes('SIEVE') && sieveOpen && saveBtn('SIEVE')}
 
-      {tab === 'FINAL' && (
-        <View>
-          <View style={[s.card, { paddingVertical: 4 }]}>
-            {active.map((c, i) => (
-              <Pressable key={c} disabled={stepLocked(c)} onPress={() => setTab(c)} accessibilityRole="button" accessibilityLabel={`Open ${LABEL[c]}`}
-                style={({ hovered }) => [s.sum, i === active.length - 1 && { borderBottomWidth: 0 }, hovered && { backgroundColor: COLORS.surface2 }]}>
-                <MCI name={ICON[c]} size={20} color={COLORS.textSoft} />
-                <View style={{ flex: 1, minWidth: 0, marginLeft: 12 }}>
-                  <Text style={s.sumT}>{LABEL[c]}</Text>
-                  {!!(saved[c] && saved[c].observations) && <Text style={s.bigF} numberOfLines={2}>{saved[c].observations}</Text>}
-                </View>
-                {!!valueOf(c) && <Text style={s.sumV}>{valueOf(c)}</Text>}
-                <View><Badge tone={TONE[stateOf(c)]} text={WORD[stateOf(c)]} /></View>
-              </Pressable>
-            ))}
+      {SPECIAL.filter((c) => active.includes(c)).map((c) => (
+        <View key={c}>
+          <Text style={s.title}>{LABEL[c]}</Text>
+          <View style={[s.card, { paddingTop: 16 }]}>
+            <SpecialTests plain types={[c]} value={special} onChange={setSpecial} editable={!locked} />
+            {resultBlock(c, LABEL[c])}
           </View>
-          {todo.length > 0 && overall !== 'FAIL' && <InfoBox text={`Finish first: ${todo.map((c) => LABEL[c]).join(', ')}. One approval is given for all the tests together.`} />}
-          {finalStep}
+          {saveBtn(c)}
         </View>
-      )}
-      {!split && codeBox}
-      </View>
+      ))}
+
+      <Text style={s.title}>Final approval</Text>
+      {todo.length > 0 && overall !== 'FAIL' && <InfoBox text={`Finish first: ${todo.map((c) => LABEL[c]).join(', ')}. One approval is given for all the tests together.`} />}
+      {finalStep}
     </View>,
     footer);
 }

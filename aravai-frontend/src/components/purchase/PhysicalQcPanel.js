@@ -124,6 +124,9 @@ export default function PhysicalQcPanel() {
   const match = TABS.find((t) => t[0] === tab)[3];
   const q = search.trim().toLowerCase();
   const shown = items.filter((x) => match(x) && (!q || [x.material_name, x.grn_no, x.po_number, x.vendor_name].some((v) => String(v || '').toLowerCase().includes(q))));
+  const byGrn = new Map();
+  shown.forEach((x) => { if (!byGrn.has(x.grn_no)) byGrn.set(x.grn_no, []); byGrn.get(x.grn_no).push(x); });
+  const groups = [...byGrn.entries()];
 
   return (
     <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={s.page}>
@@ -139,20 +142,18 @@ export default function PhysicalQcPanel() {
         </View>
       </View>
 
-      <View style={s.tiles}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={s.tabs} contentContainerStyle={{ gap: 4 }}>
         {TABS.map(([key, label, icon, test]) => {
           const on = tab === key;
           return (
-            <Pressable key={key} onPress={() => setTab(key)} style={[s.tile, on && s.tileOn]}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                <Text style={[s.count, on && { color: COLORS.primary }]}>{items.filter(test).length}</Text>
-                <MCI name={icon} size={20} color={on ? COLORS.primary : COLORS.grey} />
-              </View>
-              <Text style={[s.tileText, on && { color: COLORS.primary }]}>{label}</Text>
+            <Pressable key={key} onPress={() => setTab(key)} accessibilityRole="tab" accessibilityState={{ selected: on }} style={[s.tab, on && s.tabOn]}>
+              <MCI name={icon} size={17} color={on ? '#fff' : COLORS.grey} />
+              <Text style={[s.tabText, on && { color: '#fff' }]}>{label}</Text>
+              <Text style={[s.tabCount, on && s.tabCountOn]}>{items.filter(test).length}</Text>
             </Pressable>
           );
         })}
-      </View>
+      </ScrollView>
 
       {!open && <ErrorBox text={err} />}
       {!shown.length && (
@@ -163,23 +164,29 @@ export default function PhysicalQcPanel() {
         </View>
       )}
 
-      {shown.map((x) => {
+      {groups.map(([gk, rows]) => (
+        <View key={gk} style={s.group}>
+          <View style={s.groupHead}>
+            <MCI name="truck-check-outline" size={20} color={COLORS.primary} />
+            <Text style={s.groupTitle}>{rows[0].grn_no}</Text>
+            <Text style={[s.small, { flex: 1, minWidth: 160 }]}>{`${rows[0].vendor_name}${rows[0].po_number ? `, PO ${rows[0].po_number}` : ''}`}</Text>
+            <Text style={s.small}>{`${rows.length} material${rows.length > 1 ? 's' : ''}`}</Text>
+          </View>
+      {rows.map((x) => {
         const st = STATE[stateOf(x)];
         const live = x.raw_qc_status === 'PENDING' && x.grn_status === 'POSTED' && x.approval_status !== 'APPROVED';
         const mine = Number(x.checked_by) === Number(user?.id);
         const history = x.history || [];
         return (
-          <View key={x.id} style={[s.card, { borderLeftColor: st.color }]}>
-            <View style={s.row}>
-              <View style={[s.avatar, { backgroundColor: st.bg }]}><MCI name={st.icon} size={22} color={st.color} /></View>
-              <View style={{ flex: 1, minWidth: 160 }}>
-                <Text style={s.name}>{x.material_name}</Text>
-                <Text style={s.small}>{`${x.grn_no} · ${x.vendor_name}${x.po_number ? ` · PO ${x.po_number}` : ''}`}</Text>
-              </View>
-              <View style={[s.pill, { backgroundColor: st.bg }]}><Text style={{ color: st.color, fontWeight: '800', fontSize: 12 }}>{st.label}</Text></View>
-            </View>
-
+          <View key={x.id} style={s.item}>
             <View style={s.body}>
+              <View style={s.mat}>
+                <View style={[s.avatar, { backgroundColor: st.bg }]}><MCI name={st.icon} size={20} color={st.color} /></View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={s.name}>{x.material_name}</Text>
+                  <Text style={[s.state, { color: st.color }]}>{st.label}</Text>
+                </View>
+              </View>
               <View style={s.qtys}>
                 <Qty label="Received" value={x.received_qty} unit={x.unit} />
                 {Number(x.available_qty) > 0 && <Qty label="In stock" value={x.available_qty} unit={x.unit} color={COLORS.ok} />}
@@ -187,25 +194,23 @@ export default function PhysicalQcPanel() {
                 {Number(x.rejected_qty) > 0 && <Qty label="Rejected" value={x.rejected_qty} unit={x.unit} color={COLORS.danger} />}
               </View>
               <Steps x={x} />
-            </View>
-
-            <View style={s.actions}>
-              {history.length > 0 && (
-                <Pressable onPress={() => setHist((h) => ({ ...h, [x.id]: !h[x.id] }))} style={s.histBtn}>
-                  <MCI name={hist[x.id] ? 'chevron-up' : 'chevron-down'} size={18} color={COLORS.grey} />
-                  <Text style={s.small}>{`History (${history.length})`}</Text>
-                </Pressable>
-              )}
-              <View style={{ flex: 1 }} />
-              {Number(x.held_qty) > 0 && can('quality_check', 'approve') && <Button mode="outlined" textColor={COLORS.danger} onPress={() => start(x, 'reject')}>Reject held stock</Button>}
-              {live && can('quality_check', 'create') && (
-                <Button mode={x.physical_status === 'PENDING' ? 'contained' : 'outlined'} icon="magnify" onPress={() => start(x, 'inspect')}>
-                  {x.physical_status === 'PENDING' ? 'Inspect' : 'Edit inspection'}
-                </Button>
-              )}
-              {live && can('quality_check', 'approve') && x.physical_status !== 'PENDING' && !mine && (
-                <Button mode="contained" icon="check" buttonColor={COLORS.green} onPress={() => start(x, 'approve')}>Review & approve</Button>
-              )}
+              <View style={s.actions}>
+                {Number(x.held_qty) > 0 && can('quality_check', 'approve') && <Button mode="outlined" textColor={COLORS.danger} onPress={() => start(x, 'reject')}>Reject held stock</Button>}
+                {live && can('quality_check', 'create') && (
+                  <Button mode={x.physical_status === 'PENDING' ? 'contained' : 'outlined'} icon="magnify" onPress={() => start(x, 'inspect')}>
+                    {x.physical_status === 'PENDING' ? 'Inspect' : 'Edit inspection'}
+                  </Button>
+                )}
+                {live && can('quality_check', 'approve') && x.physical_status !== 'PENDING' && !mine && (
+                  <Button mode="contained" icon="check" buttonColor={COLORS.green} onPress={() => start(x, 'approve')}>Review & approve</Button>
+                )}
+                {history.length > 0 && (
+                  <Pressable onPress={() => setHist((h) => ({ ...h, [x.id]: !h[x.id] }))} accessibilityRole="button" accessibilityState={{ expanded: !!hist[x.id] }} style={s.histBtn}>
+                    <Text style={s.small}>{`History (${history.length})`}</Text>
+                    <MCI name={hist[x.id] ? 'chevron-up' : 'chevron-down'} size={18} color={COLORS.grey} />
+                  </Pressable>
+                )}
+              </View>
             </View>
             {live && x.physical_status !== 'PENDING' && mine && <Text style={s.hint}>You inspected this material. Another person has to approve it.</Text>}
 
@@ -225,6 +230,8 @@ export default function PhysicalQcPanel() {
           </View>
         );
       })}
+        </View>
+      ))}
 
       <ModalShell visible={!!open} onDismiss={() => setOpen(null)} busy={busy} icon="clipboard-check-outline" maxWidth={620}
         title={inspect ? 'Quality Check' : open?.mode === 'reject' ? 'Reject held stock' : 'Quality Check Approval'} subtitle={l ? `${l.material_name} · ${l.grn_no}` : ''}
@@ -274,35 +281,39 @@ export default function PhysicalQcPanel() {
 }
 
 const s = StyleSheet.create({
-  page: { padding: 16, width: '100%', maxWidth: 1100, alignSelf: 'center' },
+  page: { padding: 16, width: '100%' },
   header: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12, marginBottom: 14 },
   logo: { width: 46, height: 46, borderRadius: 14, backgroundColor: COLORS.primarySoft, alignItems: 'center', justifyContent: 'center' },
   title: { fontSize: 22, fontWeight: '800', color: COLORS.text },
   small: { fontSize: 12.5, color: COLORS.grey },
   search: { flexDirection: 'row', alignItems: 'center', height: 40, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#fff', paddingHorizontal: 10, minWidth: 260 },
   input: { flex: 1, marginLeft: 8, color: COLORS.text, outlineStyle: 'none' },
-  tiles: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 14 },
-  tile: { flexGrow: 1, flexBasis: 140, backgroundColor: '#fff', borderRadius: 14, borderWidth: 1, borderColor: COLORS.border, padding: 12 },
-  tileOn: { borderColor: COLORS.primary, borderWidth: 2, backgroundColor: COLORS.primarySoft, padding: 11 },
-  count: { fontSize: 24, fontWeight: '800', color: COLORS.text },
-  tileText: { fontSize: 12.5, fontWeight: '700', color: COLORS.grey, marginTop: 2 },
+  tabs: { flexGrow: 0, marginBottom: 14, backgroundColor: '#fff', borderRadius: 12, borderWidth: 1, borderColor: COLORS.border, padding: 4 },
+  tab: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 14, height: 38, borderRadius: 9 },
+  tabOn: { backgroundColor: COLORS.text },
+  tabText: { fontSize: 13, fontWeight: '700', color: COLORS.textSoft },
+  tabCount: { fontSize: 12, fontWeight: '800', color: COLORS.textSoft, backgroundColor: COLORS.greyBg, borderRadius: 9, minWidth: 22, textAlign: 'center', paddingHorizontal: 5, paddingVertical: 1 },
+  tabCountOn: { backgroundColor: '#fff', color: COLORS.text },
   empty: { alignItems: 'center', padding: 36, backgroundColor: '#fff', borderRadius: 16, borderWidth: 1, borderColor: COLORS.border },
-  card: { backgroundColor: '#fff', borderRadius: 16, borderWidth: 1, borderColor: COLORS.border, borderLeftWidth: 5, padding: 16, marginBottom: 12 },
-  row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 },
+  group: { backgroundColor: '#fff', borderRadius: 14, borderWidth: 1, borderColor: COLORS.border, marginBottom: 14, overflow: 'hidden' },
+  groupHead: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingVertical: 12, backgroundColor: COLORS.surface2 },
+  groupTitle: { fontSize: 15, fontWeight: '800', color: COLORS.text },
+  item: { paddingHorizontal: 16, paddingVertical: 12, borderTopWidth: 1, borderTopColor: COLORS.line },
+  mat: { flexDirection: 'row', alignItems: 'center', gap: 12, width: 210 },
+  state: { fontSize: 12, fontWeight: '700' },
   avatar: { width: 42, height: 42, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  name: { fontSize: 17, fontWeight: '800', color: COLORS.text, textTransform: 'capitalize' },
-  pill: { borderRadius: 20, paddingHorizontal: 12, paddingVertical: 5 },
-  body: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 16, marginTop: 14 },
+  name: { fontSize: 15.5, fontWeight: '800', color: COLORS.text, textTransform: 'capitalize' },
+  body: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 16 },
   qtys: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  qty: { backgroundColor: COLORS.surface2, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, minWidth: 100 },
-  qtyValue: { fontSize: 16, fontWeight: '800', color: COLORS.text },
+  qty: { minWidth: 82 },
+  qtyValue: { fontSize: 15, fontWeight: '800', color: COLORS.text },
   steps: { flexDirection: 'row', flexGrow: 1, flexBasis: 300 },
   step: { flex: 1, alignItems: 'center' },
   stepLine: { flexDirection: 'row', alignItems: 'center', alignSelf: 'stretch' },
   bar: { flex: 1, height: 3 },
   dot: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
   stepText: { fontSize: 11.5, fontWeight: '700', color: COLORS.grey, marginTop: 4 },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 14, paddingTop: 10, borderTopWidth: 1, borderTopColor: COLORS.line },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8, marginLeft: 'auto' },
   histBtn: { flexDirection: 'row', alignItems: 'center', paddingVertical: 6 },
   hint: { fontSize: 12.5, fontWeight: '600', color: COLORS.warn, marginTop: 8, textAlign: 'right' },
   timeline: { marginTop: 10, padding: 12, borderRadius: 12, backgroundColor: COLORS.surface2 },

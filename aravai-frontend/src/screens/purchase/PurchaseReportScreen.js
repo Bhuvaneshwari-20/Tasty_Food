@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { View, Platform, StyleSheet } from 'react-native';
+import { View, Pressable, Platform, StyleSheet } from 'react-native';
 import { Text } from 'react-native-paper';
 import { useFocusEffect } from '@react-navigation/native';
 import api, { errMsg } from '../../api';
@@ -11,7 +11,7 @@ import PageToolbar from '../../components/PageToolbar';
 import Badge from '../../components/Badge';
 import DateField from '../../components/DateField';
 import DataTable, { CellMain, CellSub } from '../../components/ui/DataTable';
-import { Segmented, Figure, SmallBtn } from '../../components/purchase/FormParts';
+import { Segmented, SmallBtn } from '../../components/purchase/FormParts';
 import { qtyText, QC, downloadCsv } from '../../purchase';
 import { COLORS, colorFor, money } from '../../theme';
 
@@ -19,8 +19,17 @@ import { COLORS, colorFor, money } from '../../theme';
 // and GRN register (every received item). Read only, date filters, CSV export on the web.
 const TRACK = { NOT_STARTED: ['Not started', 'grey'], PARTIAL: ['Part received', 'warn'], COMPLETED: ['Completed', 'ok'], SHORT_CLOSED: ['Short closed', 'info'] };
 const initial = (t = '') => t.trim().charAt(0).toUpperCase();
-const ymd = (d) => d.toISOString().slice(0, 10);
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; // local date, not UTC
 const monthStart = () => { const d = new Date(); d.setDate(1); return ymd(d); };
+const ranges = () => {
+  const d = new Date(); const y = d.getFullYear(); const m = d.getMonth();
+  return [
+    ['This month', monthStart(), ymd(d)],
+    ['Last month', ymd(new Date(y, m - 1, 1)), ymd(new Date(y, m, 0))],
+    ['Last 3 months', ymd(new Date(y, m - 2, 1)), ymd(d)],
+    ['This FY', ymd(new Date(m >= 3 ? y : y - 1, 3, 1)), ymd(d)],
+  ];
+};
 
 export default function PurchaseReportScreen({ navigation }) {
   const { can } = useAuth();
@@ -93,8 +102,23 @@ export default function PurchaseReportScreen({ navigation }) {
       ['Not started', String(sm.not_started ?? 0)], ['Overdue', String(sm.overdue ?? 0), sm.overdue ? COLORS.danger : undefined], ['Received value', money(sm.received_value)]]
     : [['Rows', String(sm.rows ?? 0)], ['GRNs', String(sm.grns ?? 0)], ['Accepted value', money(sm.value), COLORS.ok], ['Rows with rejection', String(sm.rejected_rows ?? 0), sm.rejected_rows ? COLORS.danger : undefined]];
 
+  const lines = Number(sm.lines) || 0;
   const header = (
-    <View style={s.figs}>{figures.map(([label, value, color]) => <Figure key={label} label={label} value={value} color={color} />)}</View>
+    <View style={s.band}>
+      <View style={s.figs}>
+        {figures.map(([label, value, color]) => (
+          <View key={label} style={s.fig}>
+            <Text style={s.figLabel}>{label}</Text>
+            <Text style={[s.figValue, color && { color }]} numberOfLines={1}>{value}</Text>
+          </View>
+        ))}
+      </View>
+      {tab === 'tracker' && lines > 0 && (
+        <View style={s.bar} accessibilityLabel={`${sm.completed || 0} of ${lines} PO lines completed`}>
+          {[[sm.completed, COLORS.ok], [sm.partial, COLORS.warn], [sm.not_started, COLORS.greyLight]].map(([n, color]) => (Number(n) > 0 ? <View key={color} style={{ flex: Number(n), backgroundColor: color }} /> : null))}
+        </View>
+      )}
+    </View>
   );
 
   if (!tabs.length) return <View style={{ flex: 1, backgroundColor: COLORS.bg }}><Text style={{ margin: 24, color: COLORS.grey }}>You have no access to the purchase reports.</Text></View>;
@@ -108,6 +132,16 @@ export default function PurchaseReportScreen({ navigation }) {
         <View style={s.dates}>
           <View style={[s.date, isPhone && s.datePhone]}><DateField label={tab === 'tracker' ? 'PO date from' : 'GRN date from'} value={from} onChangeText={setFrom} max={to || undefined} /></View>
           <View style={[s.date, isPhone && s.datePhone, isPhone && { marginRight: 0 }]}><DateField label="To" value={to} onChangeText={setTo} min={from || undefined} /></View>
+          <View style={s.chips}>
+            {ranges().map(([label, a, b]) => {
+              const on = from === a && to === b;
+              return (
+                <Pressable key={label} onPress={() => { setFrom(a); setTo(b); }} accessibilityRole="button" accessibilityState={{ selected: on }} style={[s.chip, on && s.chipOn]}>
+                  <Text style={[s.chipText, on && { color: COLORS.primary }]}>{label}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
         </View>
         {Platform.OS === 'web' && isPhone && <SmallBtn icon="file-delimited-outline" label="Export CSV" color={COLORS.textSoft} onPress={exportCsv} />}
       </PageToolbar>
@@ -143,5 +177,14 @@ const s = StyleSheet.create({
   dates: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', marginTop: 14 },
   date: { width: 190, marginRight: 12 },
   datePhone: { width: undefined, flex: 1, minWidth: 0 },
-  figs: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -4, marginBottom: 10 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  chip: { height: 34, justifyContent: 'center', paddingHorizontal: 12, borderRadius: 17, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#fff' },
+  chipOn: { borderColor: COLORS.primary, backgroundColor: COLORS.primarySoft },
+  chipText: { fontSize: 12.5, fontWeight: '700', color: COLORS.textSoft },
+  band: { backgroundColor: '#fff', borderRadius: 14, borderWidth: 1, borderColor: COLORS.border, marginBottom: 10, overflow: 'hidden' },
+  figs: { flexDirection: 'row', flexWrap: 'wrap' },
+  fig: { flexGrow: 1, flexBasis: 130, paddingHorizontal: 16, paddingVertical: 12 },
+  figLabel: { fontSize: 12, fontWeight: '600', color: COLORS.grey },
+  figValue: { fontSize: 21, fontWeight: '800', color: COLORS.text, marginTop: 2 },
+  bar: { flexDirection: 'row', height: 6, gap: 2 },
 });

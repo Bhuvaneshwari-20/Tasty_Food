@@ -106,7 +106,7 @@ export default function VendorDetailScreen({ route }) {
         ]} />
 
         {can('vendor', 'edit') && (
-          <View style={{ maxWidth: 900, width: '100%', alignSelf: 'center', paddingHorizontal: 16 }}>
+          <View style={{ width: '100%', paddingHorizontal: 28 }}>
             <Text style={{ fontSize: 12, fontWeight: '700', letterSpacing: 0.8, color: COLORS.grey, marginBottom: 8 }}>CHANGE STATUS</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
               {STATUSES.filter((x) => x !== v.status).map((x) => (

@@ -96,7 +96,7 @@ export default function RoleEditScreen({ route, navigation }) {
 
       {!fixed && (
         <View style={s.bar}>
-          <Container maxWidth={900}>
+          <Container>
             <View style={s.barIn}>
               <View style={{ flex: 1 }}>{!!err && <ErrorBox text={err} />}</View>
               <Button mode="outlined" onPress={() => navigation.goBack()} disabled={saving} textColor={COLORS.text} style={{ borderRadius: 10, borderColor: COLORS.border, marginLeft: 10 }}>Cancel</Button>

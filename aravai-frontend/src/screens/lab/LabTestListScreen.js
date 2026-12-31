@@ -88,29 +88,11 @@ export default function LabTestListScreen({ fixedStage, route } = {}) { // fixed
               style={{ marginTop: 12 }}
             />
           )}
-          {!!fixedStage && (
+          {!fixedStage && (
             <FilterChips
-              value={view}
-              onChange={setView}
-              options={[{ value: 'INDENT', label: 'Indent wise' }, { value: 'LIST', label: 'List (Excel / PDF)' }]}
-              style={{ marginTop: 8 }}
-            />
-          )}
-          <FilterChips
-            options={['ALL', 'PENDING', 'PASS', 'FAIL', 'HOLD', 'RETEST_REQUIRED'].map((v) => ({ value: v, label: v === 'ALL' ? 'All' : label(v) }))}
-            value={result}
-            onChange={setResult}
-          />
-          {raw && (
-            <FilterChips
-              value={approval}
-              onChange={setApproval}
-              options={[
-                { value: 'ALL', label: 'Any approval' },
-                { value: 'WAITING', label: 'Waiting for approval', count: list.summary && list.summary.waiting_approval ? list.summary.waiting_approval : undefined },
-                { value: 'DRAFT', label: 'Not submitted' },
-                { value: 'DECIDED', label: 'Approved / rejected' },
-              ]}
+              options={['ALL', 'PENDING', 'PASS', 'FAIL', 'HOLD', 'RETEST_REQUIRED'].map((v) => ({ value: v, label: v === 'ALL' ? 'All' : label(v) }))}
+              value={result}
+              onChange={setResult}
             />
           )}
         </PageToolbar>
